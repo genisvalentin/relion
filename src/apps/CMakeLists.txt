@@ -243,9 +243,15 @@ if (CUDAToolkit_FOUND)
 
 	if (${CMAKE_BUILD_TYPE_LOWER} STREQUAL "profiling")
 		find_library(NV_TOOLS_LIBRARIES NAMES nvToolsExt PATHS ${CUDA_TOOLKIT_ROOT_DIR}/lib ${CUDA_TOOLKIT_ROOT_DIR}/lib64)
-		list(APPEND EXTRA_LIBS "${NV_TOOLS_LIBRARIES}")
-		target_link_libraries(relion_gpu_util PUBLIC ${NV_TOOLS_LIBRARIES})
-		message(STATUS "Adding extra library for NVIDIA profiling: ${NV_TOOLS_LIBRARIES}")
+		if (NV_TOOLS_LIBRARIES)
+			list(APPEND EXTRA_LIBS "${NV_TOOLS_LIBRARIES}")
+			target_link_libraries(relion_gpu_util PUBLIC ${NV_TOOLS_LIBRARIES})
+			message(STATUS "Adding extra library for NVIDIA profiling: ${NV_TOOLS_LIBRARIES}")
+		else()
+			# CUDA >= 12.9/13 ships NVTX3 header-only (nvtx3/nvToolsExt.h); no library to link
+			unset(NV_TOOLS_LIBRARIES CACHE)
+			message(STATUS "nvToolsExt library not found: using header-only NVTX3")
+		endif()
 	endif()
 
 	# Presently we have a number of (bad) circular dependencies between the gpu util

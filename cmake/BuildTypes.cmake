@@ -157,7 +157,8 @@ if(CUDA)
 
     # -- Compiler flags -------------------------------------------------
     set(RELION_FLAGS_PROFILING "" CACHE STRING "")
-    set(RELION_NVCC_FLAGS_PROFILING "${RELION_NVCC_FLAGS} -lineinfo" CACHE STRING "")
+    # CUDA_PROFILING must also reach nvcc, otherwise CTIC/CTOC NVTX ranges in the .cu/.h accelerated code are compiled out
+    set(RELION_NVCC_FLAGS_PROFILING "${RELION_NVCC_FLAGS} -lineinfo -DCUDA_PROFILING" CACHE STRING "")
     # -- Linker flags ---------------------------------------------------
     set(RELION_LINKER_FLAGS_PROFILING  "")
 

@@ -210,7 +210,8 @@ endif()
 # -- Compiler flags -------------------------------------------------
 set(RELION_FLAGS_BENCHMARKING "" CACHE STRING "")
 if(CUDA)
-    set(RELION_NVCC_FLAGS_BENCHMARKING "${RELION_NVCC_FLAGS} " CACHE STRING "")
+    # TIMING must be defined identically for nvcc and the C++ compiler: MlOptimiser has #ifdef TIMING members
+    set(RELION_NVCC_FLAGS_BENCHMARKING "${RELION_NVCC_FLAGS} -DTIMING -DCUDA_BENCHMARK" CACHE STRING "")
 elseif(HIP)
     set(RELION_HIPCC_FLAGS_BENCHMARKING "${RELION_HIPCC_FLAGS} " CACHE STRING "Semicolon delimited flags for HIPCC with Benchmarking configuration")
 endif()

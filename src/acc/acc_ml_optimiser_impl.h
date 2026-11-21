@@ -1,7 +1,7 @@
+#include "src/acc/acc_stage_timer.h"
 static omp_lock_t global_mutex;
 
 #ifdef _SYCL_ENABLED
-#include "src/acc/acc_stage_timer.h"
 #include "src/acc/sycl/sycl_virtual_dev.h"
 using deviceStream_t = virtualSYCL*;
 #endif

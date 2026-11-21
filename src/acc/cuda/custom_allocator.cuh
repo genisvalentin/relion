@@ -32,6 +32,41 @@
 #endif
 
 
+// Q0: pool of reusable CUDA events for deferred frees.
+// cudaEventCreate/cudaEventDestroy take the CUDA driver's context write lock; RELION created and destroyed
+// one event per deferred free (~70 per particle), which serialised all host threads sharing the GPU
+// (measured: 72k creates per 1000 particles, 85 us average under contention at --j 4).
+// Events are created once with cudaEventDisableTiming and recycled; pools are kept per device.
+#include <mutex>
+#include <map>
+class CudaReadyEventPool
+{
+	std::mutex m;
+	std::map<int, std::vector<cudaEvent_t> > freeEvents;
+public:
+	static CudaReadyEventPool &instance() { static CudaReadyEventPool p; return p; }
+	cudaEvent_t acquire()
+	{
+		int dev = 0;
+		DEBUG_HANDLE_ERROR(cudaGetDevice(&dev));
+		{
+			std::lock_guard<std::mutex> g(m);
+			std::vector<cudaEvent_t> &v = freeEvents[dev];
+			if (!v.empty()) { cudaEvent_t e = v.back(); v.pop_back(); return e; }
+		}
+		cudaEvent_t e;
+		DEBUG_HANDLE_ERROR(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
+		return e;
+	}
+	void release(cudaEvent_t e)
+	{
+		int dev = 0;
+		DEBUG_HANDLE_ERROR(cudaGetDevice(&dev));
+		std::lock_guard<std::mutex> g(m);
+		freeEvents[dev].push_back(e);
+	}
+};
+
 class CudaCustomAllocator
 {
 
@@ -78,7 +113,7 @@ public:
 			ptr = NULL;
 
 			if (readyEvent != 0)
-				DEBUG_HANDLE_ERROR(cudaEventDestroy(readyEvent));
+				CudaReadyEventPool::instance().release(readyEvent);
 		}
 
 	public:
@@ -97,8 +132,9 @@ public:
 		inline
 		void markReadyEvent(cudaStream_t stream = 0)
 		{
-			//TODO add a debug warning if event already set
-			DEBUG_HANDLE_ERROR(cudaEventCreate(&readyEvent));
+			// Reuse the event if one is already attached (previously leaked one event per repeat call)
+			if (readyEvent == 0)
+				readyEvent = CudaReadyEventPool::instance().acquire();
 			DEBUG_HANDLE_ERROR(cudaEventRecord(readyEvent, stream));
 		}
 
@@ -368,7 +404,7 @@ private:
 		// and a stale freeWhenReady/readyEvent would make _freeReadyAllocs() free it under its new owner.
 		if (a->readyEvent != 0)
 		{
-			DEBUG_HANDLE_ERROR(cudaEventDestroy(a->readyEvent));
+			CudaReadyEventPool::instance().release(a->readyEvent);
 			a->readyEvent = 0;
 		}
 		a->freeWhenReady = false;

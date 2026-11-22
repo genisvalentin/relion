@@ -255,7 +255,8 @@ void runDiff2KernelCoarse(
 		unsigned long image_size,
 		deviceStream_t stream,
 		bool do_CC,
-		bool data_is_3D);
+		bool data_is_3D,
+		XFLOAT *d2c_scratch = nullptr);  // CUDA: scratch for the tiled coarse kernel (d2c_tiled::scratchFloats), nullptr = original kernel
 
 void runDiff2KernelFine(
 		AccProjectorKernel &projector,

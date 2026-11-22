@@ -10,7 +10,10 @@
 #include "src/acc/cuda/cuda_fft.h"
 #include "src/acc/cuda/cuda_benchmark_utils.h"
 #include <stack>
+#include <mutex>
+#include <memory>
 //#include <cufft.h>
+class AccProjectorKernel;
 
 #include "src/acc/acc_ml_optimiser.h"
 #include "src/acc/acc_ptr.h"
@@ -31,6 +34,26 @@ public:
 	//Used for precalculations of projection setup
 	bool generateProjectionPlanOnTheFly;
 	std::vector< AccProjectorPlan > coarseProjectionPlans;
+
+	// K1b: per-class projection-library cache for the exhaustive (global) coarse search.
+	// The bundle is (re)created every iteration, so entries are naturally invalidated per iteration.
+	struct ProjLibEntry
+	{
+		std::mutex mtx;
+		void *ptr = nullptr;             // device buffer (float2 or __half2), cudaMalloc'd
+		int fmt = 0;                     // 0 = none, 1 = fp32, 2 = fp16
+		size_t O = 0, P = 0;
+		int imgX = 0, imgY = 0, maxR = 0;
+		XFLOAT padding_factor = 0;
+		unsigned long long mdlCplx = 0;
+		bool built = false;
+		cudaEvent_t evBuild = nullptr;
+	};
+	std::vector< std::unique_ptr< ProjLibEntry > > projLibs;
+
+	// K1b: get-or-build the projection library for a class; returns device pointer (or nullptr on fallback),
+	// sets *fmt_out (0/1/2) and makes `stream` wait for any in-flight build. Thread-safe (shared across particles).
+	void *projLibFor(int iclass, const AccProjectorKernel &pk, const XFLOAT *eulers, int O, int P, int *fmt_out, cudaStream_t stream);
 
 	MlOptimiser *baseMLO;
 
@@ -69,6 +92,12 @@ public:
 		projectors.clear();
 		backprojectors.clear();
 		coarseProjectionPlans.clear();
+		for (auto &e : projLibs)
+		{
+			if (e->ptr) cudaFree(e->ptr);
+			if (e->evBuild) cudaEventDestroy(e->evBuild);
+		}
+		projLibs.clear();
 		//Delete this lastly
 		delete allocator;
 	}

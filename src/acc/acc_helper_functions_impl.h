@@ -1182,7 +1182,9 @@ void runDiff2KernelCoarse(
 		deviceStream_t stream,
 		bool do_CC,
 		bool data_is_3D,
-		XFLOAT *d2c_scratch)
+		XFLOAT *d2c_scratch,
+		const void *ref_lib,
+		int projlib_fmt)
 {
 	const long unsigned blocks3D = (data_is_3D? D2C_BLOCK_SIZE_DATA3D : D2C_BLOCK_SIZE_REF3D);
 
@@ -1212,8 +1214,14 @@ void runDiff2KernelCoarse(
 			runDiff2KernelCoarse(projector, trans_x, trans_y, trans_z, corr_img, Fimg_real, Fimg_imag, d_eulers,
 					d_check, local_sqrtXi2, orientation_num, translation_num, image_size, stream, do_CC, data_is_3D, nullptr);
 		}
-		if (d2c_tiled::run(d2c_scratch, projector, trans_x, trans_y, corr_img, Fimg_real, Fimg_imag, d_eulers, diff2s,
-				orientation_num, translation_num, image_size, stream))
+		bool handled = false;
+		if (ref_lib != nullptr && projlib_fmt > 0)
+			handled = d2c_tiled::runLib(ref_lib, projlib_fmt, d2c_scratch, projector, trans_x, trans_y, corr_img, Fimg_real, Fimg_imag, d_eulers, diff2s,
+					orientation_num, translation_num, image_size, stream);
+		else
+			handled = d2c_tiled::run(d2c_scratch, projector, trans_x, trans_y, corr_img, Fimg_real, Fimg_imag, d_eulers, diff2s,
+					orientation_num, translation_num, image_size, stream);
+		if (handled)
 		{
 			LAUNCH_HANDLE_ERROR(cudaGetLastError());
 			if (d_check)

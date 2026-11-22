@@ -180,6 +180,10 @@ void MlDeviceBundle::setupTunableSizedObjects(size_t allocationSize)
 	======================================================*/
 
 	coarseProjectionPlans.resize(nr_models, allocator);
+	projLibs.clear();
+	projLibs.reserve(nr_models);
+	for (unsigned i = 0; i < nr_models; i++)
+		projLibs.emplace_back(new ProjLibEntry());
 
 	for (int iclass = 0; iclass < nr_models; iclass++)
 	{
@@ -306,3 +310,86 @@ void MlOptimiserCuda::doThreadExpectationSomeParticles(int thread_id)
 #endif
 }
 
+
+// ----------------------------------------------------------------------------
+// K1b: projection-library cache for the exhaustive coarse search.
+// Builds the raw projected references for a class once per iteration and reuses
+// them across all particles (and across OpenMP threads via a mutex + CUDA event).
+// Falls back from fp32 -> fp16 -> disabled based on cudaMemGetInfo, so it never
+// OOMs the (possibly MPS-shared) GPU.
+// ----------------------------------------------------------------------------
+void *MlDeviceBundle::projLibFor(int iclass, const AccProjectorKernel &pk, const XFLOAT *eulers, int O, int P, int *fmt_out, cudaStream_t stream)
+{
+	*fmt_out = 0;
+	if (iclass < 0 || iclass >= (int)projLibs.size())
+		return nullptr;
+	ProjLibEntry &e = *projLibs[iclass];
+
+	cudaEvent_t ev = nullptr;
+	{
+		std::lock_guard<std::mutex> lk(e.mtx);
+		bool key_ok = e.built && e.O == (size_t)O && e.P == (size_t)P
+		              && e.imgX == pk.imgX && e.imgY == pk.imgY && e.maxR == pk.maxR
+		              && e.padding_factor == pk.padding_factor
+		              && e.mdlCplx == (unsigned long long)pk.mdlCplx;
+		if (!key_ok)
+		{
+			if (e.ptr) { HANDLE_ERROR(cudaFree(e.ptr)); e.ptr = nullptr; }
+			if (e.evBuild) { HANDLE_ERROR(cudaEventDestroy(e.evBuild)); e.evBuild = nullptr; }
+			e.built = false;
+			e.fmt = 0;
+
+			int want = d2c_tiled::projlibMode();
+			int fmt = 0;
+			size_t free = 0, total = 0;
+			HANDLE_ERROR(cudaMemGetInfo(&free, &total));
+			size_t margin = 200ull * 1024 * 1024;                 // keep headroom for the rest of the E-step
+			size_t need_f32 = (size_t)O * P * sizeof(float2);
+			size_t need_f16 = (size_t)O * P * sizeof(__half2);
+			if (want == 1)
+			{
+				if (need_f32 + margin <= free) fmt = 1;
+				else if (need_f16 + margin <= free) fmt = 2;
+			}
+			else if (want == 2)
+			{
+				if (need_f16 + margin <= free) fmt = 2;
+			}
+			if (fmt > 0)
+			{
+				size_t bytes = (fmt == 1) ? need_f32 : need_f16;
+				cudaError_t r = cudaMalloc(&e.ptr, bytes);
+				if (r != cudaSuccess)
+				{
+					cudaGetLastError();   // clear the error state
+					e.ptr = nullptr;
+					fmt = 0;
+				}
+			}
+			if (fmt > 0)
+			{
+				d2c_tiled::buildProjLib(e.ptr, fmt, eulers, pk, O, P, stream);
+				HANDLE_ERROR(cudaEventCreateWithFlags(&e.evBuild, cudaEventDisableTiming));
+				HANDLE_ERROR(cudaEventRecord(e.evBuild, stream));
+				e.fmt = fmt;
+				e.O = O; e.P = P;
+				e.imgX = pk.imgX; e.imgY = pk.imgY; e.maxR = pk.maxR;
+				e.padding_factor = pk.padding_factor;
+				e.mdlCplx = (unsigned long long)pk.mdlCplx;
+				e.built = true;
+			}
+			static int announced = 0;
+			if (announced < 8)
+			{
+				fprintf(stderr, "PROJLIB class=%d O=%d P=%d mode=%d chosen=%d (need_f32=%zu MB need_f16=%zu MB free=%zu MB)\n",
+				        iclass, O, P, want, fmt, need_f32 >> 20, need_f16 >> 20, free >> 20);
+				announced++;
+			}
+		}
+		ev = e.evBuild;
+		*fmt_out = e.built ? e.fmt : 0;
+	}
+	if (ev && *fmt_out > 0)
+		HANDLE_ERROR(cudaStreamWaitEvent(stream, ev, 0));
+	return (*fmt_out > 0) ? e.ptr : nullptr;
+}

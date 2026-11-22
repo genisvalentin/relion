@@ -1209,6 +1209,17 @@ void getAllSquaredDifferencesCoarse(
 		d2c_scratch_ptr = ~d2c_scratch;
 	}
 #endif
+#ifdef _CUDA_ENABLED
+	// K1b: projection-library cache. Enabled only for exhaustive (global) coarse searches, i.e. when the
+	// orientation set is identical for every particle of a class within this iteration: no angular prior
+	// (NOPRIOR), and no per-particle orientation selection (skip-align/rotate/tilt-only) or per-particle
+	// geometry (helical/tomo). The library is built once per class per iteration and reused across particles.
+	bool projlib_active = d2c_scratch_ptr != nullptr
+		&& baseMLO->mymodel.orientational_prior_mode == NOPRIOR
+		&& !baseMLO->do_skip_align && !baseMLO->do_skip_rotate && !baseMLO->do_only_sample_tilt
+		&& !baseMLO->do_helical_refine && !baseMLO->mydata.is_tomo
+		&& baseMLO->mymodel.nr_bodies <= 1 && d2c_tiled::projlibMode() > 0;
+#endif
 
     for (unsigned long img_id = 0; img_id < sp.nr_images; img_id++)
 	{
@@ -1347,6 +1358,18 @@ void getAllSquaredDifferencesCoarse(
 						op.local_Minvsigma2.zdim,
 						op.local_Minvsigma2.xdim-1);
 
+                const void *ref_lib = nullptr;
+                int projlib_fmt = 0;
+#ifdef _CUDA_ENABLED
+                if (projlib_active)
+                {
+                    ref_lib = accMLO->bundle->projLibFor(
+                            (int)iclass, projKernel,
+                            ~projectorPlans[iclass*sp.nr_images + img_id].eulers,
+                            (int)projectorPlans[iclass*sp.nr_images + img_id].orientation_num,
+                            (int)image_size, &projlib_fmt, accMLO->classStreams[iclass]);
+                }
+#endif
                 runDiff2KernelCoarse(
 						projKernel,
 						&(~trans_xyz)[trans_x_offset], //~trans_x,
@@ -1364,7 +1387,8 @@ void getAllSquaredDifferencesCoarse(
 						accMLO->classStreams[iclass],
 						do_CC,
 						accMLO->dataIs3D,
-						d2c_scratch_ptr ? d2c_scratch_ptr + d2c_per_class * (size_t)(iclass - sp.iclass_min) : nullptr);
+						d2c_scratch_ptr ? d2c_scratch_ptr + d2c_per_class * (size_t)(iclass - sp.iclass_min) : nullptr,
+						ref_lib, projlib_fmt);
 #if !defined(_SYCL_ENABLED) || defined(USE_ONEDPL)
 				if (img_id == sp.nr_images - 1)
                     mapAllWeightsToMweights(

@@ -30,6 +30,7 @@
 #include "src/acc/acc_projector.h"
 #include "src/acc/acc_projectorkernel_impl.h"
 #include "src/acc/cuda/cuda_settings.h"
+#include <cuda_fp16.h>
 
 #ifndef D2C_R2_VARIANT
 #define D2C_R2_VARIANT 1
@@ -50,6 +51,7 @@ inline int forcedCfg() { static const int v = envInt("RELION_D2C_CFG", -1); retu
 inline int forcedKsplit() { static const int v = envInt("RELION_D2C_KSPLIT", 0); return v; }
 inline int checkMode() { static const int v = envInt("RELION_D2C_CHECK", 0); return v; }
 inline int dbgMode() { static const int v = envInt("RELION_D2C_DBG", 0); return v; }   // tuning only: 1 = skip projection, 2 = skip FMA loop
+inline int projlibMode() { static const int v = envInt("RELION_D2C_PROJLIB", 0); return v; }   // 0=off, 1=fp32, 2=fp16
 
 // Scratch layout (in XFLOATs): [ img_t : float2[P][T] ][ fp : P ][ pxy : int P (x | y<<16) ][ Bt : T ]
 inline size_t scratchFloats(size_t T, size_t P) { return 2*T*P + 2*P + T + 8; }
@@ -155,6 +157,37 @@ __device__ __forceinline__ void project3D_bf(const AccProjectorKernel &pk, int x
 		}
 	}
 #endif
+}
+
+/*
+ * Projection library (K1b): the raw projected reference ref[o,p] = (re,im) for every (orientation, pixel)
+ * pair, computed ONCE per class and iteration for exhaustive (global) searches and consumed by the diff2
+ * kernel instead of re-interpolating per particle. Layout is o-major (ref[o*P+p]) for coalesced reads in the
+ * consuming kernel. FMT: 0 = float2 (exact FP32), 1 = __half2 (FP16). Same arithmetic as project3D_bf.
+ */
+template<int FMT>
+__global__ void projlib_build_kernel(
+		const XFLOAT *__restrict__ g_eulers,
+		AccProjectorKernel projector,
+		void *__restrict__ ref_lib,
+		int O, int P, int n)
+{
+	for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += gridDim.x * blockDim.x)
+	{
+		int o = i / P;
+		int p = i - o * P;
+		int x = p % projector.imgX;
+		int y = p / projector.imgX;
+		if (y > projector.maxR)
+			y -= projector.imgY;
+		const XFLOAT *e = &g_eulers[(size_t)o * 9];
+		XFLOAT re = 0.f, im = 0.f;
+		project3D_bf(projector, x, y, e[0], e[1], e[3], e[4], e[6], e[7], re, im);
+		if (FMT == 0)
+			((float2 *)ref_lib)[i] = make_float2(re, im);
+		else
+			((__half2 *)ref_lib)[i] = __floats2half2_rn(re, im);
+	}
 }
 
 /*
@@ -391,7 +424,7 @@ __global__ void __launch_bounds__(TO*TT*G) diff2_coarse_tiled_kernel(
  * super-chunk n+1 are issued into registers before the FMA loop of super-chunk n, so texture latency/throughput and
  * FP32 work overlap inside every thread; shared memory is double-buffered (one __syncthreads per super-chunk).
  */
-template<int RO, int RT, int TO, int TT, int PC, int G, bool EXPANDED>
+template<int RO, int RT, int TO, int TT, int PC, int G, bool EXPANDED, int SRC = 0>
 __global__ void __launch_bounds__(TO*TT*G) diff2_coarse_v3_kernel(
 		const XFLOAT *__restrict__ g_eulers,
 		const float2 *__restrict__ img_t,
@@ -400,7 +433,9 @@ __global__ void __launch_bounds__(TO*TT*G) diff2_coarse_v3_kernel(
 		const int *__restrict__ pxy,
 		AccProjectorKernel projector,
 		XFLOAT *__restrict__ g_diff2s,
-		int O, int T, int P, int chunks_per_split, int dbg)
+		int O, int T, int P, int chunks_per_split, int dbg,
+		const float2 *__restrict__ ref_lib = nullptr,
+		const __half2 *__restrict__ ref_lib_h = nullptr)
 {
 	constexpr int NT1 = TO * TT;
 	constexpr int NT = NT1 * G;
@@ -473,10 +508,21 @@ __global__ void __launch_bounds__(TO*TT*G) diff2_coarse_v3_kernel(
 			XFLOAT re = 0.f, im = 0.f;
 			if (o_ok && p < pend)
 			{
-				int xy = pxy[p];
-				int x = (short)(xy & 0xffff);
-				int y = xy >> 16;
-				project3D_bf(projector, x, y, me0, me1, me2, me3, me4, me5, re, im);
+				if (SRC == 0)
+				{
+					int xy = pxy[p];
+					int x = (short)(xy & 0xffff);
+					int y = xy >> 16;
+					project3D_bf(projector, x, y, me0, me1, me2, me3, me4, me5, re, im);
+				}
+				else
+				{
+					float2 v = (SRC == 1)
+						? ref_lib[(size_t)(o0 + ol_me) * P + p]
+						: __half22float2(ref_lib_h[(size_t)(o0 + ol_me) * P + p]);
+					re = v.x;
+					im = v.y;
+				}
 			}
 			pre[q] = make_float2(re, im);
 		}
@@ -660,20 +706,22 @@ __global__ void __launch_bounds__(TO*TT*G) diff2_coarse_v3_kernel(
 
 
 // kernel selection: V = 0 tiled (v1/v2), 2 = v3
-template<int V, int RO, int RT, int TO, int TT, int PC, int G, bool EXPANDED> struct KSel;
-template<int RO, int RT, int TO, int TT, int PC, int G, bool EXPANDED> struct KSel<0, RO, RT, TO, TT, PC, G, EXPANDED>
+template<int V, int RO, int RT, int TO, int TT, int PC, int G, bool EXPANDED, int SRC = 0> struct KSel;
+template<int RO, int RT, int TO, int TT, int PC, int G, bool EXPANDED, int SRC> struct KSel<0, RO, RT, TO, TT, PC, G, EXPANDED, SRC>
 {
 	static constexpr auto fn = diff2_coarse_tiled_kernel<RO, RT, TO, TT, PC, G, EXPANDED>;
 	static void launch(dim3 grid, int nt, cudaStream_t st, const XFLOAT *e, const float2 *it, const XFLOAT *fp, const XFLOAT *Bt, const int *pxy,
-			AccProjectorKernel &pk, XFLOAT *d, int O, int T, int P, int cps, int dbg)
+			AccProjectorKernel &pk, XFLOAT *d, int O, int T, int P, int cps, int dbg,
+			const float2 *rl = nullptr, const __half2 *rh = nullptr)
 	{ fn<<<grid, nt, 0, st>>>(e, it, fp, Bt, pk, d, O, T, P, cps, dbg); }
 };
-template<int RO, int RT, int TO, int TT, int PC, int G, bool EXPANDED> struct KSel<2, RO, RT, TO, TT, PC, G, EXPANDED>
+template<int RO, int RT, int TO, int TT, int PC, int G, bool EXPANDED, int SRC> struct KSel<2, RO, RT, TO, TT, PC, G, EXPANDED, SRC>
 {
-	static constexpr auto fn = diff2_coarse_v3_kernel<RO, RT, TO, TT, PC, G, EXPANDED>;
+	static constexpr auto fn = diff2_coarse_v3_kernel<RO, RT, TO, TT, PC, G, EXPANDED, SRC>;
 	static void launch(dim3 grid, int nt, cudaStream_t st, const XFLOAT *e, const float2 *it, const XFLOAT *fp, const XFLOAT *Bt, const int *pxy,
-			AccProjectorKernel &pk, XFLOAT *d, int O, int T, int P, int cps, int dbg)
-	{ fn<<<grid, nt, 0, st>>>(e, it, fp, Bt, pxy, pk, d, O, T, P, cps, dbg); }
+			AccProjectorKernel &pk, XFLOAT *d, int O, int T, int P, int cps, int dbg,
+			const float2 *rl = nullptr, const __half2 *rh = nullptr)
+	{ fn<<<grid, nt, 0, st>>>(e, it, fp, Bt, pxy, pk, d, O, T, P, cps, dbg, rl, rh); }
 };
 
 inline int numSMs()
@@ -689,15 +737,16 @@ inline int numSMs()
 	return n;
 }
 
-template<int RO, int RT, int TO, int TT, int PC, int G, int PIPE, bool EXPANDED>
+template<int RO, int RT, int TO, int TT, int PC, int G, int PIPE, bool EXPANDED, int SRC = 0>
 void launchCfg(const XFLOAT *eulers, const float2 *img_t, const XFLOAT *fp, const XFLOAT *Bt, const int *pxy,
-		AccProjectorKernel &projector, XFLOAT *diff2s, int O, int T, int P, cudaStream_t stream)
+		AccProjectorKernel &projector, XFLOAT *diff2s, int O, int T, int P, cudaStream_t stream,
+		const float2 *ref_lib = nullptr, const __half2 *ref_lib_h = nullptr)
 {
 	constexpr int NT = TO * TT * G, OB = TO * RO, TB = TT * RT, SPC = PC * G;
 	static int bps = 0;
 	if (bps == 0)
 	{
-		auto kfn = KSel<PIPE, RO, RT, TO, TT, PC, G, EXPANDED>::fn;
+		auto kfn = KSel<PIPE, RO, RT, TO, TT, PC, G, EXPANDED, SRC>::fn;
 		if (envInt("RELION_D2C_CARVEOUT", -1) >= 0)
 			cudaFuncSetAttribute(kfn, cudaFuncAttributePreferredSharedMemoryCarveout, envInt("RELION_D2C_CARVEOUT", -1));
 		cudaOccupancyMaxActiveBlocksPerMultiprocessor(&bps, kfn, NT, 0);
@@ -715,8 +764,8 @@ void launchCfg(const XFLOAT *eulers, const float2 *img_t, const XFLOAT *fp, cons
 	int cps = (chunks + ksplit - 1) / ksplit;
 	ksplit = (chunks + cps - 1) / cps;
 	dim3 grid(gx, ksplit, gz);
-	KSel<PIPE, RO, RT, TO, TT, PC, G, EXPANDED>::launch(grid, NT, stream,
-			eulers, img_t, fp, Bt, pxy, projector, diff2s, O, T, P, cps, dbgMode());
+	KSel<PIPE, RO, RT, TO, TT, PC, G, EXPANDED, SRC>::launch(grid, NT, stream,
+			eulers, img_t, fp, Bt, pxy, projector, diff2s, O, T, P, cps, dbgMode(), ref_lib, ref_lib_h);
 }
 
 template<bool EXPANDED>
@@ -820,6 +869,51 @@ inline bool run(XFLOAT *scratch, AccProjectorKernel &projector,
 		launchAll<true>(forcedCfg(), eulers, img_t, fp, Bt, pxy, projector, diff2s, O, T, P, stream);
 	else
 		launchAll<false>(forcedCfg(), eulers, img_t, fp, Bt, pxy, projector, diff2s, O, T, P, stream);
+	return true;
+}
+
+/* Launch the projection-library build kernel (fmt: 1 = fp32/float2, 2 = fp16/__half2). */
+inline void buildProjLib(void *ref_lib, int fmt, const XFLOAT *eulers, const AccProjectorKernel &projector, int O, int P, cudaStream_t stream)
+{
+	size_t n = (size_t)O * P;
+	int threads = 256;
+	int blocks = (int)((n + threads - 1) / threads);
+	int cap = 8 * numSMs() * 32;   // grid-stride: a few waves to fill the GPU
+	if (blocks > cap) blocks = cap;
+	if (fmt == 1)
+		projlib_build_kernel<0><<<blocks, threads, 0, stream>>>(eulers, projector, ref_lib, O, P, (int)n);
+	else
+		projlib_build_kernel<1><<<blocks, threads, 0, stream>>>(eulers, projector, ref_lib, O, P, (int)n);
+}
+
+/* Projection-library diff2: same tiled/pipelined v3 kernel, but reads the precomputed raw projected
+ * references from ref_lib instead of doing texture projection. fmt: 1 = FP32 (float2), 2 = FP16 (half2). */
+inline bool runLib(const void *ref_lib, int fmt, XFLOAT *scratch, AccProjectorKernel &projector,
+		const XFLOAT *trans_x, const XFLOAT *trans_y,
+		const XFLOAT *corr_img, const XFLOAT *Fimg_real, const XFLOAT *Fimg_imag,
+		const XFLOAT *eulers, XFLOAT *diff2s,
+		unsigned long orientation_num, unsigned long translation_num, unsigned long image_size,
+		cudaStream_t stream)
+{
+	int O = (int)orientation_num, T = (int)translation_num, P = (int)image_size;
+	prepare(scratch, trans_x, trans_y, Fimg_real, Fimg_imag, corr_img, T, P, projector, stream, false);
+	const float2 *img_t = reinterpret_cast<const float2 *>(scratch);
+	const XFLOAT *fp = scratch + 2 * (size_t)T * P;
+	const int *pxy = reinterpret_cast<const int *>(fp + P);
+	const XFLOAT *Bt = fp + 2 * (size_t)P;
+	const float2 *rl = (fmt == 1) ? reinterpret_cast<const float2 *>(ref_lib) : nullptr;
+	const __half2 *rh = (fmt == 2) ? reinterpret_cast<const __half2 *>(ref_lib) : nullptr;
+	bool small_t = (T <= 9);
+	if (fmt == 1)
+	{
+		if (small_t) launchCfg<3, 3, 16, 3, 3, 8, 2, false, 1>(eulers, img_t, fp, Bt, pxy, projector, diff2s, O, T, P, stream, rl, rh);
+		else         launchCfg<3, 7, 16, 3, 3, 8, 2, false, 1>(eulers, img_t, fp, Bt, pxy, projector, diff2s, O, T, P, stream, rl, rh);
+	}
+	else
+	{
+		if (small_t) launchCfg<3, 3, 16, 3, 3, 8, 2, false, 2>(eulers, img_t, fp, Bt, pxy, projector, diff2s, O, T, P, stream, rl, rh);
+		else         launchCfg<3, 7, 16, 3, 3, 8, 2, false, 2>(eulers, img_t, fp, Bt, pxy, projector, diff2s, O, T, P, stream, rl, rh);
+	}
 	return true;
 }
 

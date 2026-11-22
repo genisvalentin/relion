@@ -1787,7 +1787,7 @@ void MlOptimiser::initialise()
 
     grad_pseudo_halfsets = gradient_refine && !do_split_random_halves;
 
-#ifdef MKLFFT
+#if defined(MKLFFT) || defined(RELION_FFTW_THREADS)
     // Enable multi-threaded FFTW
     int success = fftw_init_threads();
     if (0 == success)
@@ -3272,7 +3272,7 @@ void MlOptimiser::iterateWrapUp()
     if (!keep_scratch)
         mydata.deleteDataOnScratch();
 
-#ifdef MKLFFT
+#if defined(MKLFFT) || defined(RELION_FFTW_THREADS)
     fftw_cleanup_threads();
 #endif
 }
@@ -3540,7 +3540,7 @@ void MlOptimiser::expectation()
     std::cerr << "Entering expectation" << std::endl;
 #endif
 
-#ifdef MKLFFT
+#if defined(MKLFFT) || defined(RELION_FFTW_THREADS)
     // Allow parallel FFTW execution
     fftw_plan_with_nthreads(nr_threads);
 #endif
@@ -3726,7 +3726,7 @@ void MlOptimiser::expectation()
 #endif // ALTCPU
     /************************************************************************/
 
-#ifdef MKLFFT
+#if defined(MKLFFT) || defined(RELION_FFTW_THREADS)
     // Single-threaded FFTW execution for code inside parallel processing loop
     fftw_plan_with_nthreads(1);
 #endif
@@ -3985,7 +3985,7 @@ void MlOptimiser::expectation()
         tbbCpuOptimiser.clear();
     }
 #endif  // ALTCPU
-#ifdef  MKLFFT
+#if defined(MKLFFT) || defined(RELION_FFTW_THREADS)
     // Allow parallel FFTW execution to continue now that we are outside the parallel
     // portion of expectation
     fftw_plan_with_nthreads(nr_threads);

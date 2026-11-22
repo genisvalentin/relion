@@ -219,6 +219,14 @@ endif()
 # FFTW_LIBRARIES is used even with MKLFFT.
 # This is empty for ICC.
 # See https://github.com/3dem/relion/issues/958#issuecomment-1498521352.
+option(RELION_FFTW_THREADS "testbed F1: multi-threaded FFTW (fftw3_threads) outside the per-particle loop" OFF)
+if(RELION_FFTW_THREADS AND NOT MKLFFT)
+	find_library(FFTW3_THREADS_LIB NAMES fftw3_threads)
+	find_library(FFTW3F_THREADS_LIB NAMES fftw3f_threads)
+	target_compile_definitions(relion_lib PUBLIC RELION_FFTW_THREADS)
+	target_link_libraries(relion_lib PUBLIC ${FFTW3_THREADS_LIB} ${FFTW3F_THREADS_LIB})
+	message(STATUS "F1: FFTW threads ${FFTW3_THREADS_LIB} ${FFTW3F_THREADS_LIB}")
+endif()
 target_link_libraries(relion_lib PUBLIC ${FFTW_LIBRARIES})
 if(NOT MKLFFT)
 	if(BUILD_OWN_FFTW)

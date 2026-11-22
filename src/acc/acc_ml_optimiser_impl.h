@@ -646,12 +646,10 @@ void getFourierTransformsAndCtfs(long int part_id,
 #else
             	LAUNCH_PRIVATE_ERROR(cudaGetLastError(),accMLO->errorStatus);
 #endif
-                softMaskSum.streamSync();
 
                 // Finalize the background value
                 bg_val = (RFLOAT) AccUtilities::getSumOnDevice<XFLOAT>(softMaskSum_bg) /
                     (RFLOAT) AccUtilities::getSumOnDevice<XFLOAT>(softMaskSum);
-                softMaskSum.streamSync();
             }
 
             //avoid kernel-calls warning about null-pointer for RandomImage
@@ -673,7 +671,6 @@ void getFourierTransformsAndCtfs(long int part_id,
             DEBUG_HANDLE_ERROR(hipStreamSynchronize(hipStreamPerThread));
 #else
             LAUNCH_PRIVATE_ERROR(cudaGetLastError(),accMLO->errorStatus);
-            DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
 #endif
 
             CTOC(accMLO->timer,"applyMask");
@@ -713,7 +710,6 @@ void getFourierTransformsAndCtfs(long int part_id,
 #endif
             spectrumAndXi2.allAlloc();
             spectrumAndXi2.accInit(0);
-            spectrumAndXi2.streamSync();
 
             int gridSize = CEIL((float)(accMLO->transformer1.fouriers.getSize()) / (float)POWERCLASS_BLOCK_SIZE);
             if(accMLO->dataIs3D)
@@ -755,7 +751,6 @@ void getFourierTransformsAndCtfs(long int part_id,
     LAUNCH_PRIVATE_ERROR(hipGetLastError(),accMLO->errorStatus);
 #endif
 
-			spectrumAndXi2.streamSync();
 			spectrumAndXi2.cpToHost();
 			spectrumAndXi2.streamSync();
 
@@ -1437,7 +1432,6 @@ void getAllSquaredDifferencesFine(
 
     // Make sure entire array initialized, as loop over img_id now sums to old value...
     deviceInitValue<XFLOAT>(FinePassWeights.weights, 0);
-	FinePassWeights.weights.streamSync();
 
     CUSTOM_ALLOCATOR_REGION_NAME("DIFF_FINE");
 	CTIC(accMLO->timer,"diff_pre_gpu");
@@ -2184,7 +2178,6 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
                     Mweight, sp.nr_dir * sp.nr_psi * sp.nr_trans * sp.iclass_min,
                     (sp.iclass_max-sp.iclass_min+1) * sp.nr_dir * sp.nr_psi * sp.nr_trans);
 
-            pdf_offset.streamSync();
 
             AccUtilities::kernel_weights_exponent_coarse(
                     sp.iclass_max-sp.iclass_min+1,
@@ -2210,8 +2203,6 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
             CTIC(accMLO->timer,"sort");
 #ifdef _HIP_ENABLED
             DEBUG_HANDLE_ERROR(hipStreamSynchronize(hipStreamPerThread));
-#else
-            DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
 #endif
 
             unsigned long ipart_length = (sp.iclass_max-sp.iclass_min+1) * sp.nr_dir * sp.nr_psi * sp.nr_trans;
@@ -2332,7 +2323,6 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
                 Mcoarse_significant.cpToHost();
                 DEBUG_HANDLE_ERROR(hipStreamSynchronize(hipStreamPerThread));
 #elif _CUDA_ENABLED
-                DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
                 arrayOverThreshold<XFLOAT>(unsorted_ipart, Mcoarse_significant, significant_weight);
                 Mcoarse_significant.cpToHost();
                 DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
@@ -2371,8 +2361,6 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
 #endif
 
             XFLOAT weights_max = std::numeric_limits<XFLOAT>::lowest();
-
-            pdf_offset.streamSync();
 
             for (unsigned long exp_iclass = sp.iclass_min; exp_iclass <= sp.iclass_max; exp_iclass++) // TODO could use classStreams
             {
@@ -2745,8 +2733,6 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 
 #ifdef _HIP_ENABLED
     DEBUG_HANDLE_ERROR(hipStreamSynchronize(hipStreamPerThread));
-#else
-    DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
 #endif
 
     // here we introduce offsets for the clases in an array as it is more efficient to
@@ -3153,9 +3139,6 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 				DEBUG_HANDLE_ERROR(hipStreamSynchronize(accMLO->classStreams[exp_iclass]));
 			DEBUG_HANDLE_ERROR(hipStreamSynchronize(hipStreamPerThread));
         #elif _CUDA_ENABLED
-			for (unsigned long exp_iclass = sp.iclass_min; exp_iclass <= sp.iclass_max; exp_iclass++)
-				DEBUG_HANDLE_ERROR(cudaStreamSynchronize(accMLO->classStreams[exp_iclass]));
-			DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
 		#elif _SYCL_ENABLED
 			if (accMLO->useStream())
 				for (unsigned long exp_iclass = sp.iclass_min; exp_iclass <= sp.iclass_max; exp_iclass++)
@@ -3851,7 +3834,6 @@ baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_B);
 				deviceInitValue<XFLOAT>(Mweight, std::numeric_limits<XFLOAT>::lowest());
                 // SHWS 7July2022: not entirely sure about how this works, but as I'm adding to the diff2 for loop over all img_id, this can no longer be a large negative value...
                 //deviceInitValue<XFLOAT>(Mweight, 0.);
-				Mweight.streamSync();
 
 				CTIC(timer,"getAllSquaredDifferencesCoarse");
 				ACC_STAGE(D2_COARSE, getAllSquaredDifferencesCoarse<MlClass>(ipass, op, sp, baseMLO, myInstance, Mweight, ptrFactory, ibody));

@@ -2249,22 +2249,19 @@ void windowFourierTransform2(
 
 
 	deviceInitComplexValue<ACCCOMPLEX>(d_out, (XFLOAT)0.);
-#ifdef _CUDA_ENABLED
-	HANDLE_ERROR(cudaStreamSynchronize(d_out.getStream()));
-#elif _HIP_ENABLED
+	#ifdef _HIP_ENABLED
 	HANDLE_ERROR(hipStreamSynchronize(d_out.getStream()));
-#endif
+	#endif
 	if(oX==iX)
 	{
-#ifdef _CUDA_ENABLED
-		HANDLE_ERROR(cudaStreamSynchronize(d_in.getStream()));
+	#ifdef _CUDA_ENABLED
 		cudaCpyDeviceToDevice(&d_in(pos), ~d_out, oX*oY*oZ*Npsi, d_out.getStream() );
-#elif _HIP_ENABLED
+	#elif _HIP_ENABLED
 		HANDLE_ERROR(hipStreamSynchronize(d_in.getStream()));
 		hipCpyDeviceToDevice(&d_in(pos), ~d_out, oX*oY*oZ*Npsi, d_out.getStream() );
-#else
+	#else
 		memcpy(&d_out[0], &d_in[0], oX*oY*oZ*Npsi*sizeof(ACCCOMPLEX));
-#endif
+	#endif
 		return;
 	}
 

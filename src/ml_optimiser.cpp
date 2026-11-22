@@ -9806,7 +9806,7 @@ void MlOptimiser::updateAngularSampling(bool myverb)
         do_proceed_resolution = (do_proceed_resolution || nr_iter_wo_resol_gain >= MAX_NR_ITER_WO_RESOL_GAIN);
 
         // testbed D1: with random subsets the per-iteration changes in hidden variables compare poses from different iterations, so ignore them in the (subset) global phase
-        const bool d1_ignore_hidden = (auto_subset_frac > 0. && sampling.healpix_order < autosampling_hporder_local_searches);
+        const bool d1_ignore_hidden = (auto_subset_frac > 0. && sampling.healpix_order < autosampling_hporder_local_searches - 1);
         const bool do_proceed_hidden_variables = (auto_ignore_angle_changes || d1_ignore_hidden || nr_iter_wo_large_hidden_variable_changes >= MAX_NR_ITER_WO_LARGE_HIDDEN_VARIABLE_CHANGES);
 
         // Only use a finer angular sampling if the angular accuracy is still above 75% of the estimated accuracy
@@ -9992,7 +9992,8 @@ void MlOptimiser::updateAutoSubsetD1(bool myverb)
     // testbed D1: subsets only while still doing exhaustive (global) angular searches and not in the final iteration
     if (!(do_auto_refine && !gradient_refine && auto_subset_frac > 0.)) return;
     long int nhalf = do_split_random_halves ? mydata.numberOfParticles(1) : mydata.numberOfParticles();
-    bool global_phase = (sampling.healpix_order < autosampling_hporder_local_searches) && !has_converged;
+    // v3: the last exhaustive order before local searches uses ALL particles (catch-up under a good reference)
+    bool global_phase = (sampling.healpix_order < autosampling_hporder_local_searches - 1) && !has_converged;
     subset_size = -1;
     if (global_phase)
     {

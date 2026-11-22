@@ -1,5 +1,8 @@
 #include "src/acc/acc_projector.h"
 #include <signal.h>
+#include <vector>
+#include <cstdlib>
+#include <cstring>
 
 
 bool AccProjector::setMdlDim(
@@ -226,6 +229,43 @@ void AccProjector::initMdl(XFLOAT *real, XFLOAT *imag)
 		copyParams.dstArray = *texArrayImag;
 		copyParams.srcPtr   = make_cudaPitchedPtr(imag, mdlX * sizeof(XFLOAT), mdlY, mdlZ);
 		DEBUG_HANDLE_ERROR(cudaMemcpy3D(&copyParams));
+
+		// K1: interleaved float2 texture for the tiled coarse diff2 kernel (RELION_D2C_IMPL != 0, default)
+		static const bool want_cplx = []{ const char *e = getenv("RELION_D2C_IMPL"), *t = getenv("RELION_D2C_TEX2");
+			return !(e && *e && atoi(e) == 0) && !(t && *t && atoi(t) == 0); }();
+		if (want_cplx && sizeof(XFLOAT) == 4)
+		{
+			cudaExtent volumeSize = make_cudaExtent(mdlX, mdlY, mdlZ);
+			if (texArrayCplx == 0)
+			{
+				cudaChannelFormatDesc desc2 = cudaCreateChannelDesc(32, 32, 0, 0, cudaChannelFormatKindFloat);
+				HANDLE_ERROR(cudaMalloc3DArray(&texArrayCplx, &desc2, volumeSize));
+				struct cudaResourceDesc resDesc;
+				struct cudaTextureDesc  texDesc;
+				memset(&resDesc, 0, sizeof(cudaResourceDesc));
+				memset(&texDesc, 0, sizeof(cudaTextureDesc));
+				resDesc.resType = cudaResourceTypeArray;
+				resDesc.res.array.array = texArrayCplx;
+				texDesc.filterMode       = cudaFilterModeLinear;
+				texDesc.readMode         = cudaReadModeElementType;
+				texDesc.normalizedCoords = false;
+				for(int n=0; n<3; n++)
+					texDesc.addressMode[n]=cudaAddressModeClamp;
+				HANDLE_ERROR(cudaCreateTextureObject(&mdlCplx, &resDesc, &texDesc, NULL));
+			}
+			std::vector<float> inter(2 * mdlXYZ);
+			for (size_t i = 0; i < mdlXYZ; i++)
+			{
+				inter[2*i]   = real[i];
+				inter[2*i+1] = imag[i];
+			}
+			cudaMemcpy3DParms cp = {0};
+			cp.extent = volumeSize;
+			cp.kind   = cudaMemcpyHostToDevice;
+			cp.dstArray = texArrayCplx;
+			cp.srcPtr   = make_cudaPitchedPtr(inter.data(), mdlX * 2 * sizeof(float), mdlX, mdlY);
+			HANDLE_ERROR(cudaMemcpy3D(&cp));
+		}
 	}
 	else // 2D model
 	{
@@ -321,6 +361,13 @@ void AccProjector::clear()
 		#ifdef _CUDA_ENABLED
 			cudaDestroyTextureObject(*mdlReal);
 			cudaDestroyTextureObject(*mdlImag);
+			if (mdlCplx != 0)
+			{
+				cudaDestroyTextureObject(mdlCplx);
+				cudaFreeArray(texArrayCplx);
+				mdlCplx = 0;
+				texArrayCplx = 0;
+			}
 		#elif _HIP_ENABLED
 			hipDestroyTextureObject(*mdlReal);
 			hipDestroyTextureObject(*mdlImag);

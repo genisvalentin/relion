@@ -35,6 +35,11 @@ class AccProjector
 	#ifdef _CUDA_ENABLED
 		cudaArray_t *texArrayReal, *texArrayImag;
 		cudaTextureObject_t *mdlReal, *mdlImag;
+		// K1: interleaved (real,imag) float2 copy of a 3D model for the tiled coarse diff2 kernel (one texture fetch
+		// per projection instead of two; linear filtering of float2 gives bitwise the same values). Built only when
+		// RELION_D2C_IMPL != 0 (default on), see initMdl().
+		cudaArray_t texArrayCplx;
+		cudaTextureObject_t mdlCplx;
 	#elif _HIP_ENABLED
 		hipArray_t *texArrayReal, *texArrayImag;
 		hipTextureObject_t *mdlReal, *mdlImag;	
@@ -69,6 +74,10 @@ public:
 		mdlReal = 0;
 		mdlImag = 0;
 		pitch2D = 0;
+#ifdef _CUDA_ENABLED
+		texArrayCplx = 0;
+		mdlCplx = 0;
+#endif
 #else
 		mdlComplex = 0;
 #ifdef ALTCPU

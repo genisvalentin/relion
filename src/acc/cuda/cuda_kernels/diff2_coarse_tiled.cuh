@@ -24,12 +24,16 @@
 #include <cstdlib>
 #include <cstdio>
 #include <mutex>
+#include <atomic>
 #include <vector>
 #include <cmath>
 #include "src/acc/acc_projector.h"
 #include "src/acc/acc_projectorkernel_impl.h"
 #include "src/acc/cuda/cuda_settings.h"
 
+#ifndef D2C_R2_VARIANT
+#define D2C_R2_VARIANT 1
+#endif
 #ifndef D2C_IMPL_DEFAULT
 #define D2C_IMPL_DEFAULT 1
 #endif
@@ -47,8 +51,8 @@ inline int forcedKsplit() { static const int v = envInt("RELION_D2C_KSPLIT", 0);
 inline int checkMode() { static const int v = envInt("RELION_D2C_CHECK", 0); return v; }
 inline int dbgMode() { static const int v = envInt("RELION_D2C_DBG", 0); return v; }   // tuning only: 1 = skip projection, 2 = skip FMA loop
 
-// Scratch layout (in XFLOATs): [ img_t : float2[P][T] ][ fp : P ][ Bt : T ] (+ padding to keep float2 alignment)
-inline size_t scratchFloats(size_t T, size_t P) { return 2*T*P + P + T + 8; }
+// Scratch layout (in XFLOATs): [ img_t : float2[P][T] ][ fp : P ][ pxy : int P (x | y<<16) ][ Bt : T ]
+inline size_t scratchFloats(size_t T, size_t P) { return 2*T*P + 2*P + T + 8; }
 
 /*
  * Preparation: img_t[p][t] = f_img(p) * translate(img_p, t)
@@ -65,6 +69,7 @@ __global__ void __launch_bounds__(128) prep_kernel(
 		float2 *__restrict__ img_t,
 		XFLOAT *__restrict__ fp,
 		XFLOAT *__restrict__ Bt,
+		int *__restrict__ pxy,
 		int T, int P, int imgX, int imgY, int maxR)
 {
 	int p = blockIdx.x * blockDim.x + threadIdx.x;
@@ -82,6 +87,7 @@ __global__ void __launch_bounds__(128) prep_kernel(
 		c2 = g_corr[p] / 2;
 		f = EXPANDED ? g_corr[p] : sqrtf(c2);
 		fp[p] = EXPANDED ? c2 : f;
+		pxy[p] = (x & 0xffff) | (y << 16);
 	}
 	for (int t = 0; t < T; t++)
 	{
@@ -117,10 +123,15 @@ __device__ __forceinline__ void project3D_bf(const AccProjectorKernel &pk, int x
 #ifdef PROJECTOR_NO_TEXTURES
 	pk.project3Dmodel(x, y, e0, e1, e3, e4, e6, e7, real, imag);
 #else
-	XFLOAT xp = (e0 * x + e1 * y ) * pk.padding_factor;
-	XFLOAT yp = (e3 * x + e4 * y ) * pk.padding_factor;
-	XFLOAT zp = (e6 * x + e7 * y ) * pk.padding_factor;
-	int r2 = xp*xp + yp*yp + zp*zp;
+	// explicit rounding/contraction (instead of leaving FMA contraction to the compiler, which may choose
+	// differently per kernel): r2 is truncated to int and texture weights are quantised, so 1-ulp coordinate
+	// differences can change results; this order reproduces the original kernel's SASS.
+	const XFLOAT fx = (XFLOAT)x, fy = (XFLOAT)y;
+	XFLOAT xp = __fmul_rn(__fmaf_rn(e0, fx, __fmul_rn(e1, fy)), pk.padding_factor);
+	XFLOAT yp = __fmul_rn(__fmaf_rn(e3, fx, __fmul_rn(e4, fy)), pk.padding_factor);
+	XFLOAT zp = __fmul_rn(__fmaf_rn(e6, fx, __fmul_rn(e7, fy)), pk.padding_factor);
+	int r2 = D2C_R2_VARIANT ? (int)__fmaf_rn(zp, zp, __fmaf_rn(xp, xp, __fmul_rn(yp, yp)))
+	                        : (int)__fmaf_rn(zp, zp, __fmaf_rn(yp, yp, __fmul_rn(xp, xp)));
 	real = (XFLOAT)0;
 	imag = (XFLOAT)0;
 	if (r2 <= pk.maxR2_padded)
@@ -131,8 +142,17 @@ __device__ __forceinline__ void project3D_bf(const AccProjectorKernel &pk, int x
 		zp *= sgn;
 		yp -= pk.mdlInitY;
 		zp -= pk.mdlInitZ;
-		real =       tex3D<XFLOAT>(pk.mdlReal, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
-		imag = sgn * tex3D<XFLOAT>(pk.mdlImag, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+		if (pk.mdlCplx)
+		{   // one float2 fetch; bitwise identical to the two float fetches (same filter weights per channel)
+			float2 v = tex3D<float2>(pk.mdlCplx, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+			real = v.x;
+			imag = sgn * v.y;
+		}
+		else
+		{
+			real =       tex3D<XFLOAT>(pk.mdlReal, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+			imag = sgn * tex3D<XFLOAT>(pk.mdlImag, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+		}
 	}
 #endif
 }
@@ -159,7 +179,7 @@ __global__ void __launch_bounds__(TO*TT*G) diff2_coarse_tiled_kernel(
 	constexpr int TB = TT * RT;
 	constexpr int SPC = PC * G;
 	constexpr int OBP = OB + 4;  // padded row (float2) -> conflict-free projection stores; keeps 16-byte alignment
-	static_assert(PC % 8 == 0, "PC must be a multiple of 8");
+	static_assert(SPC % 8 == 0, "G*PC must be a multiple of 8");
 	static_assert(OB % 4 == 0, "OB must be a multiple of 4");
 	static_assert((OB * SPC) % 32 == 0, "OB*SPC must be a multiple of 32");
 	constexpr int MAIN_BYTES = SPC * OBP * 8 + (EXPANDED ? SPC * OBP * 4 : 0) + SPC * TB * 8;
@@ -360,6 +380,302 @@ __global__ void __launch_bounds__(TO*TT*G) diff2_coarse_tiled_kernel(
 	}
 }
 
+/*
+ * v3 (default): software-pipelined kernel with a static projection mapping. Same (orientation x translation)
+ * register tiling and in-block pixel groups as diff2_coarse_tiled_kernel, plus:
+ *  - every thread projects ONE fixed orientation (rotation coefficients kept in registers) for NPROJ fixed pixel
+ *    offsets per super-chunk (8 consecutive pixels per 8 lanes); pixel coordinates come from a precomputed table
+ *    (no integer division per projection);
+ *  - the reduction over pixel groups runs in G-1 rounds through a small shared buffer;
+ *  - the texture fetches (projections) of
+ * super-chunk n+1 are issued into registers before the FMA loop of super-chunk n, so texture latency/throughput and
+ * FP32 work overlap inside every thread; shared memory is double-buffered (one __syncthreads per super-chunk).
+ */
+template<int RO, int RT, int TO, int TT, int PC, int G, bool EXPANDED>
+__global__ void __launch_bounds__(TO*TT*G) diff2_coarse_v3_kernel(
+		const XFLOAT *__restrict__ g_eulers,
+		const float2 *__restrict__ img_t,
+		const XFLOAT *__restrict__ fp,
+		const XFLOAT *__restrict__ Bt,
+		const int *__restrict__ pxy,
+		AccProjectorKernel projector,
+		XFLOAT *__restrict__ g_diff2s,
+		int O, int T, int P, int chunks_per_split, int dbg)
+{
+	constexpr int NT1 = TO * TT;
+	constexpr int NT = NT1 * G;
+	constexpr int OB = TO * RO;
+	constexpr int TB = TT * RT;
+	constexpr int SPC = PC * G;
+	constexpr int OBP = OB + 4;
+	constexpr int MG = NT / 8 / OB;                   // pixel groups per orientation
+	static_assert(NT % (8 * OB) == 0, "NT must be a multiple of 8*OB");
+	static_assert(SPC % (8 * MG) == 0, "SPC must be a multiple of 8*MG");
+	constexpr int NPROJ = SPC / (8 * MG);             // projections per thread per super-chunk
+	constexpr int NIMG = (SPC * TB + NT - 1) / NT;    // translated-image values per thread per super-chunk
+	static_assert(SPC % 8 == 0, "G*PC must be a multiple of 8");
+	static_assert(OB % 4 == 0, "OB must be a multiple of 4");
+	static_assert((OB * SPC) % 32 == 0, "OB*SPC must be a multiple of 32");
+	constexpr int BUF_FLOATS = SPC * OBP * 2 + (EXPANDED ? SPC * OBP : 0) + SPC * TB * 2;
+	constexpr int MAIN_BYTES = 2 * BUF_FLOATS * 4;
+	constexpr int RED_BYTES = NT1 * RO * RT * 4;   // reduction in G-1 rounds
+	constexpr int SMEM_BYTES = MAIN_BYTES > RED_BYTES ? MAIN_BYTES : RED_BYTES;
+
+	__shared__ XFLOAT s_e[OB * 6];
+	__shared__ __align__(16) unsigned char s_raw[SMEM_BYTES];
+	XFLOAT *s_red = reinterpret_cast<XFLOAT *>(s_raw);
+
+	const int tid = threadIdx.x;
+	const int grp = tid / NT1;
+	const int ltid = tid % NT1;
+	const int tt = ltid % TT;
+	const int to = ltid / TT;
+	const int o0 = blockIdx.x * OB;
+	const int t0 = blockIdx.z * TB;
+
+	for (int i = tid; i < OB * 6; i += NT)
+	{
+		int o = i / 6, k = i % 6;
+		int kk = (k >> 1) * 3 + (k & 1);
+		s_e[i] = (o0 + o < O) ? g_eulers[(size_t)(o0 + o) * 9 + kk] : (XFLOAT)0;
+	}
+	__syncthreads();
+
+	XFLOAT acc[RO][RT];
+	XFLOAT aw[RO];
+#pragma unroll
+	for (int k = 0; k < RO; k++)
+	{
+		aw[k] = 0.f;
+#pragma unroll
+		for (int j = 0; j < RT; j++)
+			acc[k][j] = 0.f;
+	}
+
+	const int pbeg = blockIdx.y * chunks_per_split * SPC;
+	const int pend = min(P, pbeg + chunks_per_split * SPC);
+
+	float2 pre[NPROJ];
+	float2 pim[NIMG];
+
+	const int pq = tid & 7;
+	const int ol_me = (tid >> 3) % OB;
+	const int mg_me = (tid >> 3) / OB;
+	const bool o_ok = (o0 + ol_me < O) && !(dbg & 1);
+	XFLOAT me0 = s_e[ol_me * 6 + 0], me1 = s_e[ol_me * 6 + 1], me2 = s_e[ol_me * 6 + 2],
+	       me3 = s_e[ol_me * 6 + 3], me4 = s_e[ol_me * 6 + 4], me5 = s_e[ol_me * 6 + 5];
+	auto fetch = [&](int pc) {
+#pragma unroll
+		for (int q = 0; q < NPROJ; q++)
+		{
+			int pl = (mg_me * NPROJ + q) * 8 + pq;
+			int p = pc + pl;
+			XFLOAT re = 0.f, im = 0.f;
+			if (o_ok && p < pend)
+			{
+				int xy = pxy[p];
+				int x = (short)(xy & 0xffff);
+				int y = xy >> 16;
+				project3D_bf(projector, x, y, me0, me1, me2, me3, me4, me5, re, im);
+			}
+			pre[q] = make_float2(re, im);
+		}
+#pragma unroll
+		for (int q = 0; q < NIMG; q++)
+		{
+			int i = tid + q * NT;
+			int pl = i / TB, tl = i % TB;
+			int p = pc + pl, t = t0 + tl;
+			pim[q] = ((NIMG * NT == SPC * TB || i < SPC * TB) && p < pend && t < T) ? img_t[(size_t)p * T + t] : make_float2(0.f, 0.f);
+		}
+	};
+	auto store = [&](int pc, int buf) {
+		XFLOAT *base = reinterpret_cast<XFLOAT *>(s_raw) + buf * BUF_FLOATS;
+		float2 *s_ref = reinterpret_cast<float2 *>(base);
+		float2 *s_img = reinterpret_cast<float2 *>(base + SPC * OBP * 2);
+		XFLOAT *s_w = base + SPC * OBP * 2 + SPC * TB * 2;
+#pragma unroll
+		for (int q = 0; q < NPROJ; q++)
+		{
+			int pl = (mg_me * NPROJ + q) * 8 + pq;
+			int p = pc + pl;
+			XFLOAT f = (p < pend) ? fp[p] : (XFLOAT)0;
+			float2 v = pre[q];
+			if (EXPANDED)
+				s_w[pl * OBP + ol_me] = f * (v.x * v.x + v.y * v.y);
+			else
+			{
+				v.x *= f;
+				v.y *= f;
+			}
+			s_ref[pl * OBP + ol_me] = v;
+		}
+#pragma unroll
+		for (int q = 0; q < NIMG; q++)
+		{
+			int i = tid + q * NT;
+			if (NIMG * NT == SPC * TB || i < SPC * TB)
+				s_img[i] = pim[q];
+		}
+	};
+
+	if (pbeg < pend)
+	{
+		fetch(pbeg);
+		store(pbeg, 0);
+	}
+	__syncthreads();
+	int buf = 0;
+	for (int pc = pbeg; pc < pend; pc += SPC, buf ^= 1)
+	{
+		const bool more = pc + SPC < pend;
+		if (more)
+			fetch(pc + SPC);   // texture fetches in flight during the FMA loop below
+
+		const XFLOAT *base = reinterpret_cast<const XFLOAT *>(s_raw) + buf * BUF_FLOATS;
+		const float2 *s_ref = reinterpret_cast<const float2 *>(base);
+		const float2 *s_img = reinterpret_cast<const float2 *>(base + SPC * OBP * 2);
+		const XFLOAT *s_w = base + SPC * OBP * 2 + SPC * TB * 2;
+#pragma unroll 2
+		for (int pl = grp * PC; pl < grp * PC + PC; pl++)
+		{
+			float2 r[RO], m[RT];
+			const float2 *rp = &s_ref[pl * OBP + to * RO];
+			const float2 *mp = &s_img[pl * TB + tt * RT];
+			if (RO % 2 == 0)
+			{
+#pragma unroll
+				for (int k = 0; k < RO; k += 2)
+				{
+					float4 v = *reinterpret_cast<const float4 *>(rp + k);
+					r[k] = make_float2(v.x, v.y);
+					r[k + 1] = make_float2(v.z, v.w);
+				}
+			}
+			else
+			{
+#pragma unroll
+				for (int k = 0; k < RO; k++)
+					r[k] = rp[k];
+			}
+			if (RT % 2 == 0 && TB % 2 == 0)
+			{
+#pragma unroll
+				for (int j = 0; j < RT; j += 2)
+				{
+					float4 v = *reinterpret_cast<const float4 *>(mp + j);
+					m[j] = make_float2(v.x, v.y);
+					m[j + 1] = make_float2(v.z, v.w);
+				}
+			}
+			else
+			{
+#pragma unroll
+				for (int j = 0; j < RT; j++)
+					m[j] = mp[j];
+			}
+			if (EXPANDED)
+			{
+#pragma unroll
+				for (int k = 0; k < RO; k++)
+					aw[k] += s_w[pl * OBP + to * RO + k];
+			}
+#pragma unroll
+			for (int k = 0; k < RO; k++)
+#pragma unroll
+				for (int j = 0; j < RT; j++)
+				{
+					if (EXPANDED)
+					{
+						acc[k][j] = fmaf(r[k].x, m[j].x, acc[k][j]);
+						acc[k][j] = fmaf(r[k].y, m[j].y, acc[k][j]);
+					}
+					else
+					{
+						XFLOAT dx = r[k].x - m[j].x;
+						XFLOAT dy = r[k].y - m[j].y;
+						acc[k][j] = fmaf(dx, dx, acc[k][j]);
+						acc[k][j] = fmaf(dy, dy, acc[k][j]);
+					}
+				}
+		}
+		if (more)
+			store(pc + SPC, buf ^ 1);
+		__syncthreads();
+	}
+
+#pragma unroll
+	for (int k = 0; k < RO; k++)
+#pragma unroll
+		for (int j = 0; j < RT; j++)
+			if (EXPANDED)
+				acc[k][j] = aw[k] - acc[k][j];
+
+	if (G > 1)
+	{
+		// s_red aliases the buffers: the loop ended with __syncthreads(), so all reads are done
+		for (int g = 1; g < G; g++)
+		{
+			if (grp == g)
+			{
+#pragma unroll
+				for (int k = 0; k < RO; k++)
+#pragma unroll
+					for (int j = 0; j < RT; j++)
+						s_red[(k * RT + j) * NT1 + ltid] = acc[k][j];
+			}
+			__syncthreads();
+			if (grp == 0)
+			{
+#pragma unroll
+				for (int k = 0; k < RO; k++)
+#pragma unroll
+					for (int j = 0; j < RT; j++)
+						acc[k][j] += s_red[(k * RT + j) * NT1 + ltid];
+			}
+			__syncthreads();
+		}
+		if (grp > 0)
+			return;
+	}
+
+#pragma unroll
+	for (int k = 0; k < RO; k++)
+	{
+		int o = o0 + to * RO + k;
+#pragma unroll
+		for (int j = 0; j < RT; j++)
+		{
+			int t = t0 + tt * RT + j;
+			if (o < O && t < T)
+			{
+				XFLOAT v = acc[k][j];
+				if (EXPANDED && blockIdx.y == 0)
+					v += Bt[t];
+				atomicAdd(&g_diff2s[(size_t)o * T + t], v);
+			}
+		}
+	}
+}
+
+
+// kernel selection: V = 0 tiled (v1/v2), 2 = v3
+template<int V, int RO, int RT, int TO, int TT, int PC, int G, bool EXPANDED> struct KSel;
+template<int RO, int RT, int TO, int TT, int PC, int G, bool EXPANDED> struct KSel<0, RO, RT, TO, TT, PC, G, EXPANDED>
+{
+	static constexpr auto fn = diff2_coarse_tiled_kernel<RO, RT, TO, TT, PC, G, EXPANDED>;
+	static void launch(dim3 grid, int nt, cudaStream_t st, const XFLOAT *e, const float2 *it, const XFLOAT *fp, const XFLOAT *Bt, const int *pxy,
+			AccProjectorKernel &pk, XFLOAT *d, int O, int T, int P, int cps, int dbg)
+	{ fn<<<grid, nt, 0, st>>>(e, it, fp, Bt, pk, d, O, T, P, cps, dbg); }
+};
+template<int RO, int RT, int TO, int TT, int PC, int G, bool EXPANDED> struct KSel<2, RO, RT, TO, TT, PC, G, EXPANDED>
+{
+	static constexpr auto fn = diff2_coarse_v3_kernel<RO, RT, TO, TT, PC, G, EXPANDED>;
+	static void launch(dim3 grid, int nt, cudaStream_t st, const XFLOAT *e, const float2 *it, const XFLOAT *fp, const XFLOAT *Bt, const int *pxy,
+			AccProjectorKernel &pk, XFLOAT *d, int O, int T, int P, int cps, int dbg)
+	{ fn<<<grid, nt, 0, st>>>(e, it, fp, Bt, pxy, pk, d, O, T, P, cps, dbg); }
+};
+
 inline int numSMs()
 {
 	static int n = 0;
@@ -373,17 +689,18 @@ inline int numSMs()
 	return n;
 }
 
-template<int RO, int RT, int TO, int TT, int PC, int G, bool EXPANDED>
-void launchCfg(const XFLOAT *eulers, const float2 *img_t, const XFLOAT *fp, const XFLOAT *Bt,
+template<int RO, int RT, int TO, int TT, int PC, int G, int PIPE, bool EXPANDED>
+void launchCfg(const XFLOAT *eulers, const float2 *img_t, const XFLOAT *fp, const XFLOAT *Bt, const int *pxy,
 		AccProjectorKernel &projector, XFLOAT *diff2s, int O, int T, int P, cudaStream_t stream)
 {
 	constexpr int NT = TO * TT * G, OB = TO * RO, TB = TT * RT, SPC = PC * G;
 	static int bps = 0;
 	if (bps == 0)
 	{
+		auto kfn = KSel<PIPE, RO, RT, TO, TT, PC, G, EXPANDED>::fn;
 		if (envInt("RELION_D2C_CARVEOUT", -1) >= 0)
-			cudaFuncSetAttribute(diff2_coarse_tiled_kernel<RO, RT, TO, TT, PC, G, EXPANDED>, cudaFuncAttributePreferredSharedMemoryCarveout, envInt("RELION_D2C_CARVEOUT", -1));
-		cudaOccupancyMaxActiveBlocksPerMultiprocessor(&bps, diff2_coarse_tiled_kernel<RO, RT, TO, TT, PC, G, EXPANDED>, NT, 0);
+			cudaFuncSetAttribute(kfn, cudaFuncAttributePreferredSharedMemoryCarveout, envInt("RELION_D2C_CARVEOUT", -1));
+		cudaOccupancyMaxActiveBlocksPerMultiprocessor(&bps, kfn, NT, 0);
 		if (bps <= 0) bps = 1;
 	}
 	int gx = (O + OB - 1) / OB;
@@ -398,19 +715,20 @@ void launchCfg(const XFLOAT *eulers, const float2 *img_t, const XFLOAT *fp, cons
 	int cps = (chunks + ksplit - 1) / ksplit;
 	ksplit = (chunks + cps - 1) / cps;
 	dim3 grid(gx, ksplit, gz);
-	diff2_coarse_tiled_kernel<RO, RT, TO, TT, PC, G, EXPANDED><<<grid, NT, 0, stream>>>(
-			eulers, img_t, fp, Bt, projector, diff2s, O, T, P, cps, dbgMode());
+	KSel<PIPE, RO, RT, TO, TT, PC, G, EXPANDED>::launch(grid, NT, stream,
+			eulers, img_t, fp, Bt, pxy, projector, diff2s, O, T, P, cps, dbgMode());
 }
 
 template<bool EXPANDED>
-void launchAll(int cfg, const XFLOAT *eulers, const float2 *img_t, const XFLOAT *fp, const XFLOAT *Bt,
+void launchAll(int cfg, const XFLOAT *eulers, const float2 *img_t, const XFLOAT *fp, const XFLOAT *Bt, const int *pxy,
 		AccProjectorKernel &projector, XFLOAT *diff2s, int O, int T, int P, cudaStream_t stream)
 {
 	if (cfg < 0)
-		cfg = (T <= 9) ? 3 : (T <= 21 ? 10 : 0);
+		cfg = (T <= 9) ? 57 : 50;   // v3 kernel; translations beyond 21 are tiled over gridDim.z
 	switch (cfg)
 	{
-#define D2C_CFG(n, RO, RT, TO, TT, PC, G) case n: launchCfg<RO, RT, TO, TT, PC, G, EXPANDED>(eulers, img_t, fp, Bt, projector, diff2s, O, T, P, stream); break;
+#define D2C_CFG(n, RO, RT, TO, TT, PC, G) case n: launchCfg<RO, RT, TO, TT, PC, G, 0, EXPANDED>(eulers, img_t, fp, Bt, pxy, projector, diff2s, O, T, P, stream); break;
+#define D2C_VCFG(n, RO, RT, TO, TT, PC, G) case n: launchCfg<RO, RT, TO, TT, PC, G, 2, EXPANDED>(eulers, img_t, fp, Bt, pxy, projector, diff2s, O, T, P, stream); break;
 	//          RO RT  TO TT  PC  G      block tile (orient x trans), threads
 	D2C_CFG( 0, 4, 5, 16, 8, 32, 1)   // 64 x 40, 128
 	D2C_CFG( 1, 8, 5, 16, 8, 16, 1)   // 128 x 40, 128
@@ -429,8 +747,25 @@ void launchAll(int cfg, const XFLOAT *eulers, const float2 *img_t, const XFLOAT 
 	D2C_CFG(14, 3, 7, 16, 3,  8, 6)   // 48 x 21, 288
 	D2C_CFG(15, 4, 3, 16, 7, 16, 2)   // 64 x 21, 224
 	D2C_CFG(16, 3, 3, 16, 7,  8, 6)   // 48 x 21, 672
+	D2C_CFG(17, 3, 3, 16, 7,  8, 7)   // 48 x 21, 784
+	D2C_CFG(18, 3, 3, 16, 3,  4, 16)  // 48 x 9, 768
+	D2C_CFG(19, 4, 3, 16, 3,  4, 12)  // 64 x 9, 576
+	D2C_CFG(20, 3, 3, 16, 3,  4, 8)   // 48 x 9, 384
+	D2C_CFG(21, 3, 3, 16, 3,  8, 8)   // 48 x 9, 384 (PC 8)
+	D2C_CFG(22, 2, 3, 16, 7,  8, 6)   // 32 x 21, 672
+	D2C_CFG(23, 3, 7, 16, 3,  4, 12)  // 48 x 21, 576
+	// v3: NT must be a multiple of 8*OB, G*PC a multiple of 8*NT/(8*OB)
+	D2C_VCFG(50, 3, 7, 16, 3,  3, 8)  // 48 x 21, 384, SPC 24, NPROJ 3
+	D2C_VCFG(51, 3, 7, 16, 3,  2, 8)  // 48 x 21, 384, SPC 16, NPROJ 2
+	D2C_VCFG(52, 3, 7, 16, 3,  1, 16) // 48 x 21, 768, SPC 16, NPROJ 1
+	D2C_VCFG(53, 3, 7, 16, 3,  1, 8)  // 48 x 21, 384, SPC 8, NPROJ 1
+	D2C_VCFG(54, 3, 3, 16, 3,  4, 8)  // 48 x 9, 384, SPC 32, NPROJ 4
+	D2C_VCFG(55, 3, 3, 16, 3,  2, 8)  // 48 x 9, 384, SPC 16, NPROJ 2
+	D2C_VCFG(56, 3, 3, 16, 3,  2, 16) // 48 x 9, 768, SPC 32, NPROJ 2
+	D2C_VCFG(57, 3, 3, 16, 3,  3, 8)  // 48 x 9, 384, SPC 24, NPROJ 3
 #undef D2C_CFG
-	default: launchCfg<4, 5, 16, 8, 32, 1, EXPANDED>(eulers, img_t, fp, Bt, projector, diff2s, O, T, P, stream); break;
+#undef D2C_VCFG
+	default: launchCfg<4, 5, 16, 8, 32, 1, 0, EXPANDED>(eulers, img_t, fp, Bt, pxy, projector, diff2s, O, T, P, stream); break;
 	}
 }
 
@@ -440,16 +775,17 @@ inline void prepare(XFLOAT *scratch, const XFLOAT *trans_x, const XFLOAT *trans_
 {
 	float2 *img_t = reinterpret_cast<float2 *>(scratch);
 	XFLOAT *fp = scratch + 2 * (size_t)T * P;
-	XFLOAT *Bt = fp + P;
+	int *pxy = reinterpret_cast<int *>(fp + P);
+	XFLOAT *Bt = fp + 2 * (size_t)P;
 	int blocks = (P + 127) / 128;
 	if (expanded)
 	{
 		cudaMemsetAsync(Bt, 0, sizeof(XFLOAT) * T, stream);
-		prep_kernel<true><<<blocks, 128, 0, stream>>>(trans_x, trans_y, g_real, g_imag, g_corr, img_t, fp, Bt,
+		prep_kernel<true><<<blocks, 128, 0, stream>>>(trans_x, trans_y, g_real, g_imag, g_corr, img_t, fp, Bt, pxy,
 				T, P, projector.imgX, projector.imgY, projector.maxR);
 	}
 	else
-		prep_kernel<false><<<blocks, 128, 0, stream>>>(trans_x, trans_y, g_real, g_imag, g_corr, img_t, fp, Bt,
+		prep_kernel<false><<<blocks, 128, 0, stream>>>(trans_x, trans_y, g_real, g_imag, g_corr, img_t, fp, Bt, pxy,
 				T, P, projector.imgX, projector.imgY, projector.maxR);
 }
 
@@ -478,11 +814,12 @@ inline bool run(XFLOAT *scratch, AccProjectorKernel &projector,
 	prepare(scratch, trans_x, trans_y, Fimg_real, Fimg_imag, corr_img, T, P, projector, stream, expanded);
 	const float2 *img_t = reinterpret_cast<const float2 *>(scratch);
 	const XFLOAT *fp = scratch + 2 * (size_t)T * P;
-	const XFLOAT *Bt = fp + P;
+	const int *pxy = reinterpret_cast<const int *>(fp + P);
+	const XFLOAT *Bt = fp + 2 * (size_t)P;
 	if (expanded)
-		launchAll<true>(forcedCfg(), eulers, img_t, fp, Bt, projector, diff2s, O, T, P, stream);
+		launchAll<true>(forcedCfg(), eulers, img_t, fp, Bt, pxy, projector, diff2s, O, T, P, stream);
 	else
-		launchAll<false>(forcedCfg(), eulers, img_t, fp, Bt, projector, diff2s, O, T, P, stream);
+		launchAll<false>(forcedCfg(), eulers, img_t, fp, Bt, pxy, projector, diff2s, O, T, P, stream);
 	return true;
 }
 
@@ -519,6 +856,11 @@ inline void compare(const XFLOAT *d_orig, const XFLOAT *d_new, size_t n, cudaStr
 	for (size_t i = 0; i < n; i++)
 	{
 		double d = fabs((double)a[i] - (double)b[i]);
+		if (d > 0.05 && envInt("RELION_D2C_CHECKPRINT", 0))
+		{
+			static std::atomic<int> np(0);
+			if (np++ < 40) fprintf(stderr, "D2C_DEV n=%zu i=%zu orig=%.6f new=%.6f\n", n, i, (double)a[i], (double)b[i]);
+		}
 		mabs = std::max(mabs, d);
 		sabs += d;
 		mval = std::max(mval, fabs((double)a[i]));

@@ -966,6 +966,32 @@ void kernel_wavg(
 		deviceStream_t stream)
 {
 #ifdef _CUDA_ENABLED
+	if (!DATA3D && !accUseOrigWavgKernel() &&
+		orientation_num <= ACC_TILED_MAX_ORIENTATIONS && translation_num <= ACC_TILED_MAX_TRANSLATIONS)
+	{
+		// K2: pixel-tiled variant (see cuda_kernel_wavg_tiled)
+		if (orientation_num == 0)
+			return;
+		dim3 grid((image_size + WAVG_TILED_BLOCK_SIZE - 1) / WAVG_TILED_BLOCK_SIZE, orientation_num);
+		cuda_kernel_wavg_tiled<REFCTF,REF3D,WAVG_TILED_BLOCK_SIZE><<<grid,WAVG_TILED_BLOCK_SIZE,3*translation_num*sizeof(XFLOAT),stream>>>(
+			g_eulers,
+			projector,
+			image_size,
+			g_img_real,
+			g_img_imag,
+			g_trans_x,
+			g_trans_y,
+			g_weights,
+			g_ctfs,
+			g_wdiff2s_parts,
+			g_wdiff2s_AA,
+			g_wdiff2s_XA,
+			translation_num,
+			weight_norm,
+			significant_weight,
+			part_scale);
+		return;
+	}
 //We only want as many blocks as there are chunks of orientations to be treated
 	//within the same block (this is done to reduce memory loads in the kernel).
 	dim3 block_dim = orientation_num;//ceil((float)orientation_num/(float)REF_GROUP_SIZE);

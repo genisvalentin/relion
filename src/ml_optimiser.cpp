@@ -9805,7 +9805,9 @@ void MlOptimiser::updateAngularSampling(bool myverb)
                                       sampling.healpix_order + 1 != autosampling_hporder_local_searches);
         do_proceed_resolution = (do_proceed_resolution || nr_iter_wo_resol_gain >= MAX_NR_ITER_WO_RESOL_GAIN);
 
-        const bool do_proceed_hidden_variables = (auto_ignore_angle_changes || nr_iter_wo_large_hidden_variable_changes >= MAX_NR_ITER_WO_LARGE_HIDDEN_VARIABLE_CHANGES);
+        // testbed D1: with random subsets the per-iteration changes in hidden variables compare poses from different iterations, so ignore them in the (subset) global phase
+        const bool d1_ignore_hidden = (auto_subset_frac > 0. && sampling.healpix_order < autosampling_hporder_local_searches);
+        const bool do_proceed_hidden_variables = (auto_ignore_angle_changes || d1_ignore_hidden || nr_iter_wo_large_hidden_variable_changes >= MAX_NR_ITER_WO_LARGE_HIDDEN_VARIABLE_CHANGES);
 
         // Only use a finer angular sampling if the angular accuracy is still above 75% of the estimated accuracy
         // If it is already below, nothing will change and eventually nr_iter_wo_resol_gain or nr_iter_wo_large_hidden_variable_changes will go above MAX_NR_ITER_WO_RESOL_GAIN

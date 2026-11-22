@@ -994,7 +994,35 @@ void runBackProjectKernel(
 #endif
 			else
 #ifdef _CUDA_ENABLED
-			    if(ctf_premultiplied)
+			    if (!accUseOrigBackprojectKernel() &&
+					imageCount <= ACC_TILED_MAX_ORIENTATIONS && translation_num <= ACC_TILED_MAX_TRANSLATIONS)
+				{
+					// K2: pixel-tiled variant (see cuda_kernel_backproject3D_tiled)
+					if (imageCount > 0)
+					{
+						dim3 grid((imgX*imgY + BP_TILED_BLOCK_SIZE - 1) / BP_TILED_BLOCK_SIZE, imageCount);
+						size_t smem = 3*translation_num*sizeof(XFLOAT);
+						if(ctf_premultiplied)
+							cuda_kernel_backproject3D_tiled<true, BP_TILED_BLOCK_SIZE><<<grid,BP_TILED_BLOCK_SIZE,smem,optStream>>>(
+								d_img_real, d_img_imag, trans_x, trans_y,
+								d_weights, d_Minvsigma2s, d_ctfs,
+								translation_num, significant_weight, weight_norm, d_eulers,
+								BP.d_mdlReal, BP.d_mdlImag, BP.d_mdlWeight,
+								BP.maxR2, BP.padding_factor,
+								imgX, imgY, imgX*imgY,
+								BP.mdlX, BP.mdlY, BP.mdlInitY, BP.mdlInitZ);
+						else
+							cuda_kernel_backproject3D_tiled<false, BP_TILED_BLOCK_SIZE><<<grid,BP_TILED_BLOCK_SIZE,smem,optStream>>>(
+								d_img_real, d_img_imag, trans_x, trans_y,
+								d_weights, d_Minvsigma2s, d_ctfs,
+								translation_num, significant_weight, weight_norm, d_eulers,
+								BP.d_mdlReal, BP.d_mdlImag, BP.d_mdlWeight,
+								BP.maxR2, BP.padding_factor,
+								imgX, imgY, imgX*imgY,
+								BP.mdlX, BP.mdlY, BP.mdlInitY, BP.mdlInitZ);
+					}
+				}
+			    else if(ctf_premultiplied)
 					cuda_kernel_backproject3D<false, true><<<imageCount,BP_REF3D_BLOCK_SIZE,0,optStream>>>(
 						d_img_real, d_img_imag,
 						trans_x, trans_y, trans_z,

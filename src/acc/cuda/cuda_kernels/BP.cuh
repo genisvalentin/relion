@@ -9,6 +9,7 @@
 #include "src/acc/acc_backprojector.h"
 #include "src/acc/cuda/cuda_settings.h"
 #include "src/acc/cuda/cuda_kernels/cuda_device_utils.cuh"
+#include "src/acc/acc_kernel_impl_select.h"
 
 
 /*
@@ -820,6 +821,211 @@ __global__ void cuda_kernel_backproject2D_SGD(
 			cuda_atomic_add(&g_model_imag  [y1 * mdl_x + x1], dd11 * imag);
 			cuda_atomic_add(&g_model_weight[y1 * mdl_x + x1], dd11 * Fweight);
 		}
+	}
+}
+
+
+/*
+ * K2: pixel-parallel back-projection (REF3D, non-SGD).
+ *
+ * The original cuda_kernel_backproject3D launches one block per orientation and
+ * loops that block over all image pixels. In local and global searches a particle
+ * has only ~8-48 fine orientations, so its grid is 8-48 blocks of 128 threads on a
+ * 24-SM GPU: latency bound, most SMs idle. This variant also tiles the pixels:
+ * grid = (ceil(img_xy/block_sz), orientation_num). Each block first compacts the
+ * significant translations of its orientation into shared memory in increasing
+ * itrans order (so each per-(orientation,pixel) sum is evaluated in the same order
+ * and with the same expressions as the original kernel), exits early if there are
+ * none, rejects pixels outside max_r before the translation loop, and scatters with
+ * the same trilinear float atomics. Results differ from the original kernel only
+ * through the order of the global atomic additions.
+ *
+ * Dynamic shared memory: 3*translation_num XFLOATs.
+ */
+template < bool CTF_PREMULTIPLIED, int block_sz >
+__global__ void __launch_bounds__(block_sz) cuda_kernel_backproject3D_tiled(
+		const XFLOAT * __restrict__ g_img_real,
+		const XFLOAT * __restrict__ g_img_imag,
+		const XFLOAT * __restrict__ g_trans_x,
+		const XFLOAT * __restrict__ g_trans_y,
+		const XFLOAT * __restrict__ g_weights,
+		const XFLOAT * __restrict__ g_Minvsigma2s,
+		const XFLOAT * __restrict__ g_ctfs,
+		unsigned long translation_num,
+		XFLOAT significant_weight,
+		XFLOAT weight_norm,
+		const XFLOAT * __restrict__ g_eulers,
+		XFLOAT *g_model_real,
+		XFLOAT *g_model_imag,
+		XFLOAT *g_model_weight,
+		int max_r2,
+		XFLOAT padding_factor,
+		unsigned img_x,
+		unsigned img_y,
+		unsigned img_xy,
+		unsigned mdl_x,
+		unsigned mdl_y,
+		int mdl_inity,
+		int mdl_initz)
+{
+	extern __shared__ XFLOAT bp_tiled_smem[];
+	XFLOAT *s_w  = bp_tiled_smem;
+	XFLOAT *s_tx = &bp_tiled_smem[translation_num];
+	XFLOAT *s_ty = &bp_tiled_smem[2*translation_num];
+	__shared__ XFLOAT s_eulers[9];
+	__shared__ int s_nsig;
+
+	const unsigned tid = threadIdx.x;
+	const unsigned img = blockIdx.y;
+
+	if (tid >= 32 && tid < 41)
+		s_eulers[tid-32] = g_eulers[(size_t)img*9+tid-32];
+
+	// Ordered compaction of the significant translations (warp 0)
+	if (tid < 32)
+	{
+		int base = 0;
+		for (unsigned long t0 = 0; t0 < translation_num; t0 += 32)
+		{
+			unsigned long itrans = t0 + tid;
+			XFLOAT w = (XFLOAT)0.;
+			bool sig = false;
+			if (itrans < translation_num)
+			{
+				w = g_weights[(size_t)img * translation_num + itrans];
+				sig = (w >= significant_weight);
+			}
+			unsigned mask = __ballot_sync(0xffffffffu, sig);
+			if (sig)
+			{
+				int pos = base + __popc(mask & ((1u << tid) - 1u));
+				s_w [pos] = w / weight_norm;
+				s_tx[pos] = g_trans_x[itrans];
+				s_ty[pos] = g_trans_y[itrans];
+			}
+			base += __popc(mask);
+		}
+		if (tid == 0)
+			s_nsig = base;
+	}
+	__syncthreads();
+
+	const int nsig = s_nsig;
+	if (nsig == 0)
+		return;
+
+	const unsigned pixel = blockIdx.x * block_sz + tid;
+	if (pixel >= img_xy)
+		return;
+
+	int x = pixel % img_x;
+	int y = pixel / img_x;
+	if (y > (int)(img_y / 2))
+		y = y - img_y;
+
+	XFLOAT xp = (s_eulers[0] * x + s_eulers[1] * y ) * padding_factor;
+	XFLOAT yp = (s_eulers[3] * x + s_eulers[4] * y ) * padding_factor;
+	XFLOAT zp = (s_eulers[6] * x + s_eulers[7] * y ) * padding_factor;
+
+	const int max_r2_vol = max_r2 * padding_factor * padding_factor;
+	// Only consider pixels that are projected inside the sphere in output coordinates.
+	// (Independent of the weights, so testing it first does not change the result.)
+	if ( ( xp * xp + yp * yp  + zp * zp ) > max_r2_vol)
+		return;
+
+	const XFLOAT minvsigma2 = g_Minvsigma2s[pixel];
+	const XFLOAT ctf = g_ctfs[pixel];
+	XFLOAT img_real = g_img_real[pixel];
+	XFLOAT img_imag = g_img_imag[pixel];
+	XFLOAT Fweight = (XFLOAT) 0.0;
+	XFLOAT real = (XFLOAT) 0.0;
+	XFLOAT imag = (XFLOAT) 0.0;
+
+	for (int i = 0; i < nsig; i++)
+	{
+		XFLOAT weight;
+		if(CTF_PREMULTIPLIED)
+		{
+			weight = s_w[i] * minvsigma2;
+			Fweight += weight * ctf; // the ctf array contains ctf^2 when ctf_premultiplied
+		}
+		else
+		{
+			weight = s_w[i] * ctf * minvsigma2;
+			Fweight += weight * ctf;
+		}
+		XFLOAT temp_real, temp_imag;
+		translatePixel(x, y, s_tx[i], s_ty[i], img_real, img_imag, temp_real, temp_imag);
+		real += temp_real * weight;
+		imag += temp_imag * weight;
+	}
+
+	if (Fweight > (XFLOAT) 0.0)
+	{
+		// Only asymmetric half is stored
+		if (xp < (XFLOAT) 0.0)
+		{
+			// Get complex conjugated hermitian symmetry pair
+			xp = -xp;
+			yp = -yp;
+			zp = -zp;
+			imag = -imag;
+		}
+
+		int x0 = floorf(xp);
+		XFLOAT fx = xp - x0;
+
+		int y0 = floorf(yp);
+		XFLOAT fy = yp - y0;
+		y0 -= mdl_inity;
+
+		int z0 = floorf(zp);
+		XFLOAT fz = zp - z0;
+		z0 -= mdl_initz;
+
+		XFLOAT mfx = (XFLOAT)1.0 - fx;
+		XFLOAT mfy = (XFLOAT)1.0 - fy;
+		XFLOAT mfz = (XFLOAT)1.0 - fz;
+
+		const unsigned mdl_xy = mdl_x * mdl_y;
+		const unsigned i000 = z0 * mdl_xy + y0 * mdl_x + x0;
+		const unsigned i010 = i000 + mdl_x;
+		const unsigned i100 = i000 + mdl_xy;
+		const unsigned i110 = i100 + mdl_x;
+
+		XFLOAT dd;
+		dd = mfz * mfy * mfx;
+		cuda_atomic_add(&g_model_real  [i000], dd * real);
+		cuda_atomic_add(&g_model_imag  [i000], dd * imag);
+		cuda_atomic_add(&g_model_weight[i000], dd * Fweight);
+		dd = mfz * mfy *  fx;
+		cuda_atomic_add(&g_model_real  [i000+1], dd * real);
+		cuda_atomic_add(&g_model_imag  [i000+1], dd * imag);
+		cuda_atomic_add(&g_model_weight[i000+1], dd * Fweight);
+		dd = mfz *  fy * mfx;
+		cuda_atomic_add(&g_model_real  [i010], dd * real);
+		cuda_atomic_add(&g_model_imag  [i010], dd * imag);
+		cuda_atomic_add(&g_model_weight[i010], dd * Fweight);
+		dd = mfz *  fy *  fx;
+		cuda_atomic_add(&g_model_real  [i010+1], dd * real);
+		cuda_atomic_add(&g_model_imag  [i010+1], dd * imag);
+		cuda_atomic_add(&g_model_weight[i010+1], dd * Fweight);
+		dd =  fz * mfy * mfx;
+		cuda_atomic_add(&g_model_real  [i100], dd * real);
+		cuda_atomic_add(&g_model_imag  [i100], dd * imag);
+		cuda_atomic_add(&g_model_weight[i100], dd * Fweight);
+		dd =  fz * mfy *  fx;
+		cuda_atomic_add(&g_model_real  [i100+1], dd * real);
+		cuda_atomic_add(&g_model_imag  [i100+1], dd * imag);
+		cuda_atomic_add(&g_model_weight[i100+1], dd * Fweight);
+		dd =  fz *  fy * mfx;
+		cuda_atomic_add(&g_model_real  [i110], dd * real);
+		cuda_atomic_add(&g_model_imag  [i110], dd * imag);
+		cuda_atomic_add(&g_model_weight[i110], dd * Fweight);
+		dd =  fz *  fy *  fx;
+		cuda_atomic_add(&g_model_real  [i110+1], dd * real);
+		cuda_atomic_add(&g_model_imag  [i110+1], dd * imag);
+		cuda_atomic_add(&g_model_weight[i110+1], dd * Fweight);
 	}
 }
 

@@ -9349,8 +9349,21 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
         RFLOAT acc_trans_class = 0.;
         // Particles are already in random order, so just move from 0 to n_trials
         long int sum_nr_images = 0;
-        for (long int part_id_sorted = my_first_part_id, metadata_offset = 0; part_id_sorted <= my_last_part_id; part_id_sorted++, metadata_offset++)
+        // testbed H1: particles are processed in parallel; per-particle results are reduced afterwards in particle order (deterministic)
+        std::vector<RFLOAT> acc_rot_p(nr_particles, 0.), acc_trans_p(nr_particles, 0.);
+        std::vector<MultidimArray<RFLOAT> > orient_p(nr_particles);
+        const int h1_threads = (getenv("RELION_ACC_SERIAL") != NULL) ? 1 : XMIPP_MAX(1, nr_threads);
+        #pragma omp parallel for num_threads(h1_threads) schedule(dynamic, 1)
+        for (long int h1_ip = 0; h1_ip < nr_particles; h1_ip++)
         {
+            const long int part_id_sorted = my_first_part_id + h1_ip;
+            const long int metadata_offset = h1_ip;
+            MultidimArray<RFLOAT> &my_orient = orient_p[h1_ip];
+            my_orient.initZeros(mymodel.ori_size/2 + 1);
+            // thread-private replica of srand()/rand() (glibc TYPE_3 random), so results equal the serial code
+            struct random_data h1_rbuf; char h1_rstate[128];
+            memset(&h1_rbuf, 0, sizeof(h1_rbuf)); memset(h1_rstate, 0, sizeof(h1_rstate));
+            initstate_r(1, h1_rstate, sizeof(h1_rstate), &h1_rbuf);
 
             std::vector<MultidimArray<RFLOAT> > Fctfs;
             long int part_id = mydata.sorted_idx[part_id_sorted];
@@ -9519,7 +9532,7 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
                         break;
 
                     // part_id to keep exactly the same as in relion-3.0....
-                    init_random_generator(random_seed + part_id);
+                    srandom_r(static_cast<unsigned>(random_seed + part_id), &h1_rbuf);
 
                     MultidimArray<Complex > F1, F2;
                     Matrix2D<RFLOAT> A1, A2;
@@ -9563,7 +9576,7 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
                             if (mymodel.ref_dim == 3)
                             {
                                 // Randomly change rot, tilt or psi
-                                RFLOAT ran = rnd_unif();
+                                int32_t h1_r; random_r(&h1_rbuf, &h1_r); RFLOAT ran = 0.f + static_cast<float>(h1_r) / static_cast<float>(RAND_MAX/(1.f-0.f));
                                 if (ran < 0.3333)
                                     rot2 = rot1 + ang_error;
                                 else if (ran < 0.6667)
@@ -9579,7 +9592,7 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
                         else
                         {
                             // Randomly change xoff or yoff
-                            RFLOAT ran = rnd_unif();
+                            int32_t h1_r; random_r(&h1_rbuf, &h1_r); RFLOAT ran = 0.f + static_cast<float>(h1_r) / static_cast<float>(RAND_MAX/(1.f-0.f));
                             if (mymodel.data_dim == 3 || mydata.is_tomo)
                             {
                                 if (ran < 0.3333)
@@ -9655,20 +9668,26 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
                             int ires = DIRECT_MULTIDIM_ELEM(*myMresol, n);
                             int ires_remapped = ROUND(remap_image_sizes * ires);
                             if (ires > 0 && ires_remapped < XSIZE(mymodel.sigma2_noise[optics_group]))
-                                mymodel.orientability_contrib[iclass](ires_remapped) +=
+                                my_orient(ires_remapped) +=
                                         norm(DIRECT_MULTIDIM_ELEM(F1, n) - DIRECT_MULTIDIM_ELEM(F2, n)) / ( (2 * sigma2_fudge * mymodel.sigma2_noise[optics_group](ires_remapped) ) );
                         }
                     }
 
                 } // end while my_snr >= pvalue
                 if (imode == 0)
-                    acc_rot_class += ang_error;
+                    acc_rot_p[h1_ip] += ang_error;
                 else if (imode == 1)
-                    acc_trans_class += my_pixel_size * sh_error; // now in Angstroms!
+                    acc_trans_p[h1_ip] += my_pixel_size * sh_error; // now in Angstroms!
             } // end for imode
 
-            progress_bar(nr_particles*iclass + metadata_offset);
         } // end for part_id
+        for (long int h1_ip = 0; h1_ip < nr_particles; h1_ip++)
+        {
+            acc_rot_class += acc_rot_p[h1_ip];
+            acc_trans_class += acc_trans_p[h1_ip];
+            mymodel.orientability_contrib[iclass] += orient_p[h1_ip];
+        }
+        progress_bar(nr_particles*(iclass+1));
 
         mymodel.acc_rot[iclass]   = acc_rot_class / (RFLOAT)nr_particles;
         mymodel.acc_trans[iclass] = acc_trans_class / (RFLOAT)nr_particles;

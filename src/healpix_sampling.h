@@ -29,6 +29,9 @@
 #include "src/euler.h"
 #include "src/transformations.h"
 #include "src/helix.h"
+#include <memory>
+#include <mutex>
+#include <cstring>
 
 // For the angular searches
 #define NOPRIOR 0
@@ -67,6 +70,11 @@ public:
 
     /** Flag whether relax symmetry */
     bool isRelax;
+    // testbed H2: cache of direction vectors and their symmetry mates for the fast local-search prior selection
+    struct DirCache { std::vector<RFLOAT> rot, tilt; std::vector<Matrix1D<RFLOAT> > dirs; int nsym; };
+    std::shared_ptr<const DirCache> getDirCache();
+    std::shared_ptr<const DirCache> dir_cache;
+    std::shared_ptr<std::mutex> dir_cache_mutex = std::make_shared<std::mutex>();
 
     /** Name of the Symmetry group */
     FileName fn_sym;

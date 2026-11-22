@@ -18,6 +18,7 @@
  * author citations must be preserved.
  ***************************************************************************/
 #include "src/ml_optimiser_mpi.h"
+#include <fftw3.h>
 #include "src/ml_optimiser.h"
 #ifdef _CUDA_ENABLED
 	#include "src/acc/cuda/cuda_ml_optimiser.h"
@@ -2352,6 +2353,9 @@ void MlOptimiserMpi::combineWeightedSumsTwoRandomHalves()
 
 void MlOptimiserMpi::maximization()
 {
+	// testbed M1: optionally use more FFTW threads in the M-step (followers are otherwise idle); RELION_MSTEP_THREADS=N
+	static const int m1_threads = getenv("RELION_MSTEP_THREADS") ? atoi(getenv("RELION_MSTEP_THREADS")) : 0;
+	struct M1Guard { int n, restore; M1Guard(int n_, int r) : n(n_), restore(r) { if (n > 0) fftw_plan_with_nthreads(n); } ~M1Guard() { if (n > 0) fftw_plan_with_nthreads(restore); } } m1_guard(m1_threads, nr_threads);
 #ifdef DEBUG
 	std::cerr << "MlOptimiserMpi::maximization: Entering " << std::endl;
 #endif

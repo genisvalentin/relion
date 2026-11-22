@@ -13,6 +13,7 @@
 #include "src/error.h"
 */
 #ifdef _CUDA_ENABLED
+#include "src/acc/cuda/cuda_kernels/diff2_coarse_tiled.cuh"
 	using deviceStream_t = cudaStream_t;
 #elif _HIP_ENABLED
 	using deviceStream_t = hipStream_t;
@@ -1180,9 +1181,52 @@ void runDiff2KernelCoarse(
 		long unsigned image_size,
 		deviceStream_t stream,
 		bool do_CC,
-		bool data_is_3D)
+		bool data_is_3D,
+		XFLOAT *d2c_scratch)
 {
 	const long unsigned blocks3D = (data_is_3D? D2C_BLOCK_SIZE_DATA3D : D2C_BLOCK_SIZE_REF3D);
+
+#ifdef _CUDA_ENABLED
+	// Register-tiled coarse kernel (3D reference, 2D data). RELION_D2C_IMPL=0 selects the original kernel.
+	if (!do_CC && projector.mdlZ != 0 && !data_is_3D && d2c_scratch != nullptr && d2c_tiled::impl() > 0)
+	{
+		XFLOAT *d_check = nullptr;
+		size_t ncheck = (size_t)orientation_num * translation_num;
+		if (d2c_tiled::dbgMode())
+		{
+			// tuning only: time the (partial) tiled kernel on a throw-away buffer, then compute the real result with the original kernel
+			XFLOAT *d_tmp = nullptr;
+			HANDLE_ERROR(cudaMalloc((void**)&d_tmp, ncheck * sizeof(XFLOAT)));
+			d2c_tiled::run(d2c_scratch, projector, trans_x, trans_y, corr_img, Fimg_real, Fimg_imag, d_eulers, d_tmp,
+				orientation_num, translation_num, image_size, stream);
+			HANDLE_ERROR(cudaStreamSynchronize(stream));
+			HANDLE_ERROR(cudaFree(d_tmp));
+			runDiff2KernelCoarse(projector, trans_x, trans_y, trans_z, corr_img, Fimg_real, Fimg_imag, d_eulers,
+					diff2s, local_sqrtXi2, orientation_num, translation_num, image_size, stream, do_CC, data_is_3D, nullptr);
+			return;
+		}
+		if (d2c_tiled::checkMode())
+		{
+			DEBUG_HANDLE_ERROR(cudaMalloc((void**)&d_check, ncheck * sizeof(XFLOAT)));
+			DEBUG_HANDLE_ERROR(cudaMemcpyAsync(d_check, diff2s, ncheck * sizeof(XFLOAT), cudaMemcpyDeviceToDevice, stream));
+			runDiff2KernelCoarse(projector, trans_x, trans_y, trans_z, corr_img, Fimg_real, Fimg_imag, d_eulers,
+					d_check, local_sqrtXi2, orientation_num, translation_num, image_size, stream, do_CC, data_is_3D, nullptr);
+		}
+		if (d2c_tiled::run(d2c_scratch, projector, trans_x, trans_y, corr_img, Fimg_real, Fimg_imag, d_eulers, diff2s,
+				orientation_num, translation_num, image_size, stream))
+		{
+			LAUNCH_HANDLE_ERROR(cudaGetLastError());
+			if (d_check)
+			{
+				d2c_tiled::compare(d_check, diff2s, ncheck, stream);
+				DEBUG_HANDLE_ERROR(cudaFree(d_check));
+			}
+			return;
+		}
+		if (d_check)
+			DEBUG_HANDLE_ERROR(cudaFree(d_check));
+	}
+#endif
 
 	if(!do_CC)
 	{

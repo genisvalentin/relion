@@ -1,3 +1,6 @@
+#ifdef _CUDA_ENABLED
+#include "src/acc/cuda/cuda_kernels/diff2_coarse_tiled.cuh"
+#endif
 #include "src/acc/acc_stage_timer.h"
 static omp_lock_t global_mutex;
 
@@ -1194,6 +1197,19 @@ void getAllSquaredDifferencesCoarse(
 	trans_xyz.allAlloc();
 	corr_img.allAlloc();
 
+	// Scratch for the register-tiled coarse diff2 kernel (one slice per class, see d2c_tiled::run)
+	XFLOAT *d2c_scratch_ptr = nullptr;
+	size_t d2c_per_class = 0;
+#ifdef _CUDA_ENABLED
+	AccPtr<XFLOAT> d2c_scratch = ptrFactory.make<XFLOAT>((size_t)0);
+	if (!do_CC && !accMLO->dataIs3D && d2c_tiled::impl() > 0)
+	{
+		d2c_per_class = d2c_tiled::scratchFloats(translation_num, image_size);
+		d2c_scratch.deviceAlloc(d2c_per_class * (size_t)(sp.iclass_max - sp.iclass_min + 1));
+		d2c_scratch_ptr = ~d2c_scratch;
+	}
+#endif
+
     for (unsigned long img_id = 0; img_id < sp.nr_images; img_id++)
 	{
 
@@ -1347,7 +1363,8 @@ void getAllSquaredDifferencesCoarse(
 						image_size,
 						accMLO->classStreams[iclass],
 						do_CC,
-						accMLO->dataIs3D);
+						accMLO->dataIs3D,
+						d2c_scratch_ptr ? d2c_scratch_ptr + d2c_per_class * (size_t)(iclass - sp.iclass_min) : nullptr);
 #if !defined(_SYCL_ENABLED) || defined(USE_ONEDPL)
 				if (img_id == sp.nr_images - 1)
                     mapAllWeightsToMweights(

@@ -25,6 +25,9 @@ public:
 #if defined _CUDA_ENABLED || defined _HIP_ENABLED
 	PROJECTOR_PTR_TYPE mdlReal;
 	PROJECTOR_PTR_TYPE mdlImag;
+#if defined _CUDA_ENABLED && !defined PROJECTOR_NO_TEXTURES
+	cudaTextureObject_t mdlCplx = 0;   // K1: optional interleaved float2 texture (3D models), 0 if absent
+#endif
 #elif _SYCL_ENABLED
 	PROJECTOR_PTR_TYPE mdlComplex;
 #else
@@ -315,6 +318,9 @@ __device__ __forceinline__
 					p.mdlComplex
 #endif
 				);
+#if defined _CUDA_ENABLED && !defined PROJECTOR_NO_TEXTURES
+		k.mdlCplx = p.mdlCplx;
+#endif
 		return k;
 	}
 };  // class AccProjectorKernel

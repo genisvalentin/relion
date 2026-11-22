@@ -3919,7 +3919,6 @@ baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_D);
                 CTIC(timer,"getAllSquaredDifferencesFine");
 				ACC_STAGE(D2_FINE, getAllSquaredDifferencesFine<MlClass>(ipass, op, sp, baseMLO, myInstance, FinePassWeights, FinePassClassMasks, FineProjectionData, ptrFactory, ibody));
 				CTOC(timer,"getAllSquaredDifferencesFine");
-				FinePassWeights.weights.cpToHost();
 
 				AccPtr<XFLOAT> Mweight = ptrFactory.make<XFLOAT>(); //DUMMY
 

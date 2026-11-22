@@ -49,5 +49,33 @@ struct Scope {
 	}
 };
 } // namespace acc_stage_timer
+
+// ---- named CTIC/CTOC timers (diagnostics build only: -DACC_NAMED_TIMERS) ----
+#ifdef ACC_NAMED_TIMERS
+#include <map>
+#include <mutex>
+#include <string>
+namespace acc_stage_timer {
+struct NamedAcc { double wall = 0, cpu = 0; unsigned long long calls = 0; };
+struct NamedReg {
+	std::mutex m; std::map<std::string, NamedAcc> acc;
+	~NamedReg() {
+		if (!reg().enabled) return;
+		for (auto &kv : acc) std::fprintf(stderr, "NAMED %-40s wall_s %10.3f cpu_s %10.3f calls %llu\n", kv.first.c_str(), kv.second.wall, kv.second.cpu, kv.second.calls);
+	}
+};
+inline NamedReg &nreg() { static NamedReg r; return r; }
+struct Open { std::chrono::steady_clock::time_point t0; unsigned long long c0; };
+inline std::map<std::string, Open> &tl_open() { thread_local std::map<std::string, Open> o; return o; }
+inline void named_tic(const char *n) { if (!reg().enabled) return; Open &o = tl_open()[n]; o.t0 = std::chrono::steady_clock::now(); o.c0 = thread_cpu_ns(); }
+inline void named_toc(const char *n) {
+	if (!reg().enabled) return;
+	auto it = tl_open().find(n); if (it == tl_open().end()) return;
+	double w = std::chrono::duration<double>(std::chrono::steady_clock::now() - it->second.t0).count();
+	double c = (thread_cpu_ns() - it->second.c0) * 1e-9;
+	std::lock_guard<std::mutex> g(nreg().m); NamedAcc &a = nreg().acc[n]; a.wall += w; a.cpu += c; a.calls++;
+}
+}
+#endif
 #define ACC_STAGE(stage, ...) do { acc_stage_timer::Scope _acc_stage_scope(acc_stage_timer::stage); __VA_ARGS__; } while (0)
 #endif

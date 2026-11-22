@@ -12,7 +12,14 @@
 #include <string>
 #include <sstream>
 
-#ifdef TIMING_FILES
+#if defined(ACC_NAMED_TIMERS)
+#include "src/acc/acc_stage_timer.h"
+#define	CTIC(timer,timing) (acc_stage_timer::named_tic(timing))
+#define	CTOC(timer,timing) (acc_stage_timer::named_toc(timing))
+#define	GTIC(timer,timing)
+#define	GTOC(timer,timing)
+#define	GATHERGPUTIMINGS(timer)
+#elif defined TIMING_FILES
 #define	CTIC(timer,timing) (timer.cuda_cpu_tic(timing))
 #define	CTOC(timer,timing) (timer.cuda_cpu_toc(timing))
 #define	GTIC(timer,timing) (timer.cuda_gpu_tic(timing))

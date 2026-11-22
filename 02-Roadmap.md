@@ -1,0 +1,84 @@
+---
+tags: [relion, roadmap]
+---
+# 02 — Roadmap and work packages
+
+## Ground rules (user directives)
+- **Only code changes count towards the speedup.** Speedups are measured on L3 with the baseline layout (`mpirun -n 3`, `--j 4`, no MPS) and the baseline flags.
+- **Flag changes (track S) count only if justified as new RELION defaults.** Each S item needs a justification card; until it is accepted its gain is reported separately and not counted.
+- **Setup changes (track O: MPS, more ranks per GPU) are out of scope.** They are reported for information only.
+- Any shortcut is allowed if the final resolution matches the baseline (rule in [[05-Test-Environment]]).
+
+## Code scheme
+| prefix    | meaning                                         |
+| --------- | ----------------------------------------------- |
+| F01–F29   | audit findings ([[00-Index]] · `Findings/`)     |
+| ENV-n, P0 | test environment, baseline profile              |
+| M0–M8     | L0 measurement experiments (gates)              |
+| Q         | GPU runtime: syncs, copies, allocations, caches |
+| K         | GPU kernels                                     |
+| H         | host CPU code                                   |
+| T         | tail: M-step and MPI combine                    |
+| A         | batched tensor-core E-step cluster              |
+| B         | particle compression                            |
+| D         | schedule and data                               |
+| E         | branch-and-bound / pruning                      |
+| S         | proposed default-flag changes                   |
+| O         | setup (excluded)                                |
+| X         | spikes                                          |
+| I-nn      | issues ([[04-Backlog]])                         |
+
+## Status board
+| code           | title                                                                                                    | finding       | status                              | result (details: [[03-Results]])              |
+| -------------- | -------------------------------------------------------------------------------------------------------- | ------------- | ----------------------------------- | --------------------------------------------- |
+| ENV-0…3, ENV-5 | builds, calibration, fixtures, tools, noise floor, L3 fixture                                            | —             | DONE                                | see [[05-Test-Environment]]                   |
+| ENV-4          | L1 capture-and-replay harness (`l1bench`)                                                                | —             | OPEN                                | needed for the A-cluster                      |
+| P0             | baseline profile                                                                                         | —             | DONE                                | kernel shares and host hot spots              |
+| M0             | NumPy E-step harness                                                                                     | F20, F24, F26 | PARTLY DONE                         | pose check passes; I07 open                   |
+| Q0             | CUDA event pool for allocator deferred frees                                                             | F08           | **DONE** (merged)                   | L5 E-step −13 % (j8)                          |
+| Q5             | per-particle sync/copy removal (part 1)                                                                  | F08           | **DONE** (merged)                   | syncs 63 → 17 per particle; L4 −5 %           |
+| H1             | OpenMP accuracy estimation (deterministic)                                                               | —             | **DONE** (merged)                   | small                                         |
+| K2             | pixel-tiled `backproject3D` + `wavg`                                                                     | F01           | **DONE** (merged)                   | kernels 13–44×; L5 E-step −14 %               |
+| K1             | register-tiled coarse diff2 kernel                                                                       | F07, F24      | **DONE** (merged)                   | kernel G3 1.6×, L5 8.9×; G3 E-step −33 %      |
+| H2             | fast local-search prior selection                                                                        | F16           | **DONE** (merged)                   | L5 E-step −27 %                               |
+| H3             | multi-threaded FFTW                                                                                      | F27           | REJECTED                            | no gain                                       |
+| K3             | coarse projection library (global searches)                                                              | F24           | PARKED                              | G3 kernel FP32 1.13×; FP16 unsafe; no L3 gain |
+| D1             | subset warm-start in auto-refine                                                                         | F28           | PARKED                              | not beneficial at 4.5k particles              |
+| S1             | default `--maximum_angular_sampling 0.5` + `--auto_resol_angles`                                         | F05           | PROPOSED (justification pending)    | −37 % L3 wall at matched resolution           |
+| S2             | default `--maxsig 100` in auto-refine                                                                    | —             | PROPOSED (justification pending)    | iteration 2 −70 %                             |
+| S3             | `--auto_local_healpix_order 3`                                                                           | F05           | REJECTED as default                 | mean FSC −0.006                               |
+| O1, O2         | MPS; 4–6 followers per GPU                                                                               | —             | OUT OF SCOPE                        | info only                                     |
+| Q5b            | remaining Q5 items: pinned host buffers, persistent device workspace, CTF arrays on the GPU, I14/I16/I17 | F08           | **NEXT**                            | —                                             |
+| T1             | GPU M-step + overlap of per-iteration setup                                                              | F27           | **NEXT** (after profiling)          | —                                             |
+| Q6             | particle FT/CTF RAM cache                                                                                | F16           | OPEN (small expected gain after H2) | —                                             |
+| Q1             | sm_89 fast-math phase helpers                                                                            | F25           | OPEN                                | —                                             |
+| Q2             | `ceilfracf` fix                                                                                          | F07           | OPEN (trivial)                      | —                                             |
+| A1–A7          | batched tensor-core E-step                                                                               | F24, F25, F29 | OPEN (needs ENV-4, M2)              | —                                             |
+| B1–B3          | polar ψ-FFT, Shannon box, PCA subspace                                                                   | F26           | GATED (M3, M4)                      | —                                             |
+| E0, E1, E2     | B&B prototype, B&B in GEMM, CTF cutoff                                                                   | F20, F06      | GATED (M1, M8)                      | —                                             |
+| T2             | MPI combine ring → collective                                                                            | F03           | LOW (≈0 on one node)                | —                                             |
+| D2             | schedule/convergence statistic                                                                           | F05           | GATED (M7)                          | —                                             |
+| X1             | VDAM warm-start spike                                                                                    | F13           | OPEN (spike)                        | —                                             |
+
+## Next steps (in order)
+1. **Re-baseline the accounting:** L3 with `opt/int2`, baseline layout and baseline flags (code-only), plus code + S1/S2 (for the S justification). Running.
+2. **S1/S2 justification cards:**
+   - S1: show at 0.47° sampling the resolution is unchanged on this dataset and why RELION's 0.75·acc_rot rule over-refines here; ideally confirm on a second dataset.
+   - S2: show `--maxsig 100` only affects iterations with broad posteriors.
+   - Decide default or not.
+3. **Profile the fixed per-iteration overhead** with ncu/nsys now that counters work (expectation setup, accuracy estimate, M-step, write): ≈28 % of the optimised run. Then T1 (GPU M-step, overlap setup with the previous M-step).
+4. **Q5b** (host latency still exposed at the baseline layout without MPS).
+5. **ncu-guided kernel pass:**
+   - K1 is at ≈34 % of FP32 peak, issue/latency bound (SM 58.6 %, L1 44.9 %);
+   - check K2 and `diff2_fine` with full sections.
+6. **A-cluster entry** (A1 → A2 → A3) once ENV-4 exists. This is the route beyond per-particle kernel floors.
+
+## Work-package cards (open items)
+- **Q5b** — follow `testbed/reports/Q5-sync-inventory.md` items Q5-3 (pinned per-thread host arena), Q5-5, Q5-6b–f, Q5-7, Q5-8, Q5-9 (persistent per-thread device workspace), Q5-10, plus I14/I16/I17. Bitwise-equal outputs. Measure L2 at j4 and L3 at n3 j4 without MPS.
+- **T1** — port `BackProjector::reconstruct` (`backprojector.cpp:1382-1810`) to cuFFT with the volume resident on the GPU; overlap `expectationSetup` (reference FT + projector upload) and the accuracy estimate with the M-step. Acceptance: map relative difference ≤ 1e-4 vs CPU; L3 within the rule.
+- **Q6** — RAM cache of each particle's masked/unmasked FT across iterations, re-windowed per iteration. Expected small after H2: remaining prep ≈1 ms per particle of thread time.
+- **ENV-4** — capture branch + `l1bench` replay (spec in `testbed/reports` to be written from the archived plan).
+- **A1–A7** — A1 algebraic refactor (CTF on the particle side, expanded square) → A2 batched driver + GPU-resident whitened cache → A3 global coarse GEMM (FP16 in / FP32 accumulate, 4M complex, margin from M2) → A4 local coarse tiles → A5 fine pass MMA → A6 wavg GEMM + F29 binned BP → A7 shape variants + CUDA Graphs. K3's measurement is a warning: FP16 reference storage flipped 1/1000 particles, so the margins are mandatory.
+
+## Links
+[[00-Index]] · [[03-Results]] · [[04-Backlog]] · [[05-Test-Environment]] · [[01-Architecture]]

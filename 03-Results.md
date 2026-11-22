@@ -1,0 +1,73 @@
+---
+tags: [relion, results]
+---
+# 03 — Results (measured)
+
+Benchmark: beta-galactosidase auto-refine (4501 particles, box 256, D2, job019 flags with `--pad 1`). Layout `mpirun -n 3`, `--j 4`, no MPS. RTX 2000 Ada Laptop. Acceptance rule and tools: [[05-Test-Environment]].
+
+## Headline (code changes only)
+| run (L3) | code | flags | wall s | speedup | masked FSC 0.143 | masked FSC 0.5 | mean FSC 60–120 |
+|---|---|---|---|---|---|---|---|
+| baseline (2 runs) | `opt/base` | baseline | 601.2 / 603.4 | 1.00× | 3.0087 / 3.0103 | 3.4951 / 3.4938 | 0.49726 / 0.49723 |
+| **code only** | `opt/int2` (`relion-opt-v1`) | baseline | **234.3** | **2.57×** | 3.0099 | 3.4939 | 0.49706 |
+| code + proposed defaults S1 + S2 | `opt/int2` | + S1, S2 | 179.6 | 3.35× (S not yet counted) | 3.0196 | 3.4912 | 0.49978 |
+
+- **Code only: 2.57× end-to-end, the same resolution as the baseline.**
+- E-step time summed over the run: 504 s → 190 s (2.65×).
+- Per iteration (E-step, s), baseline → code only:
+  - global order 2: 13.2 → 6.7;
+  - global order 3: 24.3 → 15.8;
+  - local 0.94°: 24.4 → 10.2;
+  - local 0.23°: 63.6 → 13.1 (4.9×).
+- The S1/S2 gain (234 → 180 s) counts only once the S cards in [[02-Roadmap]] are accepted.
+
+## Per work package (L2, 1000 particles, interleaved A/B, median of ≥3)
+| WP | change | stage / kernel effect | E-step effect | correctness |
+|---|---|---|---|---|
+| Q0 | CUDA event pool | allocator lock waits removed | L5: 3.19 → 2.90 s (j4), 2.75 → 2.39 s (j8) | identical |
+| Q5 | 25 same-stream syncs removed, 8 cross-stream pairs → events, scalars kept on the device, dead D2H removed | syncs 63 → 17 per particle, D2H 24 → 19 | L4 −5.0 %, L5 −1.3 %, G3 −1.3 % (j8) | identical poses |
+| H1 | parallel `calculateExpectedAngularErrors` | per-iteration overhead | small | deterministic (thread-private RNG replica) |
+| K2 | `backproject3D` / `wavg`: one block per orientation → pixel tiles | BP 659 → 29 µs, wavg 338 → 7.7 µs per particle (L5); 12.6–44× | L5 −13.8 %, L4 −9.5 % | map FSC ≥ 0.9999999939 |
+| K1 | coarse diff2: per-particle translated images, 3×7 register tiles, 48-orientation blocks, pipelined float2 texture | G3 5.85 → 3.65 ms; L5 0.88 → 0.10 ms per particle | G3 −33 %, L5 −12 %, L4 −8 % | max relative diff2 deviation 1e-6; identical poses |
+| H2 | local-search prior selection: cached direction / symmetry-mate vectors, no per-direction allocations | prep: 4 ms → ≈0 per particle (order 5) | L5 −27 % | identical poses and significant-sample counts |
+
+Each change can be switched back to the original at run time: `RELION_D2C_IMPL=0`, `RELION_BP_IMPL=orig`, `RELION_WAVG_IMPL=orig`, `RELION_H2_OFF=1`, `RELION_ACC_SERIAL=1`.
+
+## Proposed default-flag changes (track S, not counted yet)
+| code | flags | measured on baseline code | resolution |
+|---|---|---|---|
+| S1 | `--maximum_angular_sampling 0.5 --auto_resol_angles` | 601 → 376 s; drops the three 0.23° iterations (63 s each) | 3.0170 / 3.4862 / 0.49976: pass |
+| S2 | `--maxsig 100` | iteration 2 (broad posteriors after the CC iteration, median 237 significant samples): 16.8 → 5.2 s | pass (combined with S1) |
+| S3 | `--auto_local_healpix_order 3` | −8 % on top of S1 + S2 | mean FSC −0.006: rejected as a default |
+| — | `--maximum_angular_sampling 1.0` | 1.75× | FSC 0.5 +0.04 Å: fail |
+| — | `--auto_ignore_angles` | 2.1× | premature convergence: fail |
+
+## Setup experiments (track O, out of scope; information only)
+CUDA MPS let 2 follower processes overlap on the GPU (−25 %). 4 followers + MPS reached 137 s with code + S1 + S2, which shows the GPU still has idle capacity at the baseline layout. Not counted.
+
+## Rejected / parked (measured)
+| WP | result |
+|---|---|
+| H3 multi-threaded FFTW | 138.3 s vs 137.0 s: the per-iteration overhead is not FFT-bound |
+| K3 projection library | G3 kernel 1.13× (FP32, bit-identical); FP16 storage flipped 1/1000 particles by ~180°; no L3 gain |
+| D1 subset warm-start | without catch-up: masked 3.17 Å (fail); with catch-up: pass but 455 s vs 376 s |
+
+## Where the time goes now (code-only run, 234 s)
+- E-step particle loops: ≈170 s; global order-2/3 iterations are GPU-bound in coarse diff2.
+- Fixed per-iteration overhead: ≈2.4 s × 20 iterations (expectation setup, accuracy estimate, M-step, write).
+- Final iteration and startup.
+- ncu on K1 (G3, base clock): SM 58.6 %, L1/TEX 44.9 %, L2 22.6 %, DRAM 0.5 % → issue/latency bound.
+- Next steps: [[02-Roadmap]].
+
+## Baseline profile (P0, before any change; L2 j4, pad 1)
+| regime | E-step s | M-step s | dominant |
+|---|---|---|---|
+| G2 | 1.67 | 0.57 | host-bound (GPU busy 19 %) |
+| G3 | 7.76 | 0.58 | `diff2_coarse` 92 % of kernel time |
+| L4 | 2.10 | 0.56 | coarse diff2, BP, wavg; host prep |
+| L5 | 3.41 | 0.62 | host prep (prior selection 4 ms per particle), BP, wavg |
+
+GPU kernel shares in L3 before K1/K2: coarse diff2 45 %, BP 25 %, wavg 13 %, memcpy 11 %, fine diff2 6 %.
+
+## Links
+[[00-Index]] · [[02-Roadmap]] · [[04-Backlog]] · [[05-Test-Environment]]

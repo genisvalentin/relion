@@ -1,0 +1,38 @@
+---
+tags: [relion, backlog]
+---
+# 04 — Backlog: issues, requested fixes, completed fixes
+
+Codes: **I-nn** = issue. Status: OPEN · FIXED · MITIGATED · INFO.
+Work packages (Q/K/H/T/A/…) are tracked in [[02-Roadmap]]; measured results are in [[03-Results]].
+
+## Open
+| code | issue | where | next step |
+|---|---|---|---|
+| I07 | M0 harness: per-particle posterior concentration does not rank-correlate with RELION (Spearman −0.05). The median pmax matches (0.35 vs 0.44) and poses match (98 % within one step). | `testbed/phaseM/h0` | Check the final-iteration reference, norm/scale correction, translation oversampling, and priors centred on the previous pose. Required before per-particle M1/M2 claims. |
+| I14 | `my_significant_weight` read uninitialised in some paths (RELION bug) | `acc_ml_optimiser_impl.h` ≈1994 / 2540 | Initialise it; add to Q5b. |
+| I16 | Unsynchronised host read in the helical + noise-mask path; latent, it becomes a real race once host buffers are pinned (Q5b) | `getFourierTransformsAndCtfs`, helical branch | Add a stream sync before the host read as part of Q5b. |
+| I17 | Particle image copied by value three times per particle | `data_types.h:44` and callers | Pass by reference (Q5b / Q6). |
+
+## Fixed / mitigated
+| code | issue | resolution | verified by |
+|---|---|---|---|
+| I01 | Pre-existing `Refine3D_benchmark` command lacked `--ctf --sym D2 --norm --scale` and the sampling flags; it never converged | L3 fixture uses the job019 flags (`fixtures/L3.sh`) | baseline reproduces job019 quality (masked 3.03 Å) |
+| I02 | Benchmarking build: `-DTIMING` not passed to nvcc, so `MlOptimiser` has a different layout in `.cu` and `.cpp` | `opt/base` 251a8fca (`cmake/BuildTypes.cmake`) | build + timer output |
+| I03 | Benchmarking build fails: stale `#ifdef TIMING` code in `amyloid_finder.cpp:1094-1101` | `opt/base` 251a8fca | build |
+| I04 | Profiling build fails at CMake generate with CUDA 13 (NVTX3 is header-only) | `opt/base` fa609278 | build |
+| I05 | `-DCUDA_PROFILING` not passed to nvcc, so the NVTX stage ranges are missing | `opt/base` fa28d0b9 (an existing build dir needs `-DRELION_NVCC_FLAGS_PROFILING` explicitly because of the CMake cache) | nsys ranges |
+| I06 | Container CPU quota of 1 CPU (`cpu.max 100000 100000`) caused inverse thread scaling and void multi-rank results | user raised the quota to 20 CPUs | thread sweep scales normally |
+| I08 | Container memory limit of 5 GiB killed multi-rank runs (oom_kill) | user raised it to 24 GiB | L3 runs at n3 and n5 |
+| I09 | Concurrent CPU jobs distort timings (up to 2×) | `gpu_lock.sh` logs load before each run; timed runs only at load < 6; ≥3 repeats | noise floor ≤1.5 % IQR |
+| I10 | GPU performance counters not permitted (`ERR_NVGPUCTRPERM`) | user set `NVreg_RestrictProfilingToAdminUsers=0` | `ncu` works |
+| I11 | nsys crashes (exit 139) when `/tmp` (512 MB tmpfs) is full | `TMPDIR=testbed/tmp` | per-rank nsys profiles |
+| I12 | `gpu_lock.sh` refused to run while the MPS server was up | it ignores `nvidia-cuda-mps-server` | MPS runs |
+| I15 | `powerClass` ignored its stream argument (RELION bug) | fixed in Q5 | Q5 checks |
+
+## Information (no action)
+| code | note |
+|---|---|
+| I18 | Custom-allocator crash bug (upstream #1369) and its fix (#1375) both landed after 5.1.1. `opt/base` contains both. |
+| I19 | In non-MKL builds all CPU FFTs are single-threaded: the FFTW threading hooks sit under `#ifdef MKLFFT`. Enabling `fftw3_threads` (H3) gave no gain. |
+| I20 | `relion_postprocess` is not built in the testbed builds; `tools/postproc.sh` uses the separate install `/opt/relion-opt-tools/relion-fixed`. |

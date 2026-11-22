@@ -82,6 +82,9 @@ public:
 
    //Class streams ( for concurrent scheduling of class-specific kernels)
 	std::vector< cudaStream_t > classStreams;
+	// Q5-2: event fork/join replacing cross-stream host synchronisations
+	cudaEvent_t evFork;
+	std::vector< cudaEvent_t > evJoin;
 	cudaError_t errorStatus;
 
 	CudaFFT transformer1;
@@ -122,10 +125,29 @@ public:
 #endif
 			errorStatus((cudaError_t)0),
 			allocator(bundle->allocator),
-			generateProjectionPlanOnTheFly(bundle->generateProjectionPlanOnTheFly)
+			generateProjectionPlanOnTheFly(bundle->generateProjectionPlanOnTheFly),
+			evFork(NULL)
 	{};
 
 	void resetData();
+
+	// Q5-2: make all pending per-thread-stream work visible to every class stream (fork)
+	void forkToClassStreams(unsigned long iclass_min, unsigned long iclass_max)
+	{
+		HANDLE_ERROR(cudaEventRecord(evFork, cudaStreamPerThread));
+		for (unsigned long k = iclass_min; k <= iclass_max; k++)
+			HANDLE_ERROR(cudaStreamWaitEvent(classStreams[k], evFork, 0));
+	}
+
+	// Q5-2: make class-stream work visible to the per-thread stream (join)
+	void joinFromClassStreams(unsigned long iclass_min, unsigned long iclass_max)
+	{
+		for (unsigned long k = iclass_min; k <= iclass_max; k++)
+		{
+			HANDLE_ERROR(cudaEventRecord(evJoin[k], classStreams[k]));
+			HANDLE_ERROR(cudaStreamWaitEvent(cudaStreamPerThread, evJoin[k], 0));
+		}
+	}
 
 	void doThreadExpectationSomeParticles(int thread_id);
 
@@ -134,6 +156,11 @@ public:
 		for (int i = 0; i < classStreams.size(); i++)
 			if (classStreams[i] != NULL)
 				HANDLE_ERROR(cudaStreamDestroy(classStreams[i]));
+		if (evFork != NULL)
+			HANDLE_ERROR(cudaEventDestroy(evFork));
+		for (size_t i = 0; i < evJoin.size(); i++)
+			if (evJoin[i] != NULL)
+				HANDLE_ERROR(cudaEventDestroy(evJoin[i]));
 	}
 
 	CudaCustomAllocator *getAllocator()	

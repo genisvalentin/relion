@@ -243,6 +243,12 @@ void MlOptimiserCuda::resetData()
 	for (int i = 0; i < nr_classes; i++)
 		HANDLE_ERROR(cudaStreamCreate(&classStreams[i])); //HANDLE_ERROR(cudaStreamCreateWithFlags(&classStreams[i],cudaStreamNonBlocking));
 
+	// Q5-2: persistent timing-disabled events for cross-stream fork/join
+	HANDLE_ERROR(cudaEventCreateWithFlags(&evFork, cudaEventDisableTiming));
+	evJoin.resize(nr_classes);
+	for (int i = 0; i < nr_classes; i++)
+		HANDLE_ERROR(cudaEventCreateWithFlags(&evJoin[i], cudaEventDisableTiming));
+
 	transformer1.clear();
 	transformer2.clear();
 };

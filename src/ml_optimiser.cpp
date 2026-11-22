@@ -916,6 +916,8 @@ void MlOptimiser::parseInitial(int argc, char **argv)
     do_reuse_scratch = parser.checkOption("--reuse_scratch", "Re-use data on scratchdir, instead of wiping it and re-copying all data.");
     keep_scratch = parser.checkOption("--keep_scratch", "Don't remove scratch after convergence. Following jobs that use EXACTLY the same particles should use --reuse_scratch.");
     do_fast_subsets = parser.checkOption("--fast_subsets", "Use faster optimisation by using subsets of the data in the first 15 iterations");
+    auto_subset_frac = textToFloat(parser.getOption("--auto_subset_frac", "(testbed) In auto-refine, use this fraction of each half-set during global (exhaustive) searches; full data from local searches on", "-1"));
+    auto_subset_min = textToInteger(parser.getOption("--auto_subset_min", "(testbed) Minimum number of particles per half-set when --auto_subset_frac is used", "1000"));
 #ifdef ALTCPU
     do_cpu = parser.checkOption("--cpu", "Use intel vectorisation implementation for CPU");
 #else
@@ -9983,11 +9985,32 @@ void MlOptimiser::updateAngularSampling(bool myverb)
 
 }
 
+void MlOptimiser::updateAutoSubsetD1(bool myverb)
+{
+    // testbed D1: subsets only while still doing exhaustive (global) angular searches and not in the final iteration
+    if (!(do_auto_refine && !gradient_refine && auto_subset_frac > 0.)) return;
+    long int nhalf = do_split_random_halves ? mydata.numberOfParticles(1) : mydata.numberOfParticles();
+    bool global_phase = (sampling.healpix_order < autosampling_hporder_local_searches) && !has_converged;
+    subset_size = -1;
+    if (global_phase)
+    {
+        subset_size = XMIPP_MAX((long int)(auto_subset_frac * nhalf), auto_subset_min);
+        if (subset_size >= nhalf) subset_size = -1;
+    }
+    if (myverb) std::cout << " D1 auto-subsets: iter= " << iter << " subset_size per half-set= " << subset_size << " (healpix_order= " << sampling.healpix_order << ")" << std::endl;
+    if (subset_size > 0 && random_seed != 0)
+        mydata.randomiseParticlesOrder(random_seed+iter, do_split_random_halves, subset_size);
+}
+
 void MlOptimiser::updateSubsetSize(bool myverb)
 {
     // If we're doing cisTEM-like acceleration of refinement through subsets: set the subset size here
     long int old_subset_size = subset_size;
-    if (do_fast_subsets)
+    if (do_auto_refine && !gradient_refine && auto_subset_frac > 0.)
+    {
+        // testbed D1: subset decided in updateAutoSubsetD1(), after the angular sampling update (MlOptimiserMpi::expectation)
+    }
+    else if (do_fast_subsets)
     {
         long int min_parts_per_class = (mymodel.ref_dim == 2) ? 100 : 1500;
         if (iter <= 5)

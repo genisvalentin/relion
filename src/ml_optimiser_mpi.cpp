@@ -1109,6 +1109,12 @@ void MlOptimiserMpi::expectation()
 	node->relion_MPI_Bcast(&smallest_changes_optimal_classes, 1, MPI_INT, first_follower, MPI_COMM_WORLD);
 	node->relion_MPI_Bcast(&smallest_changes_optimal_offsets, 1, MY_MPI_DOUBLE, first_follower, MPI_COMM_WORLD);
 	node->relion_MPI_Bcast(&smallest_changes_optimal_orientations, 1, MY_MPI_DOUBLE, first_follower, MPI_COMM_WORLD);
+	if (auto_subset_frac > 0.)
+	{
+		// testbed D1: leader needs the current healpix order to agree on the subset
+		node->relion_MPI_Bcast(&sampling.healpix_order, 1, MPI_INT, first_follower, MPI_COMM_WORLD);
+		updateAutoSubsetD1(node->rank == 1);
+	}
 	if (mymodel.nr_bodies > 1)
 		for (int ibody=0; ibody < mymodel.nr_bodies; ibody++)
 			node->relion_MPI_Bcast(&mymodel.keep_fixed_bodies[ibody], 1, MPI_INT, first_follower, MPI_COMM_WORLD);

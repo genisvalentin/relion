@@ -447,6 +447,9 @@ public:
 
 	// Use subsets like in cisTEM to speed up 2D/3D classification
 	bool do_fast_subsets;
+	// testbed D1: auto-refine subsets during the global (exhaustive) search phase; fraction of each half-set, <=0 = off
+	RFLOAT auto_subset_frac = -1.;
+	long int auto_subset_min = 1000;
 
 	// Available memory (in Gigabyte)
 	size_t available_gpu_memory;
@@ -1205,6 +1208,7 @@ public:
 
 	// Adjust subset size in fast_subsets or Gradient algorithms
 	void updateSubsetSize(bool verb = true);
+	void updateAutoSubsetD1(bool verb = false);
 
 	// Adjust step size for the gradient algorithms
 	void updateStepSize();

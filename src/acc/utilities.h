@@ -485,6 +485,27 @@ static T getMaxOnDevice(AccPtr<T> &ptr)
 #endif
 }
 
+#ifdef _CUDA_ENABLED
+// Q5-4: device-resident reduction outputs (no host copy / no sync)
+template <typename T>
+static void sumToDevice(AccPtr<T> &ptr, T *d_out)
+{
+	CudaKernels::sumToDevice<T>(ptr, d_out);
+}
+
+template <typename T>
+static void minToDevice(AccPtr<T> &ptr, T *d_out)
+{
+	CudaKernels::minToDevice<T>(ptr, d_out);
+}
+
+template <typename T>
+static void maxToDevice(AccPtr<T> &ptr, T *d_out)
+{
+	CudaKernels::maxToDevice<T>(ptr, d_out);
+}
+#endif
+
 template <typename T>
 static std::pair<size_t, T> getArgMinOnDevice(AccPtr<T> &ptr)
 {
@@ -1549,7 +1570,7 @@ void kernel_weights_exponent_coarse(
 		AccPtr<T> &g_pdf_offset,
 		AccPtr<bool> &g_pdf_offset_zeros,
 		AccPtr<T> &g_Mweight,
-		T g_min_diff2,
+		const double *g_min_diff2,
 		unsigned long nr_coarse_orient,
 		unsigned long  nr_coarse_trans)
 {
@@ -1574,7 +1595,7 @@ void kernel_weights_exponent_coarse(
 			~g_pdf_offset,
 			~g_pdf_offset_zeros,
 			~g_Mweight,
-			g_min_diff2,
+			(T)(*g_min_diff2),
 			nr_coarse_orient,
 			nr_coarse_trans,
 			nr_coarse_orient*nr_coarse_trans*num_classes);
@@ -1586,7 +1607,7 @@ void kernel_weights_exponent_coarse(
 			g_pdf_offset.getDevicePtr(),
 			g_pdf_offset_zeros.getDevicePtr(),
 			g_Mweight.getDevicePtr(),
-			g_min_diff2,
+			(T)(*g_min_diff2),
 			nr_coarse_orient,
 			nr_coarse_trans,
 			((size_t)nr_coarse_orient)*((size_t)nr_coarse_trans)*((size_t)num_classes),
@@ -1598,7 +1619,7 @@ void kernel_weights_exponent_coarse(
 			~g_pdf_offset,
 			~g_pdf_offset_zeros,
 			~g_Mweight,
-			g_min_diff2,
+			(T)(*g_min_diff2),
 			nr_coarse_orient,
 			nr_coarse_trans,
 			((size_t)nr_coarse_orient)*((size_t)nr_coarse_trans)*((size_t)num_classes));
@@ -1609,12 +1630,25 @@ void kernel_weights_exponent_coarse(
 			~g_pdf_offset,
 			~g_pdf_offset_zeros,
 			~g_Mweight,
-			g_min_diff2,
+			(T)(*g_min_diff2),
 			nr_coarse_orient,
 			nr_coarse_trans,
 			((size_t)nr_coarse_orient)*((size_t)nr_coarse_trans)*((size_t)num_classes));
 #endif
 }
+
+#ifdef _CUDA_ENABLED
+// Q5-4: exponentiate reading the max-weight from device memory instead of a host value
+template<typename T>
+void kernel_exponentiate_ptr(
+		AccPtr<T> &array,
+		const T *d_max)
+{
+	int blockDim = (int) ceilf( (double)array.getSize() / (double)BLOCK_SIZE );
+	cuda_kernel_exponentiate_ptr<T>
+	<<< blockDim,BLOCK_SIZE,0,array.getStream()>>>(~array, d_max, array.getSize());
+}
+#endif
 
 template<typename T>
 void kernel_exponentiate(

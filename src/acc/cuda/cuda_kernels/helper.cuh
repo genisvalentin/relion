@@ -19,7 +19,7 @@ __global__ void cuda_kernel_weights_exponent_coarse(
 		T *g_pdf_offset,
 		bool *g_pdf_offset_zeros,
 		T *g_weights,
-		T g_min_diff2,
+		const double *g_min_diff2,
 		int nr_coarse_orient,
 		int nr_coarse_trans,
 		int max_idx)
@@ -31,16 +31,46 @@ __global__ void cuda_kernel_weights_exponent_coarse(
 
 	if(idx < max_idx)
 	{
+		T min_d = (T)(*g_min_diff2);
 		int itrans = idx % nr_coarse_trans;
 		int iorient = (idx - itrans) / nr_coarse_trans;
 
 		T diff2 = g_weights[idx];
-		if( diff2 < g_min_diff2 || g_pdf_orientation_zeros[iorient] || g_pdf_offset_zeros[itrans])
+		if( diff2 < min_d || g_pdf_orientation_zeros[iorient] || g_pdf_offset_zeros[itrans])
 			g_weights[idx] = -99e99; //large negative number
 		else
-			g_weights[idx] = g_pdf_orientation[iorient] + g_pdf_offset[itrans] + g_min_diff2 - diff2;
+			g_weights[idx] = g_pdf_orientation[iorient] + g_pdf_offset[itrans] + min_d - diff2;
 	}
 }
+
+template<typename T>
+__global__ void cuda_kernel_exponentiate_ptr(
+		T *g_array,
+		const T *d_max,
+		size_t size)
+{
+	int idx = threadIdx.x + blockIdx.x*BLOCK_SIZE;
+	if(idx < size)
+	{
+		T add = (T)50 - *d_max;
+		T a = g_array[idx] + add;
+#ifdef ACC_DOUBLE_PRECISION
+		if (a < -700.)
+			g_array[idx] = 0.f;
+		else
+			g_array[idx] = exp(a);
+#else
+		if (a < -88.f)
+			g_array[idx] = 0.;
+		else
+			g_array[idx] = expf(a);
+#endif
+	}
+}
+
+// Q5-4: 1-thread helpers writing the device-resident double min_diff2 (defined in helper.cu)
+__global__ void cuda_kernel_set_min_diff2(const XFLOAT *min_c, double *min_diff2);
+__global__ void cuda_kernel_update_min_diff2_byval(XFLOAT wmax, double *min_diff2);
 
 template<typename T>
 __global__ void cuda_kernel_exponentiate(
@@ -171,7 +201,7 @@ __global__ void cuda_kernel_exponentiate_weights_fine(
 		XFLOAT *g_pdf_offset,
 		bool *g_pdf_offset_zeros,
 		XFLOAT *g_weights,
-		XFLOAT min_diff2,
+		const double *min_diff2,
 		int oversamples_orient,
 		int oversamples_trans,
 		unsigned long *d_rot_id,
@@ -234,7 +264,7 @@ __global__ void cuda_kernel_cosineFilter(	XFLOAT *vol,
 											XFLOAT radius,
 											XFLOAT radius_p,
 											XFLOAT cosine_width,
-											XFLOAT sum_bg_total);
+											const XFLOAT *d_sum, const XFLOAT *d_sum_bg);
 
 __global__ void cuda_kernel_initOrientations(RFLOAT *pdfs, XFLOAT *pdf_orientation, bool *pdf_orientation_zeros, size_t sz);
 

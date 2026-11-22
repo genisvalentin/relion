@@ -617,7 +617,9 @@ void getFourierTransformsAndCtfs(long int part_id,
             XFLOAT radius_p = radius + cosine_width;
 
             // For zero-masking, we need the background-value
+#ifndef _CUDA_ENABLED
             XFLOAT bg_val(0.);
+#endif
             if(baseMLO->do_zero_mask)
             {
 #ifdef _SYCL_ENABLED
@@ -648,8 +650,13 @@ void getFourierTransformsAndCtfs(long int part_id,
 #endif
 
                 // Finalize the background value
+#ifdef _CUDA_ENABLED
+                AccUtilities::sumToDevice<XFLOAT>(softMaskSum, &(accMLO->devScalars->mask_sum));
+                AccUtilities::sumToDevice<XFLOAT>(softMaskSum_bg, &(accMLO->devScalars->mask_sum_bg));
+#else
                 bg_val = (RFLOAT) AccUtilities::getSumOnDevice<XFLOAT>(softMaskSum_bg) /
                     (RFLOAT) AccUtilities::getSumOnDevice<XFLOAT>(softMaskSum);
+#endif
             }
 
             //avoid kernel-calls warning about null-pointer for RandomImage
@@ -664,7 +671,11 @@ void getFourierTransformsAndCtfs(long int part_id,
                 radius,
                 radius_p,
                 cosine_width,
+#ifdef _CUDA_ENABLED
+                &(accMLO->devScalars->mask_sum), &(accMLO->devScalars->mask_sum_bg));
+#else
                 bg_val);
+#endif
 
 #ifdef _HIP_ENABLED
             LAUNCH_PRIVATE_ERROR(hipGetLastError(),accMLO->errorStatus);
@@ -1396,7 +1407,12 @@ void getAllSquaredDifferencesCoarse(
 #if defined(_SYCL_ENABLED) && ! defined(USE_ONEDPL)
 	allWeights.setAccType(accCPU);
 #endif
+#ifdef _CUDA_ENABLED
+    AccUtilities::minToDevice<XFLOAT>(allWeights, &(accMLO->devScalars->min_c));
+    cuda_kernel_set_min_diff2<<<1,1,0,cudaStreamPerThread>>>(&(accMLO->devScalars->min_c), &(accMLO->devScalars->min_diff2));
+#else
     op.min_diff2 = AccUtilities::getMinOnDevice<XFLOAT>(allWeights);
+#endif
     //std::cerr << " min_diff2 coarse= " << op.min_diff2 << std::endl;
 
 #ifdef TIMING
@@ -1865,7 +1881,12 @@ void getAllSquaredDifferencesFine(
     // SHWS6July2022: only search for smallest diff2 after all img_id have been summed
     if(baseMLO->adaptive_oversampling!=0)
     {
+#ifdef _CUDA_ENABLED
+        AccUtilities::minToDevice<XFLOAT>(FinePassWeights.weights, &(accMLO->devScalars->min_c));
+        cuda_kernel_set_min_diff2<<<1,1,0,cudaStreamPerThread>>>(&(accMLO->devScalars->min_c), &(accMLO->devScalars->min_diff2));
+#else
         op.min_diff2 = (RFLOAT) AccUtilities::getMinOnDevice<XFLOAT>(FinePassWeights.weights);
+#endif
     }
     CTOC(accMLO->timer,"collect_data_1");
     //std::cerr << "  fine pass minweight  =  " << op.min_diff2 << std::endl;
@@ -2178,19 +2199,31 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
                     pdf_offset,
                     pdf_offset_zeros,
                     ipartMweight,
-                    (XFLOAT)op.min_diff2,
+#ifdef _CUDA_ENABLED
+                    &(accMLO->devScalars->min_diff2),
+#else
+                    &op.min_diff2,
+#endif
                     sp.nr_dir*sp.nr_psi,
                     sp.nr_trans);
 
 
+#ifdef _CUDA_ENABLED
+            AccUtilities::maxToDevice<XFLOAT>(ipartMweight, &(accMLO->devScalars->max_c));
+#else
             XFLOAT weights_max = AccUtilities::getMaxOnDevice<XFLOAT>(ipartMweight);
+#endif
 
             /*
              * Add 50 since we want to stay away from e^88, which approaches the single precision limit.
              * We still want as high numbers as possible to utilize most of the single precision span.
              * Dari - 201710
             */
+#ifdef _CUDA_ENABLED
+            AccUtilities::kernel_exponentiate_ptr( ipartMweight, &(accMLO->devScalars->max_c) );
+#else
             AccUtilities::kernel_exponentiate( ipartMweight, 50 - weights_max);
+#endif
 
             CTIC(accMLO->timer,"sort");
 #ifdef _HIP_ENABLED
@@ -2387,7 +2420,11 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
                             ~pdf_offset_class,
                             ~pdf_offset_zeros_class,
                             ~thisClassPassWeights.weights,
-                            (XFLOAT)op.min_diff2,
+#ifdef _CUDA_ENABLED
+                            &(accMLO->devScalars->min_diff2),
+#else
+                            &op.min_diff2,
+#endif
                             sp.nr_oversampled_rot,
                             sp.nr_oversampled_trans,
                             ~thisClassPassWeights.rot_id,
@@ -2420,13 +2457,16 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
                 }
             }
 
+#ifndef _CUDA_ENABLED
             op.min_diff2 += 50 - weights_max;
+#endif
 #ifdef _HIP_ENABLED
             for (unsigned long exp_iclass = sp.iclass_min; exp_iclass <= sp.iclass_max; exp_iclass++)
                 DEBUG_HANDLE_ERROR(hipStreamSynchronize(accMLO->classStreams[exp_iclass]));
             DEBUG_HANDLE_ERROR(hipStreamSynchronize(hipStreamPerThread));
 #elif _CUDA_ENABLED
             accMLO->joinFromClassStreams(sp.iclass_min, sp.iclass_max);
+            cuda_kernel_update_min_diff2_byval<<<1,1,0,cudaStreamPerThread>>>(weights_max, &(accMLO->devScalars->min_diff2));
 #elif defined(_SYCL_ENABLED) && defined(USE_ONEDPL)
 			if (accMLO->useStream())
 				for (unsigned long exp_iclass = sp.iclass_min; exp_iclass <= sp.iclass_max; exp_iclass++)
@@ -3418,6 +3458,8 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 
 			wdiff2s.cpToHost();
 			DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
+			// Q5-4: fetch device-resident min_diff2 for the dLL computation below
+			cudaMemcpy(&op.min_diff2, &(accMLO->devScalars->min_diff2), sizeof(double), cudaMemcpyDeviceToHost);
 	#elif _SYCL_ENABLED
 			if (accMLO->useStream())
 				for (unsigned long exp_iclass = sp.iclass_min; exp_iclass <= sp.iclass_max; exp_iclass++)

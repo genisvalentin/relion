@@ -249,6 +249,9 @@ void MlOptimiserCuda::resetData()
 	for (int i = 0; i < nr_classes; i++)
 		HANDLE_ERROR(cudaEventCreateWithFlags(&evJoin[i], cudaEventDisableTiming));
 
+	// Q5-4: persistent device-resident reduction scalars
+	HANDLE_ERROR(cudaMalloc((void**)&devScalars, sizeof(DevScalars)));
+
 	transformer1.clear();
 	transformer2.clear();
 };

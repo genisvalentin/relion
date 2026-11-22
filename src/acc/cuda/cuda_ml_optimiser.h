@@ -74,6 +74,16 @@ public:
 	}
 
 };
+// Q5-4: persistent device-resident reduction scalars (one per host thread)
+struct DevScalars
+{
+	XFLOAT mask_sum;      // soft-mask normalisation sum
+	XFLOAT mask_sum_bg;   // soft-mask background sum
+	XFLOAT min_c;         // min diff2 (XFLOAT; coarse then fine)
+	XFLOAT max_c;         // coarse max weight
+	double min_diff2;     // running double min_diff2
+};
+
 class MlOptimiserCuda
 {
 public:
@@ -85,6 +95,7 @@ public:
 	// Q5-2: event fork/join replacing cross-stream host synchronisations
 	cudaEvent_t evFork;
 	std::vector< cudaEvent_t > evJoin;
+	DevScalars *devScalars;
 	cudaError_t errorStatus;
 
 	CudaFFT transformer1;
@@ -126,7 +137,8 @@ public:
 			errorStatus((cudaError_t)0),
 			allocator(bundle->allocator),
 			generateProjectionPlanOnTheFly(bundle->generateProjectionPlanOnTheFly),
-			evFork(NULL)
+			evFork(NULL),
+			devScalars(NULL)
 	{};
 
 	void resetData();
@@ -161,6 +173,8 @@ public:
 		for (size_t i = 0; i < evJoin.size(); i++)
 			if (evJoin[i] != NULL)
 				HANDLE_ERROR(cudaEventDestroy(evJoin[i]));
+		if (devScalars != NULL)
+			HANDLE_ERROR(cudaFree(devScalars));
 	}
 
 	CudaCustomAllocator *getAllocator()	

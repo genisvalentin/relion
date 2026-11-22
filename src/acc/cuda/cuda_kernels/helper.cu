@@ -33,13 +33,24 @@ template __global__ void cuda_kernel_make_eulers_3D<false,false,false>(XFLOAT *,
  * This draft of a kernel assumes input that has jobs which have a single orientation and sequential translations within each job.
  *
  */
+// Q5-4: 1-thread helpers writing the device-resident double min_diff2
+__global__ void cuda_kernel_set_min_diff2(const XFLOAT *min_c, double *min_diff2)
+{
+	*min_diff2 = (double)*min_c;
+}
+
+__global__ void cuda_kernel_update_min_diff2_byval(XFLOAT wmax, double *min_diff2)
+{
+	*min_diff2 += (double)((XFLOAT)50 - wmax);
+}
+
 __global__ void cuda_kernel_exponentiate_weights_fine(
 		XFLOAT *g_pdf_orientation,
 		bool *g_pdf_orientation_zeros,
 		XFLOAT *g_pdf_offset,
 		bool *g_pdf_offset_zeros,
 		XFLOAT *g_weights,
-		XFLOAT min_diff2,
+		const double *min_diff2,
 		int oversamples_orient,
 		int oversamples_trans,
 		unsigned long *d_rot_id,
@@ -57,6 +68,7 @@ __global__ void cuda_kernel_exponentiate_weights_fine(
 
 	if (jobid<job_num)
 	{
+		XFLOAT min_d = (XFLOAT)*min_diff2;
 		long int pos = d_job_idx[jobid];
 		// index of comparison
 		long int ix = d_rot_id   [pos];   // each thread gets its own orient...
@@ -68,10 +80,10 @@ __global__ void cuda_kernel_exponentiate_weights_fine(
 		{
 			c_itrans = ( iy - (iy % oversamples_trans))/ oversamples_trans;
 
-			if( g_weights[pos+itrans] < min_diff2 || g_pdf_orientation_zeros[ix] || g_pdf_offset_zeros[c_itrans])
+			if( g_weights[pos+itrans] < min_d || g_pdf_orientation_zeros[ix] || g_pdf_offset_zeros[c_itrans])
 				g_weights[pos+itrans] = -99e99; //large negative number
 			else
-				g_weights[pos+itrans] = g_pdf_orientation[ix] + g_pdf_offset[c_itrans] + min_diff2 - g_weights[pos+itrans];
+				g_weights[pos+itrans] = g_pdf_orientation[ix] + g_pdf_offset[c_itrans] + min_d - g_weights[pos+itrans];
 		}
 	}
 }
@@ -437,7 +449,7 @@ __global__ void cuda_kernel_cosineFilter(	XFLOAT *vol,
 											XFLOAT radius,
 											XFLOAT radius_p,
 											XFLOAT cosine_width,
-											XFLOAT bg_value)
+											const XFLOAT *d_sum, const XFLOAT *d_sum_bg)
 {
 
 	int tid = threadIdx.x;
@@ -447,6 +459,7 @@ __global__ void cuda_kernel_cosineFilter(	XFLOAT *vol,
 	XFLOAT r, raisedcos, defVal;
 	int x,y,z;
 	__shared__ XFLOAT     img_pixels[SOFTMASK_BLOCK_SIZE];
+	XFLOAT bg_value = (XFLOAT)(__ddiv_rn((double)*d_sum_bg, (double)*d_sum));
 
 	long int texel_pass_num = ceilfracf(vol_size,SOFTMASK_BLOCK_SIZE*gridDim.x);
 	int texel = bid*SOFTMASK_BLOCK_SIZE*texel_pass_num + tid;

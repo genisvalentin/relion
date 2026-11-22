@@ -195,6 +195,45 @@ if (ptr.getAllocator() == NULL)
 }
 
 template <typename T>
+static void sumToDevice(AccPtr<T> &ptr, T *d_out)
+{
+	size_t temp_storage_size = 0;
+	DEBUG_HANDLE_ERROR(cub::DeviceReduce::Sum( NULL, temp_storage_size, ~ptr, d_out, ptr.getSize()));
+	if(temp_storage_size==0)
+		temp_storage_size=1;
+	CudaCustomAllocator::Alloc* alloc = ptr.getAllocator()->alloc(temp_storage_size);
+	DEBUG_HANDLE_ERROR(cub::DeviceReduce::Sum( alloc->getPtr(), temp_storage_size, ~ptr, d_out, ptr.getSize(), ptr.getStream()));
+	alloc->markReadyEvent(ptr.getStream());
+	alloc->doFreeWhenReady();
+}
+
+template <typename T>
+static void minToDevice(AccPtr<T> &ptr, T *d_out)
+{
+	size_t temp_storage_size = 0;
+	DEBUG_HANDLE_ERROR(cub::DeviceReduce::Min( NULL, temp_storage_size, ~ptr, d_out, ptr.getSize()));
+	if(temp_storage_size==0)
+		temp_storage_size=1;
+	CudaCustomAllocator::Alloc* alloc = ptr.getAllocator()->alloc(temp_storage_size);
+	DEBUG_HANDLE_ERROR(cub::DeviceReduce::Min( alloc->getPtr(), temp_storage_size, ~ptr, d_out, ptr.getSize(), ptr.getStream()));
+	alloc->markReadyEvent(ptr.getStream());
+	alloc->doFreeWhenReady();
+}
+
+template <typename T>
+static void maxToDevice(AccPtr<T> &ptr, T *d_out)
+{
+	size_t temp_storage_size = 0;
+	DEBUG_HANDLE_ERROR(cub::DeviceReduce::Max( NULL, temp_storage_size, ~ptr, d_out, ptr.getSize()));
+	if(temp_storage_size==0)
+		temp_storage_size=1;
+	CudaCustomAllocator::Alloc* alloc = ptr.getAllocator()->alloc(temp_storage_size);
+	DEBUG_HANDLE_ERROR(cub::DeviceReduce::Max( alloc->getPtr(), temp_storage_size, ~ptr, d_out, ptr.getSize(), ptr.getStream()));
+	alloc->markReadyEvent(ptr.getStream());
+	alloc->doFreeWhenReady();
+}
+
+template <typename T>
 static void sortOnDevice(AccPtr<T> &in, AccPtr<T> &out)
 {
 #ifdef DEBUG_CUDA

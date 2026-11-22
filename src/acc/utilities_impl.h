@@ -561,9 +561,12 @@ static void cosineFilter(
 		XFLOAT radius,
 		XFLOAT radius_p,
 		XFLOAT cosine_width,
-		XFLOAT sum_bg_total)
+		const XFLOAT *d_sum, const XFLOAT *d_sum_bg)
 {
 	int block_dim = 128; //TODO: set balanced (hardware-dep?)
+#ifndef _CUDA_ENABLED
+	XFLOAT sum_bg_total = (XFLOAT)((double)*d_sum_bg / (double)*d_sum);
+#endif
 #ifdef _CUDA_ENABLED
 	cuda_kernel_cosineFilter<<<block_dim,SOFTMASK_BLOCK_SIZE,0,vol.getStream()>>>(
 			~vol,
@@ -579,7 +582,7 @@ static void cosineFilter(
 			radius,
 			radius_p,
 			cosine_width,
-			sum_bg_total);
+			d_sum, d_sum_bg);
 #elif _HIP_ENABLED
 	hipLaunchKernelGGL(HIP_KERNEL_NAME(hip_kernel_cosineFilter), dim3(block_dim), dim3(SOFTMASK_BLOCK_SIZE), 0, vol.getStream(),
 			~vol,
@@ -791,7 +794,7 @@ void kernel_exponentiate_weights_fine(	XFLOAT *g_pdf_orientation,
 										XFLOAT *g_pdf_offset,
 										bool *g_pdf_offset_zeros,
 										XFLOAT *g_weights,
-										XFLOAT min_diff2,
+										const double *min_diff2,
 										unsigned long  oversamples_orient,
 										unsigned long  oversamples_trans,
 										unsigned long *d_rot_id,
@@ -825,7 +828,7 @@ void kernel_exponentiate_weights_fine(	XFLOAT *g_pdf_orientation,
 		g_pdf_offset,
 		g_pdf_offset_zeros,
 		g_weights,
-		min_diff2,
+		(XFLOAT)(*min_diff2),
 		oversamples_orient,
 		oversamples_trans,
 		d_rot_id,
@@ -841,7 +844,7 @@ void kernel_exponentiate_weights_fine(	XFLOAT *g_pdf_orientation,
 		g_pdf_offset,
 		g_pdf_offset_zeros,
 		g_weights,
-		min_diff2,
+		(XFLOAT)(*min_diff2),
 		oversamples_orient,
 		oversamples_trans,
 		d_rot_id,
@@ -857,7 +860,7 @@ void kernel_exponentiate_weights_fine(	XFLOAT *g_pdf_orientation,
 		g_pdf_offset,
 		g_pdf_offset_zeros,
 		g_weights,
-		min_diff2,
+		(XFLOAT)(*min_diff2),
 		oversamples_orient,
 		oversamples_trans,
 		d_rot_id,
@@ -873,7 +876,7 @@ void kernel_exponentiate_weights_fine(	XFLOAT *g_pdf_orientation,
 		g_pdf_offset,
 		g_pdf_offset_zeros,
 		g_weights,
-		min_diff2,
+		(XFLOAT)(*min_diff2),
 		oversamples_orient,
 		oversamples_trans,
 		d_rot_id,

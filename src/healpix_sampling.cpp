@@ -692,6 +692,29 @@ RFLOAT HealpixSampling::calculateDeltaRot(Matrix1D<RFLOAT> my_direction, RFLOAT 
 	return fabs(ASIND(my_rot_direction(1)));
 }
 
+std::shared_ptr<const HealpixSampling::DirCache> HealpixSampling::getDirCache()
+{
+	std::lock_guard<std::mutex> lock(*dir_cache_mutex);
+	const size_t n = rot_angles.size();
+	if (dir_cache && dir_cache->rot.size() == n && dir_cache->nsym == (int)R_repository.size()
+	    && (n == 0 || (std::memcmp(dir_cache->rot.data(), rot_angles.data(), n * sizeof(RFLOAT)) == 0
+	                   && std::memcmp(dir_cache->tilt.data(), tilt_angles.data(), n * sizeof(RFLOAT)) == 0)))
+		return dir_cache;
+	std::shared_ptr<DirCache> c = std::make_shared<DirCache>();
+	c->rot = rot_angles; c->tilt = tilt_angles; c->nsym = R_repository.size();
+	c->dirs.resize(n * (1 + c->nsym));
+	for (size_t idir = 0; idir < n; idir++)
+	{
+		Matrix1D<RFLOAT> my_direction;
+		Euler_angles2direction(rot_angles[idir], tilt_angles[idir], my_direction);
+		c->dirs[idir * (1 + c->nsym)] = my_direction;
+		for (int j = 0; j < c->nsym; j++)
+			c->dirs[idir * (1 + c->nsym) + 1 + j] = L_repository[j] * (my_direction.transpose() * R_repository[j]).transpose();
+	}
+	dir_cache = c;
+	return dir_cache;
+}
+
 void HealpixSampling::selectOrientationsWithNonZeroPriorProbability(
 		RFLOAT prior_rot, RFLOAT prior_tilt, RFLOAT prior_psi,
 		RFLOAT sigma_rot, RFLOAT sigma_tilt, RFLOAT sigma_psi,
@@ -705,7 +728,61 @@ void HealpixSampling::selectOrientationsWithNonZeroPriorProbability(
 	// Do not check the mates again
 	std::vector<bool> idir_flag(rot_angles.size(), false);
 
-	if (is_3D)
+	// testbed H2 fast path: identical arithmetic to the generic loop below (same Matrix1D ops, same dotProduct),
+	// but with precomputed direction/symmetry-mate vectors and no per-direction allocations. Disable with RELION_H2_OFF=1.
+	bool h2_done = false;
+	static const bool h2_off = (getenv("RELION_H2_OFF") != NULL);
+	if (!h2_off && is_3D && sigma_rot > 0. && sigma_tilt > 0. && !isRelax && !(sigma_tilt_from_ninety > 0.) && !do_bimodal_search_psi)
+	{
+		std::shared_ptr<const DirCache> dc = getDirCache();
+		const int stride = 1 + dc->nsym;
+		Matrix1D<RFLOAT> prior_direction;
+		Euler_angles2direction(prior_rot, prior_tilt, prior_direction);
+		const RFLOAT biggest_sigma = XMIPP_MAX(sigma_rot, sigma_tilt);
+		const RFLOAT cutoff = sigma_cutoff * biggest_sigma;
+		// conservative pre-filter: only evaluate ACOSD where the angle can be below the cutoff
+		const RFLOAT cos_cut = (cutoff >= 180.) ? -2. : cos(DEG2RAD(XMIPP_MIN(cutoff + 1e-6, 180.))) - 1e-12;
+		RFLOAT sumprior = 0.;
+		RFLOAT best_dot_all = -9999.; long int best_idir = -999;
+		const long int ndir = dc->rot.size();
+		for (long int idir = 0; idir < ndir; idir++)
+		{
+			const Matrix1D<RFLOAT> *best = &dc->dirs[idir * stride];
+			RFLOAT best_dotProduct = dotProduct(prior_direction, *best);
+			for (int jj = 0; jj < dc->nsym; jj++)
+			{
+				const Matrix1D<RFLOAT> &sd = dc->dirs[idir * stride + 1 + jj];
+				RFLOAT my_dotProduct = dotProduct(prior_direction, sd);
+				if (my_dotProduct > best_dotProduct) { best = &sd; best_dotProduct = my_dotProduct; }
+			}
+			RFLOAT d = dotProduct(*best, prior_direction);
+			if (d > best_dot_all) { best_dot_all = d; best_idir = idir; }
+			if (d > cos_cut)
+			{
+				RFLOAT diffang = ACOSD(d);
+				if (diffang > 180.) diffang = ABS(diffang - 360.);
+				if (diffang < cutoff)
+				{
+					pointer_dir_nonzeroprior.push_back(idir);
+					RFLOAT prior = gaussian1D(diffang, biggest_sigma, 0.);
+					sumprior += prior;
+					directions_prior.push_back(prior);
+				}
+			}
+		}
+		for (long int idir = 0; idir < directions_prior.size(); idir++)
+			directions_prior[idir] /= sumprior;
+		if (directions_prior.size() == 0)
+		{
+			if (best_idir < 0)
+				REPORT_ERROR("HealpixSampling::selectOrientationsWithNonZeroPriorProbability BUG: best_idir < 0");
+			pointer_dir_nonzeroprior.push_back(best_idir);
+			directions_prior.push_back(1.);
+		}
+		h2_done = true;
+	}
+	if (h2_done) {}
+	else if (is_3D)
 	{
 		//std::cerr<<"sigma_rot "<<sigma_rot<<" sigma_tilt "<<sigma_tilt<<std::endl;
 		Matrix1D<RFLOAT> prior90_direction;

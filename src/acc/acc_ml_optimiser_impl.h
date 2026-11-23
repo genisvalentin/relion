@@ -1205,8 +1205,19 @@ void getAllSquaredDifferencesCoarse(
 	if (!do_CC && !accMLO->dataIs3D && d2c_tiled::impl() > 0)
 	{
 		d2c_per_class = d2c_tiled::scratchFloats(translation_num, image_size);
-		d2c_scratch.deviceAlloc(d2c_per_class * (size_t)(sp.iclass_max - sp.iclass_min + 1));
-		d2c_scratch_ptr = ~d2c_scratch;
+		const size_t classes = sp.iclass_max - sp.iclass_min + 1;
+		const auto scratch = accMLO->coarseDiff2Workspace.acquire(d2c_per_class * sizeof(XFLOAT), classes,
+				accMLO->refIs3D && sizeof(XFLOAT) == sizeof(float));
+		if (scratch.ptr)
+		{
+			d2c_scratch_ptr = static_cast<XFLOAT *>(scratch.ptr);
+			d2c_per_class = scratch.stride / sizeof(XFLOAT);
+		}
+		else
+		{
+			d2c_scratch.deviceAlloc(d2c_per_class * classes);
+			d2c_scratch_ptr = ~d2c_scratch;
+		}
 	}
 #endif
 
@@ -1390,6 +1401,8 @@ void getAllSquaredDifferencesCoarse(
 			DEBUG_HANDLE_ERROR(hipStreamSynchronize(accMLO->classStreams[exp_iclass]));
 		DEBUG_HANDLE_ERROR(hipStreamSynchronize(hipStreamPerThread)); // does not appear to be NEEDED FOR NON-BLOCKING CLASS STREAMS in tests, but should be to sync against classStreams
     #elif _CUDA_ENABLED
+		// Retire all tiled scratch consumers before the next PT->class fork,
+		// including when the next particle uses a different class/slice mapping.
 		accMLO->joinFromClassStreams(sp.iclass_min, sp.iclass_max);
 	#elif _SYCL_ENABLED
 		if (accMLO->useStream())

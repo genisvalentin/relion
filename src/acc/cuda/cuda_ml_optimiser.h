@@ -8,6 +8,7 @@
 #include "src/acc/acc_projector.h"
 #include "src/acc/acc_backprojector.h"
 #include "src/acc/cuda/cuda_fft.h"
+#include "src/acc/cuda/coarse_diff2_workspace.h"
 #include "src/acc/cuda/cuda_benchmark_utils.h"
 #include <stack>
 //#include <cufft.h>
@@ -92,6 +93,7 @@ public:
 
    //Class streams ( for concurrent scheduling of class-specific kernels)
 	std::vector< cudaStream_t > classStreams;
+	CoarseDiff2Workspace coarseDiff2Workspace;
 	// Q5-2: event fork/join replacing cross-stream host synchronisations
 	cudaEvent_t evFork;
 	std::vector< cudaEvent_t > evJoin;
@@ -123,6 +125,7 @@ public:
 #endif
 
 	MlOptimiserCuda(MlOptimiser *baseMLOptimiser, MlDeviceBundle* bundle, const char * timing_fnm) :
+			coarseDiff2Workspace(bundle->device_id, classStreams),
 			baseMLO(baseMLOptimiser),
 			transformer1(cudaStreamPerThread, bundle->allocator, baseMLOptimiser->mymodel.data_dim),
 			transformer2(cudaStreamPerThread, bundle->allocator, baseMLOptimiser->mymodel.data_dim),
@@ -165,6 +168,7 @@ public:
 
 	~MlOptimiserCuda()
 	{
+		coarseDiff2Workspace.reset();
 		for (int i = 0; i < classStreams.size(); i++)
 			if (classStreams[i] != NULL)
 				HANDLE_ERROR(cudaStreamDestroy(classStreams[i]));

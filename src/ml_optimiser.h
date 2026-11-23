@@ -721,6 +721,10 @@ public:
 	//Maximum number of significant weights in coarse pass of expectation specified by user
 	int maximum_significants_arg;
 
+	// Saved opt-in from a fresh firstiter_cc run, independent of the transient CC flag.
+	bool do_post_cc_maxsig = false;
+	int effectiveMaximumSignificants() const;
+
 	//Maximum number of significant weights in coarse pass of expectation used in refinement
 	// This can be set by user or automatically
 	int maximum_significants;

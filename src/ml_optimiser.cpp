@@ -313,7 +313,10 @@ void MlOptimiser::parseContinue(int argc, char **argv)
 
     fnt = parser.getOption("--maxsig", "Maximum number of poses & translations to consider", "OLD");
     if (fnt != "OLD")
+    {
         maximum_significants_arg = textToInteger(fnt);
+        do_post_cc_maxsig = false; // Even an explicit --maxsig -1 supersedes the saved policy.
+    }
 
     do_join_random_halves = parser.checkOption("--join_random_halves", "Join previously split random halves again (typically to perform a final reconstruction).");
 
@@ -875,6 +878,8 @@ void MlOptimiser::parseInitial(int argc, char **argv)
 
     write_every_grad_iter = textToInteger(parser.getOption("--grad_write_iter", "Write out model every so many iterations in SGD (default is writing out all iters)", "10"));
     maximum_significants_arg = textToInteger(parser.getOption("--maxsig", "Maximum number of most significant poses & translations to consider", "-1"));
+    do_post_cc_maxsig = parser.checkOption("--post_cc_maxsig", "For a fresh 3D auto-refine with --firstiter_cc, limit significant coarse samples to 100 in global iteration 2 only. Explicit --maxsig takes precedence. Inherited on continuation.")
+                        && do_firstiter_cc && !checkParameter(argc, argv, "--maxsig");
     do_init_blobs = !parser.checkOption("--no_init_blobs", "Use this to switch off initializing models with random Gaussians (which is new in relion-4.0).");
     do_som = parser.checkOption("--som", "Calculate self-organizing map instead of classification.");
     som_starting_nodes = textToInteger(parser.getOption("--som_ini_nodes", "Number of initial SOM nodes.", "2"));
@@ -1248,6 +1253,8 @@ void MlOptimiser::read(FileName fn_in, int rank, bool do_prevent_preread)
         subset_size = -1;
     if (!MD.getValue(EMDL_OPTIMISER_SGD_WRITE_EVERY_SUBSET, write_every_grad_iter))
         write_every_grad_iter = 1;
+    if (!MD.getValue(EMDL_OPTIMISER_DO_POST_CC_MAXSIG, do_post_cc_maxsig))
+        do_post_cc_maxsig = false; // Older checkpoints did not record firstiter_cc provenance.
     if (!MD.getValue(EMDL_MAX_SIGNIFICANTS, maximum_significants_arg))
         maximum_significants_arg = -1;
     if (!MD.getValue(EMDL_BODY_STAR_FILE, fn_body_masks))
@@ -1476,6 +1483,8 @@ void MlOptimiser::write(bool do_write_sampling, bool do_write_data, bool do_writ
         MD.setValue(EMDL_OPTIMISER_SGD_STEPSIZE_SCHEME, grad_stepsize_scheme);
         MD.setValue(EMDL_OPTIMISER_TAU2_FUDGE_SCHEME, tau2_fudge_scheme);
         MD.setValue(EMDL_OPTIMISER_TAU2_FUDGE_ARG, tau2_fudge_arg);
+        if (do_post_cc_maxsig)
+            MD.setValue(EMDL_OPTIMISER_DO_POST_CC_MAXSIG, true);
         MD.setValue(EMDL_MAX_SIGNIFICANTS, maximum_significants_arg);
         MD.setValue(EMDL_OPTIMISER_DO_AUTO_REFINE, do_auto_refine);
         MD.setValue(EMDL_OPTIMISER_DO_AUTO_SAMPLING, do_auto_sampling);
@@ -4023,8 +4032,24 @@ void MlOptimiser::expectationSetup()
     wsum_model.initZeros();
 }
 
+// Evaluate after the sampling update on the rank doing the particle work. Do not
+// mutate the persistent maxsig argument or the existing gradient/EM limit.
+int MlOptimiser::effectiveMaximumSignificants() const
+{
+    if (do_post_cc_maxsig && iter == 2 && iter < nr_iter && maximum_significants_arg == -1 && maximum_significants == -1 &&
+        do_auto_refine && !gradient_refine && !has_converged && !do_join_random_halves && !do_use_all_data &&
+        !do_always_cc && adaptive_oversampling > 0 && !do_skip_align && !do_skip_rotate && !do_only_sample_tilt &&
+        !do_helical_refine && !mydata.is_tomo && mymodel.data_dim == 2 && mymodel.ref_dim == 3 &&
+        mymodel.nr_classes == 1 && mymodel.nr_bodies == 1 &&
+        sampling.healpix_order < autosampling_hporder_local_searches && mymodel.orientational_prior_mode == NOPRIOR)
+        return 100;
+    return maximum_significants;
+}
+
 void MlOptimiser::expectationSetupCheckMemory(int myverb)
 {
+    if (myverb && effectiveMaximumSignificants() != maximum_significants)
+        std::cout << " Post-CC global iteration " << iter << ": coarse maxsig " << effectiveMaximumSignificants() << std::endl;
 
     std::vector<int> pointer_dir_nonzeroprior, pointer_psi_nonzeroprior;
     std::vector<RFLOAT> directions_prior, psi_prior;
@@ -8167,11 +8192,12 @@ void MlOptimiser::convertAllSquaredDifferencesToWeights(long int part_id, int ib
     RFLOAT frac_weight = 0.;
     RFLOAT my_significant_weight;
     long int my_nr_significant_coarse_samples = 0;
+    const int maxsig = effectiveMaximumSignificants();
     for (long int i = XSIZE(sorted_weight) - 1; i >= 0; i--)
     {
-        if (maximum_significants > 0 )
+        if (maxsig > 0)
         {
-            if(my_nr_significant_coarse_samples < maximum_significants)
+            if(my_nr_significant_coarse_samples < maxsig)
             {
                 if (exp_ipass==0)
                     my_nr_significant_coarse_samples++;

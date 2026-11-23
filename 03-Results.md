@@ -161,6 +161,17 @@ Native CUDA MPI (`n3/j4`, no MPS, pad 1, 60 Å low-pass start, no S1/S2 shortcut
 
 Single-gold-standard CUDA MPI baseline (`n3/j4`, no MPS, pad 1, fresh 30 Å start, no S1/S2 shortcuts) on exactly 10,000 particles obtained by HTTP range (2,621,440,000 image bytes). Deposited split 5,016/4,984 retained. Exit 0 after 18 iterations in **375.662 s**, both final half-maps verified. Corrected masked FSC crossings **6.5413 Å at 0.143 / 8.2421 Å at 0.5**; finest logged angular sampling **1.875°**. This is a completed subset baseline, not a near-3 Å transfer fixture and not an angular-limit test. Raw: `runs/EMPIAR-10097/baseline-10k-r1/`.
 
+## EMPIAR-10028 and EMPIAR-10097 — 30,000-particle baselines
+
+Each subset retains the manifest-verified original 10,000 and adds 20,000 unique images via selective HTTP ranges (new payload: 10,368,000,000 bytes and 5,242,880,000 bytes respectively). These are fresh native CUDA MPI `n3/j4` refinements, using the matching 10k reference, mask and settings, not continuations or S1/S2 variants. Both exited 0 and produced both final half-maps.
+
+| Dataset | Wall (s) | Iterations | Corrected masked FSC 0.143 / 0.5 (Å) | Finest logged sampling |
+|---|---:|---:|---|---:|
+| EMPIAR-10028 | 2803.133 | 29 | 3.7799 / 4.8118 | 0.234375° |
+| EMPIAR-10097 | 1395.064 | 17 | 4.8040 / 7.0129 | 0.9375° |
+
+EMPIAR-10028 is the stronger candidate, and it samples finely enough to exercise both angular limits, but neither baseline reaches the near-3 Å target. Refinement-flag testing remains paused. Raw: `runs/EMPIAR-10028/baseline-30k-r1/` and `runs/EMPIAR-10097/baseline-30k-r1/`.
+
 ## Setup experiments (track O, out of scope; information only)
 CUDA MPS let 2 follower processes overlap on the GPU (−25 %). 4 followers + MPS reached 137 s with code + S1 + S2, which shows the GPU still has idle capacity at the baseline layout. Not counted.
 

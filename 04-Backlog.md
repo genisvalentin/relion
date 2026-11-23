@@ -16,7 +16,7 @@ Work packages (Q/K/H/T/A/…) are tracked in [[02-Roadmap]]; measured results ar
 | I21 | General L1 replay does not yet cover fine diff2, weight conversion, or BP/wavg; current validated capture is coarse diff2 only | `testbed/l1bench/`, source branch `wp/L1-capture` | Add stage capture only for the next targeted kernel; retain per-call geometry and same-run golden output. Current G3/L5 slice passes at ≤1e-4 relative error. |
 | I22 | F24/F25 specialization policy reviewed; production shape coverage, native target tuning and graph resource lifetime are unverified | [[F24-TensorCore-GEMM-Batching]] · [[F25-Specialization-Fusion-Graphs]] | Log actual per-stage shapes during A2; promote bounded native AOT at A7 only after L1/L2 gates and cold/warm L3 wall-time benefit. Keep generic fallback; require independent graph and optional JIT evidence. |
 | I23 | A1 passed live K1 FP32 parity and G3/L5 L2; integrated offline replay and wider score-consumer coverage remain unverified | `wp/A1-fp32`, [[F24-TensorCore-GEMM-Batching]] | Keep opt-in; qualify integrated offline replay, near ties, zero oversampling and wider modes before promoting. Existing legacy L1 is not integrated replay. |
-| I24 | Q5-9 coarse tiled diff2 scratch is allocated per particle; safe reuse across CUDA class streams is unverified | `opt/int2`, `src/acc/acc_ml_optimiser_impl.h`, Q5b in [[02-Roadmap]] | Prototype worker-local bounded workspace, verify growth/teardown and all producer/consumer stream dependencies; compare identical-geometry G3/L5 L2 against the existing allocator path before promotion. This does not close the rest of Q5b. |
+| I25 | Existing transient tiled coarse-diff2 class stride can misalign `float2` for odd translation counts; this also affects Q5b fallback | `acc_ml_optimiser_impl.h`, `diff2_coarse_tiled.cuh` | Align the transient class stride, test actual concurrent multi-class odd-T launches in direct and expanded modes under Compute Sanitizer, and compare class assignments/maps with the legacy path. |
 
 ## Fixed / mitigated
 | code | issue | resolution | verified by |
@@ -33,6 +33,7 @@ Work packages (Q/K/H/T/A/…) are tracked in [[02-Roadmap]]; measured results ar
 | I11 | nsys crashes (exit 139) when `/tmp` (512 MB tmpfs) is full | `TMPDIR=testbed/tmp` | per-rank nsys profiles |
 | I12 | `gpu_lock.sh` refused to run while the MPS server was up | it ignores `nvidia-cuda-mps-server` | MPS runs |
 | I15 | `powerClass` ignored its stream argument (RELION bug) | fixed in Q5 | Q5 checks |
+| I24 | Per-particle coarse scratch allocation/event record in tested single-class CUDA path | `32ed43c2` on `wp/Q5b-coarse-workspace`: bounded opt-in reuse; not a blanket Q5b fix | 2 CUDA CTests, sanitizer stress, 6 G3/L5 L2 comparisons, lead L5 rerun, and L5 trace with 1,000 fewer event records. MPI/multi-GPU runtime and forced OOM not verified. |
 
 ## Information (no action)
 | code | note |

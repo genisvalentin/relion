@@ -47,7 +47,7 @@ tags: [relion, roadmap]
 | S2             | default `--maxsig 100` in auto-refine                                                                    | —             | PROPOSED (justification pending)    | iteration 2 −70 %                             |
 | S3             | `--auto_local_healpix_order 3`                                                                           | F05           | REJECTED as default                 | mean FSC −0.006                               |
 | O1, O2         | MPS; 4–6 followers per GPU                                                                               | —             | OUT OF SCOPE                        | info only                                     |
-| Q5b            | remaining Q5 items: pinned host buffers, persistent device workspace, CTF arrays on the GPU, I14/I16/I17 | F08           | **IN PROGRESS**                     | First slice: Q5-9 coarse CUDA scratch reuse; no result yet                                             |
+| Q5b            | remaining Q5 items: pinned host buffers, persistent device workspace, CTF arrays on the GPU, I14/I16/I17 | F08           | **PARTLY DONE (opt-in)**           | Q5-9 coarse scratch passed single-class L2; no L3 gain established; I25 open                                             |
 | T1             | GPU M-step + overlap of per-iteration setup                                                              | F27           | **NEXT** (after profiling)          | —                                             |
 | Q6             | particle FT/CTF RAM cache                                                                                | F16           | OPEN (small expected gain after H2) | —                                             |
 | Q1             | sm_89 fast-math phase helpers                                                                            | F25           | OPEN                                | —                                             |
@@ -66,7 +66,7 @@ tags: [relion, roadmap]
    - S2: show `--maxsig 100` only affects iterations with broad posteriors.
    - Decide default or not.
 3. **Profile the fixed per-iteration overhead** with ncu/nsys now that counters work (expectation setup, accuracy estimate, M-step, write): ≈28 % of the optimised run. Then T1 (GPU M-step, overlap setup with the previous M-step).
-4. **Q5b** (host latency still exposed at the baseline layout without MPS). Start with a bounded Q5-9 worker-local coarse scratch slice; keep pinned-host changes behind the I16 lifetime/synchronization check. Independent profiling and S justification do not block this isolated code-only slice.
+4. **Q5b** (host latency still exposed at the baseline layout without MPS). The bounded Q5-9 coarse scratch slice is verified opt-in for G3/L5; fix and validate multiclass transient stride (I25) before promotion. Keep pinned-host changes behind the I16 lifetime/synchronization check. Independent profiling and S justification do not block this isolated code-only slice.
 5. **ncu-guided kernel pass:**
    - K1 is at ≈34 % of FP32 peak, issue/latency bound (SM 58.6 %, L1 44.9 %);
    - check K2 and `diff2_fine` with full sections.

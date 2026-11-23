@@ -48,6 +48,17 @@ The 1e-4 threshold accommodates observed FP32 atomic accumulation differences. C
 
 Interleaved sub1000 comparisons with unchanged flags/layout; poses and shifts unchanged. Independent lead rerun (`runs/A1/lead-L5.V6xlOt`) matched 200 particles and passed pad-1 thresholds, with max relative score error `1.33e-6` and no nonfinite scores. Raw artifacts and recipe: `testbed/runs/A1/README.md`, `summary.json`. The default remains K1 direct; no L3 speedup, wider mode coverage or scientific box changes claimed.
 
+## Q5b/Q5-9 — Tiled coarse scratch reuse (opt-in)
+
+`wp/Q5b-coarse-workspace` at `32ed43c2`; `RELION_Q5_COARSE_WORKSPACE=1` retains at most 4 MiB per CUDA worker. Two CUDA CTests, sanitizer stress, and all six interleaved single-class pad-1 L2 pairs passed. Independent lead L5 (200 particles) passed pad-1 gates with identical poses and shifts. L5 trace: event records 81,014 → 80,014; per-thread stream syncs unchanged (17,000), plus four teardown syncs. This is a reduction in **records**, not event creation.
+
+| L2 regime | Median expectation off → on | Median wall off → on |
+|---|---:|---:|
+| G3 | 5.222 → 5.190 s | 8.432 → 8.401 s |
+| L5 | 1.327 → 1.294 s | 4.505 → 4.559 s |
+
+No end-to-end speedup established. Actual multi-class refinement, MPI/multi-GPU runtime and forced OOM were not tested; transient multi-class alignment remains open (I25 in [[04-Backlog]]). Raw artifacts: `testbed/runs/Q5b-coarse-workspace/README.md`, `summary.json`, `trace-summary.json`.
+
 ## Per work package (L2, 1000 particles, interleaved A/B, median of ≥3)
 | WP | change | stage / kernel effect | E-step effect | correctness |
 |---|---|---|---|---|

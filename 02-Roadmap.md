@@ -10,23 +10,23 @@ tags: [relion, roadmap]
 - Any shortcut is allowed if the final resolution matches the baseline (rule in [[05-Test-Environment]]).
 
 ## Code scheme
-| prefix    | meaning                                         |
-| --------- | ----------------------------------------------- |
-| F01–F29   | audit findings ([[00-Index]] · `Findings/`)     |
-| P0 | baseline profile; test environment is described in [[05-Test-Environment]] (legacy ENV-1…5 labels retired; see current layers below) |
-| M0–M8     | Offline measurement experiment gates; defined in [[05-Test-Environment]] |
-| Q         | GPU runtime: syncs, copies, allocations, caches |
-| K         | GPU kernels                                     |
-| H         | host CPU code                                   |
-| T         | tail: M-step and MPI combine                    |
-| A         | batched tensor-core E-step cluster              |
-| B         | particle compression                            |
-| D         | schedule and data                               |
-| E         | branch-and-bound / pruning                      |
-| S         | proposed default-flag changes                   |
-| O         | setup (excluded)                                |
-| X         | spikes                                          |
-| I-nn      | issues ([[04-Backlog]])                         |
+| prefix  | meaning                                                                                                                              |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| F01–F29 | audit findings ([[00-Index]] · `Findings/`)                                                                                          |
+| P0      | baseline profile; test environment is described in [[05-Test-Environment]] (legacy ENV-1…5 labels retired; see current layers below) |
+| M0–M8   | Offline measurement experiment gates; defined in [[05-Test-Environment]]                                                             |
+| Q       | GPU runtime: syncs, copies, allocations, caches                                                                                      |
+| K       | GPU kernels                                                                                                                          |
+| H       | host CPU code                                                                                                                        |
+| T       | tail: M-step and MPI combine                                                                                                         |
+| A       | batched tensor-core E-step cluster                                                                                                   |
+| B       | particle compression                                                                                                                 |
+| D       | schedule and data                                                                                                                    |
+| E       | branch-and-bound / pruning                                                                                                           |
+| S       | proposed default-flag changes                                                                                                        |
+| O       | setup (excluded)                                                                                                                     |
+| X       | spikes                                                                                                                               |
+| I-nn    | issues ([[04-Backlog]])                                                                                                              |
 
 ## Status board
 | code           | title                                                                                                    | finding       | status                              | result (details: [[03-Results]])              |

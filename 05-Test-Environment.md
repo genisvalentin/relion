@@ -38,6 +38,7 @@ Root: `/opt/relion-opt-tools/testbed` (host-shared, persistent). Dataset (read-o
 | L3 | Full job019 auto-refine, `--pad 1`, `mpirun -n 3`, `--j 4` | `fixtures/L3.sh`, approx. 10 min baseline |
 
 **Measurement experiments (M0–M8)** are experimental gates, not test-layer names. The historical “Phase-M” name refers to the offline measurement work area, not a current roadmap phase. H0 is the M0 NumPy harness; its repository path is `phaseM/h0` relative to the testbed root. Work packages link to these named gates:
+
 | code | experiment | status / dependency |
 |---|---|---|
 | M0 | NumPy E-step harness and RELION posterior calibration | PARTLY DONE; H0 pose/median checks pass, but I07 per-particle calibration remains OPEN |

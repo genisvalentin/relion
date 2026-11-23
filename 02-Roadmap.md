@@ -31,7 +31,7 @@ tags: [relion, roadmap]
 ## Status board
 | code           | title                                                                                                    | finding       | status                              | result (details: [[03-Results]])              |
 | -------------- | -------------------------------------------------------------------------------------------------------- | ------------- | ----------------------------------- | --------------------------------------------- |
-| L1 | capture-and-replay harness (`l1bench`) | — | OPEN | needed for the A-cluster; see [[05-Test-Environment]] |
+| L1 | CUDA coarse-diff2 capture/replay (`l1bench`) | — | PARTLY DONE | first non-CC coarse call passes on G3/L5; more stages remain; see [[05-Test-Environment]] |
 | P0             | baseline profile                                                                                         | —             | DONE                                | kernel shares and host hot spots              |
 | M0             | NumPy E-step harness                                                                                     | F20, F24, F26 | PARTLY DONE                         | pose check passes; I07 open                   |
 | Q0             | CUDA event pool for allocator deferred frees                                                             | F08           | **DONE** (merged)                   | L5 E-step −13 % (j8)                          |
@@ -70,15 +70,15 @@ tags: [relion, roadmap]
 5. **ncu-guided kernel pass:**
    - K1 is at ≈34 % of FP32 peak, issue/latency bound (SM 58.6 %, L1 44.9 %);
    - check K2 and `diff2_fine` with full sections.
-6. **A-cluster entry** (A1 → A2 → A3) once L1 capture/replay exists. This is the route beyond per-particle kernel floors.
+6. **A-cluster deferred in this task.** The current scope is L1 enablement only; the validated coarse-diff2 slice is not a general replay harness.
 
 ## Work-package cards (open items)
 
-Measurement gates M0–M8 and test layers L0–L3 are defined in [[05-Test-Environment]]. Do not use legacy ENV-1…5 labels; they are retired.
+Measurement gates M0–M8 and test layers L0–L3 are defined in [[05-Test-Environment]]. Do not use legacy ENV-1…5 labels; they are retired. Current execution scope: finish L1 enablement; A implementation is explicitly deferred.
 - **Q5b** — follow `testbed/reports/Q5-sync-inventory.md` items Q5-3 (pinned per-thread host arena), Q5-5, Q5-6b–f, Q5-7, Q5-8, Q5-9 (persistent per-thread device workspace), Q5-10, plus I14/I16/I17. Bitwise-equal outputs. Measure L2 at j4 and L3 at n3 j4 without MPS.
 - **T1** — port `BackProjector::reconstruct` (`backprojector.cpp:1382-1810`) to cuFFT with the volume resident on the GPU; overlap `expectationSetup` (reference FT + projector upload) and the accuracy estimate with the M-step. Acceptance: map relative difference ≤ 1e-4 vs CPU; L3 within the rule.
 - **Q6** — RAM cache of each particle's masked/unmasked FT across iterations, re-windowed per iteration. Expected small after H2: remaining prep ≈1 ms per particle of thread time.
-- **L1 capture/replay** — capture branch + `l1bench` replay (spec in `testbed/reports` to be written from the archived plan).
+- **L1 capture/replay** — opt-in source capture on branch `wp/L1-capture` (commit `1cff3ffb`) plus testbed harness `l1bench/`. Captures the first non-CC CUDA coarse diff2 call for 2D particle data / 3D projector; G3 and L5 replayed. Remaining: fine diff2 and other stages only as needed. See [[03-Results]] and [[05-Test-Environment]].
 - **A1–A7** — tune for device and box size (architecture + actual shape dispatch; evaluate per-run compile/cached AOT, generic fallback, and graph recapture only on shape changes; include compile/capture amortization in L2/L3). A1 algebraic refactor (CTF on the particle side, expanded square) → A2 batched driver + GPU-resident whitened cache → A3 global coarse GEMM (FP16 in / FP32 accumulate, 4M complex, margin from M2) → A4 local coarse tiles → A5 fine pass MMA → A6 wavg GEMM + F29 binned BP → A7 shape variants + CUDA Graphs. K3's measurement is a warning: FP16 reference storage flipped 1/1000 particles, so the margins are mandatory.
 
 ## Links

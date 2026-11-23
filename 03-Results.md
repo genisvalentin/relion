@@ -23,6 +23,20 @@ Code speedups below exclude flag changes and setup changes; L0–L3 and M0–M8 
   - local 0.23°: 63.6 → 13.1 (4.9×).
 - The S1/S2 gain (234 → 180 s) counts only once the S cards in [[02-Roadmap]] are accepted.
 
+## L1 enablement (measured replay; A not started)
+
+The source branch `wp/L1-capture` (`1cff3ffb`) adds environment-gated capture at `runDiff2KernelCoarse`. With `RELION_L1_CAPTURE_DIR` unset, a follow-up L5 L2 run exited 0 and wrote no capture; captured L5 run also exited 0 (6.028 s vs 6.081 s uncaptured; single runs, not a timing claim).
+
+The first working L1 slice captures only the first non-CC CUDA coarse-diff2 invocation (2D particle data, 3D projector): translation phase arrays, `corr_img`, particle Fourier input, Euler matrices, real/imag projector CUDA arrays, manifest, and golden diff2 output. The standalone harness invokes the same templated kernel and handles orientation tails. This is not yet general all-stage replay.
+
+| capture | outputs replayed | max absolute error | max relative error | values > 1e-4 | result |
+|---|---:|---:|---:|---:|---|
+| G3 global | 774,144 | 0.05762 | 4.14e-5 | 0 | PASS |
+| G3 automated-script smoke | 774,144 | 0.05811 | 3.90e-5 | 0 | PASS |
+| L5 local/orientation-tail | 756 | 0.03516 | 3.25e-6 | 0 | PASS |
+
+The 1e-4 threshold accommodates observed FP32 atomic accumulation differences. Capture recipe and limits: `/opt/relion-opt-tools/testbed/l1bench/README.md`. This is correctness replay, not a performance claim. Fine diff2, weight conversion, BP/wavg remain uncovered (I21 in [[04-Backlog]]). A implementation was not started.
+
 ## Per work package (L2, 1000 particles, interleaved A/B, median of ≥3)
 | WP | change | stage / kernel effect | E-step effect | correctness |
 |---|---|---|---|---|

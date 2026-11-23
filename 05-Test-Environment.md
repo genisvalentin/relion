@@ -33,7 +33,7 @@ Root: `/opt/relion-opt-tools/testbed` (host-shared, persistent). Dataset (read-o
 | layer | purpose | current state |
 |---|---|---|
 | L0 | Offline numerical experiments: NumPy E-step, precision, calibration, bounds | H0 built; pose self-check passes; posterior calibration incomplete (I07) |
-| L1 | Replay a captured real per-particle input through kernels | Not built; existing `l1bench/k1_proj.cu` is a K1 microbenchmark, not general capture/replay |
+| L1 | Replay a captured real per-particle input through kernels | PARTLY DONE: first non-CC CUDA coarse diff2 call, 2D data + 3D projector; G3 and L5 pass. `l1bench/replay_diff2.cu`, `capture_l2.sh`; other stages not captured. |
 | L2 | One iteration, 1000-particle subset: G2/G3 global; L4/L5 local | `fixtures/regimes/*.sh`, approx. 5–12 s |
 | L3 | Full job019 auto-refine, `--pad 1`, `mpirun -n 3`, `--j 4` | `fixtures/L3.sh`, approx. 10 min baseline |
 
@@ -62,7 +62,7 @@ L3 command: `fixtures/L3.sh`. `NRANKS`, `NTHREADS`, `PREREAD`, `POOL`, `LOCAL_OR
 ## Protocol per work package
 1. Branch `wp/<code>-<name>` from integration, with a switch back to the original path where possible.
 2. Iterate on L0/L1/L2; check correctness against thresholds; A/B interleaved against integration.
-3. Record measured results in the testbed's `reports/`; lead verifies, merges, runs L3 at milestones.
+3. Record measured results in the testbed's `reports/`; lead verifies, merges, runs L3 at milestones. L1 capture code: `wp/L1-capture` commit `1cff3ffb`; build `builds/L1-bench`.
 4. Do not modify dataset or other installs (`relion-fixed`, `relion-build-fixed`, `relion-src`).
 
 ## Links

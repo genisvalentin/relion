@@ -83,6 +83,10 @@ Same-binary beta-gal n3/j4 L3 pair: accuracy compute **12.388 → 7.460 s** (−
 
 With the same native binary and `RELION_Q5_COARSE_WORKSPACE=1`, L3 exited 0 in **237.3 s**; corrected masked FSC **3.0098 / 3.4937 Å**, mean FSC **0.49736**. Versus workspace off, Δ **+0.00084 / −0.00007 Å**; versus pinned pad-1, Δ **+0.00110 / −0.00144 Å**. Both gates pass against both controls. One run per setting with different host load; no speedup or regression established. Reuse remains opt-in. Raw: `runs/Q5-integration/workspace-on/`.
 
+## Q5-6d — Duplicate translation upload removal
+
+Opt-in `RELION_Q5_TRANSLATION_REUSE=1`, `wp/Q5-translation-reuse` (`0116d71e`). Native G3/L5 verified 252 phase values bit-for-bit per particle (1,000 per regime); one fewer pooled device allocation and one fewer **1,008-byte H2D** per eligible particle, with unchanged CUDA stream waits. All 34 pad-1 comparisons passed, including skip-rotate and first-CC fallback tests. Median L2 expectation off → on: **5.187 → 5.198 s** (G3), **1.267 → 1.264 s** (L5). Within observed spread; no speedup established. Eligible CUDA mode is one ordinary 2D image/3D reference with one class/body and supported oversampling, with no reuse across particles. No MPI L3 claim. Raw: `runs/Q5-translation-reuse/{README.md,summary.json,trace-summary.json}`.
+
 ## Q6 — 2D CTF cache checkpoint screen
 
 `runs/Q6-ctf-screen/{screen.py,C1.json}` replayed the model-size remap and exact-grid keys over **90,020** serialized C1 checkpoint particle records. The six input CTF metadata fields were unchanged at STAR precision. One retained grid per particle yielded **25%** modeled hits and **722 MiB** peak combined RFLOAT array payload; retaining every visited key yielded **45%** and **3,741 MiB**. Cache metadata and transient storage are excluded. These are offline checkpoint estimates, not actual L3 hit rate or time saved; the screen omits the unnumbered final pass and does not validate CTF equivalence or runtime input bits. Measure live result grids and CTF time before allocating a general cache.

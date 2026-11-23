@@ -6,6 +6,8 @@ tags: [relion, testbed]
 ## Benchmark environment
 Root: `/opt/relion-opt-tools/testbed` (host-shared, persistent). Dataset (read-only): `/workspace/projects/RELION-opt/benchmark-dataset/PrecalculatedResults` (beta-galactosidase, 4501 particles, box 256, 1.244 Å/px, D2; reference refinement `Refine3D/job019`).
 
+Second-dataset transfer fixture (I26, in preparation): [EMPIAR-10256](https://www.ebi.ac.uk/empiar/EMPIAR-10256/) TRPV5–CaM, C1, with [EMD-0607](https://www.ebi.ac.uk/emdb/EMD-0607). Public deposited particle metadata (66,071 rows) and a 256×256 mode-2 stack header were retrieved; provenance hashes are in `testbed/datasets/EMPIAR-10256/preflight.sha256`. A fixed bounded subset and common starting reference/mask must qualify against their own full-refinement baseline before any comparison; do not compare subset FSC against the published full-data resolution.
+
 | item | value |
 |---|---|
 | GPU | RTX 2000 Ada Laptop, sm_89, 24 SMs, 8 GB, driver 595.99.02; performance counters enabled |

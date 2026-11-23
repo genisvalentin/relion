@@ -33,8 +33,8 @@ Work packages (Q/K/H/T/A/…) are tracked in [[02-Roadmap]]; measured results ar
 | I12 | `gpu_lock.sh` refused to run while the MPS server was up | it ignores `nvidia-cuda-mps-server` | MPS runs |
 | I15 | `powerClass` ignored its stream argument (RELION bug) | fixed in Q5 | Q5 checks |
 | I24 | Per-particle coarse scratch allocation/event record in tested single-class CUDA path | `32ed43c2` on `wp/Q5b-coarse-workspace`: bounded opt-in reuse; not a blanket Q5b fix | 2 CUDA CTests, sanitizer stress, 6 G3/L5 L2 comparisons, lead L5 rerun, and L5 trace with 1,000 fewer event records. MPI/multi-GPU runtime and forced OOM not verified. |
-| I25 | Transient tiled coarse-diff2 stride misaligned `float2` on odd translation counts | Fixed on `wp/I25-align` (`3db84637`, tests `99cab921`), not yet integrated | Real concurrent two-class T=21, sanitizer RED 578 → zero across six fixed cases; 18/18 pad-1 comparisons passed. No speedup claimed. |
-| I17 | Accelerated image constructor deep-copied particle arrays at three call sites | Fixed on `wp/I17-image-ref` (`db4c1775`), not yet integrated | Independent RED/GREEN and native binary inspection confirm removal; six G3/L5 L2 pairs plus twelve controls pass. No measured L3 gain. |
+| I25 | Transient tiled coarse-diff2 stride misaligned `float2` on odd translation counts | Fixed on `wp/I25-align` (`3db84637`, tests `99cab921`); combined in `wp/Q5-integration`, L3 pending | Real concurrent two-class T=21, sanitizer RED 578 → zero across six fixed cases; 18/18 pad-1 comparisons passed. No speedup claimed. |
+| I17 | Accelerated image constructor deep-copied particle arrays at three call sites | Fixed on `wp/I17-image-ref` (`db4c1775`); combined in `wp/Q5-integration`, L3 pending | Independent RED/GREEN and native binary inspection confirm removal; six G3/L5 L2 pairs plus twelve controls pass. No measured L3 gain. |
 
 ## Information (no action)
 | code | note |

@@ -1,4 +1,5 @@
 #ifdef _CUDA_ENABLED
+#include "src/acc/cuda/diff2_coarse_a1.h"
 #include "src/acc/cuda/cuda_kernels/diff2_coarse_tiled.cuh"
 #endif
 #include "src/acc/acc_stage_timer.h"
@@ -1210,6 +1211,37 @@ void getAllSquaredDifferencesCoarse(
 	}
 #endif
 
+#if defined(_CUDA_ENABLED) && !defined(ACC_DOUBLE_PRECISION)
+	// Tracer only: do not override explicit upstream/expanded modes or K1 diagnostics.
+	static const bool a1_enabled = [] {
+		const char *s = std::getenv("RELION_A1_FP32");
+		return s && s[0] == '1' && s[1] == '\0';
+	}();
+	static const int a1_check_budget = d2c_tiled::envInt("RELION_A1_CHECK", 0);
+	static std::atomic<unsigned int> a1_checked(0);
+	bool use_a1 = a1_enabled && d2c_scratch_ptr && d2c_tiled::impl() == 1 &&
+		!d2c_tiled::dbgMode() && !d2c_tiled::checkMode() && !op.is_tomo &&
+		baseMLO->mymodel.ref_dim == 3 && baseMLO->mymodel.nr_bodies == 1 && sp.nr_images == 1 &&
+		translation_num > 0 && translation_num <= 1024 && image_size > 0 && image_size <= (1u << 24) &&
+		op.local_Minvsigma2.ydim <= 32767;
+	for (unsigned long iclass = sp.iclass_min; use_a1 && iclass <= sp.iclass_max; ++iclass)
+	{
+		const auto n = projectorPlans[iclass * sp.nr_images].orientation_num;
+		if (n > (1u << 24))
+			use_a1 = false;
+		else if (n > 0)
+		{
+			const auto &img = op.local_Minvsigma2;
+			const auto pk = AccProjectorKernel::makeKernel(accMLO->bundle->projectors[iclass],
+					img.xdim, img.ydim, img.zdim, img.xdim - 1);
+			use_a1 = pk.mdlZ != 0;
+		}
+	}
+	AccPtr<XFLOAT> a1_pixels = ptrFactory.make<XFLOAT>(use_a1 ? 5 * image_size : 0);
+	if (use_a1)
+		a1_pixels.allAlloc();
+#endif
+
     for (unsigned long img_id = 0; img_id < sp.nr_images; img_id++)
 	{
 
@@ -1271,28 +1303,63 @@ void getAllSquaredDifferencesCoarse(
 		MultidimArray<Complex > Fimg;
 		windowFourierTransform(op.Fimg[img_id], Fimg, exp_current_image_size);
 
-		for (unsigned long i = 0; i < image_size; i ++)
+		bool need_legacy = true;
+#if defined(_CUDA_ENABLED) && !defined(ACC_DOUBLE_PRECISION)
+		bool check_a1 = false;
+		if (use_a1)
 		{
-			XFLOAT pixel_correction = 1.0/scale_correction;
-			if (baseMLO->do_ctf_correction && fabs(op.local_Fctf[img_id].data[i]) > 1e-8)
+			const bool apply_ctf = baseMLO->do_ctf_correction && baseMLO->refs_are_ctf_corrected;
+			for (size_t i = 0; i < image_size; ++i)
 			{
-				// if ctf[i]==0, pix_corr[i] becomes NaN.
-				// However, corr_img[i]==0, so pix-diff in kernel==0.
-				// This is ok since originally, pix-diff==Img.real^2 + Img.imag^2,
-				// which is ori-indep, and we subtract min_diff form ALL orients.
-
-				if (baseMLO->refs_are_ctf_corrected)
+				d2c_a1::Coefficients f;
+				const auto &pixel = Fimg.data[i];
+				if (!d2c_a1::coefficients(apply_ctf ? op.local_Fctf[img_id].data[i] : RFLOAT(1),
+						apply_ctf, scale_correction, op.local_Minvsigma2.data[i], pixel.real, pixel.imag, f))
 				{
-					pixel_correction /= op.local_Fctf[img_id].data[i];
+					use_a1 = false;
+					break;
 				}
+				a1_pixels[i] = pixel.real;
+				a1_pixels[image_size + i] = pixel.imag;
+				a1_pixels[2 * image_size + i] = f.ref_norm;
+				a1_pixels[3 * image_size + i] = f.img_norm;
+				a1_pixels[4 * image_size + i] = f.cross;
 			}
-			Fimg_[img_re_offset+i] = Fimg.data[i].real * pixel_correction;
-			Fimg_[img_im_offset+i] = Fimg.data[i].imag * pixel_correction;
+			if (use_a1)
+			{
+				a1_pixels.cpToDevice();
+				if (a1_check_budget > 0 && a1_checked.load(std::memory_order_relaxed) < (unsigned)a1_check_budget)
+					check_a1 = a1_checked.fetch_add(1, std::memory_order_relaxed) < (unsigned)a1_check_budget;
+				need_legacy = check_a1;
+			}
+		}
+#endif
+
+		if (need_legacy)
+		{
+			for (unsigned long i = 0; i < image_size; i ++)
+			{
+				XFLOAT pixel_correction = 1.0/scale_correction;
+				if (baseMLO->do_ctf_correction && fabs(op.local_Fctf[img_id].data[i]) > 1e-8)
+				{
+					// if ctf[i]==0, pix_corr[i] becomes NaN.
+					// However, corr_img[i]==0, so pix-diff in kernel==0.
+					// This is ok since originally, pix-diff==Img.real^2 + Img.imag^2,
+					// which is ori-indep, and we subtract min_diff form ALL orients.
+
+					if (baseMLO->refs_are_ctf_corrected)
+					{
+						pixel_correction /= op.local_Fctf[img_id].data[i];
+					}
+				}
+				Fimg_[img_re_offset+i] = Fimg.data[i].real * pixel_correction;
+				Fimg_[img_im_offset+i] = Fimg.data[i].imag * pixel_correction;
+			}
 		}
 
 		trans_xyz.cpToDevice();
 
-		Fimg_.cpToDevice();
+		if (need_legacy) Fimg_.cpToDevice();
 
 		CTOC(accMLO->timer,"translation_1");
 
@@ -1301,11 +1368,11 @@ void getAllSquaredDifferencesCoarse(
 #ifdef _SYCL_ENABLED
 		corr_img.setAccType(accCPU);
 #endif
-		buildCorrImage(baseMLO,op,corr_img,img_id,group_id);
+		if (need_legacy) buildCorrImage(baseMLO,op,corr_img,img_id,group_id);
 #ifdef _SYCL_ENABLED
 		corr_img.setAccType(accSYCL);
 #endif
-		corr_img.cpToDevice();
+		if (need_legacy) corr_img.cpToDevice();
 
         // do_CC does not seem Xi2 in the input allWeights!
         if (!do_CC)
@@ -1347,7 +1414,10 @@ void getAllSquaredDifferencesCoarse(
 						op.local_Minvsigma2.zdim,
 						op.local_Minvsigma2.xdim-1);
 
-                runDiff2KernelCoarse(
+				XFLOAT *dst = &(~allWeights)[allWeights_pos];
+				XFLOAT *scratch = d2c_scratch_ptr ? d2c_scratch_ptr + d2c_per_class * (size_t)(iclass - sp.iclass_min) : nullptr;
+				const auto run_legacy = [&](XFLOAT *dst) {
+					runDiff2KernelCoarse(
 						projKernel,
 						&(~trans_xyz)[trans_x_offset], //~trans_x,
 						&(~trans_xyz)[trans_y_offset], //~trans_y,
@@ -1356,7 +1426,7 @@ void getAllSquaredDifferencesCoarse(
 						&(~Fimg_)[img_re_offset], //~Fimg_real,
 						&(~Fimg_)[img_im_offset], //~Fimg_imag,
 						~projectorPlans[iclass*sp.nr_images + img_id].eulers,
-						&(~allWeights)[allWeights_pos],
+						dst,
 						(XFLOAT) op.local_sqrtXi2[img_id],
 						projectorPlans[iclass*sp.nr_images + img_id].orientation_num,
 						translation_num,
@@ -1364,7 +1434,34 @@ void getAllSquaredDifferencesCoarse(
 						accMLO->classStreams[iclass],
 						do_CC,
 						accMLO->dataIs3D,
-						d2c_scratch_ptr ? d2c_scratch_ptr + d2c_per_class * (size_t)(iclass - sp.iclass_min) : nullptr);
+						scratch);
+				};
+#if defined(_CUDA_ENABLED) && !defined(ACC_DOUBLE_PRECISION)
+				if (use_a1)
+				{
+					const auto stream = accMLO->classStreams[iclass];
+					auto &plan = projectorPlans[iclass*sp.nr_images + img_id];
+					XFLOAT *check_dst = nullptr;
+					const size_t ncheck = (size_t)plan.orientation_num * translation_num;
+					if (check_a1)
+					{
+						// Same live texture, Euler angles, translations and seeded score as A1.
+						HANDLE_ERROR(cudaMalloc((void **)&check_dst, ncheck * sizeof(XFLOAT)));
+						HANDLE_ERROR(cudaMemcpyAsync(check_dst, dst, ncheck * sizeof(XFLOAT), cudaMemcpyDeviceToDevice, stream));
+						run_legacy(check_dst);
+					}
+					d2c_tiled::runA1(scratch, projKernel, (~trans_xyz) + trans_x_offset,
+							(~trans_xyz) + trans_y_offset, ~a1_pixels, ~plan.eulers, dst,
+							plan.orientation_num, translation_num, image_size, stream);
+					if (check_a1)
+					{
+						d2c_tiled::compare(check_dst, dst, ncheck, stream, true);
+						HANDLE_ERROR(cudaFree(check_dst));
+					}
+				}
+				else
+#endif
+					run_legacy(dst);
 #if !defined(_SYCL_ENABLED) || defined(USE_ONEDPL)
 				if (img_id == sp.nr_images - 1)
                     mapAllWeightsToMweights(

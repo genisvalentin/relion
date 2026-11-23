@@ -59,7 +59,7 @@ inline size_t scratchFloats(size_t T, size_t P) { return 2*T*P + 2*P + T + 8; }
  *   direct   (EXPANDED=false): f_img = sqrt(c/2), fp[p] = sqrt(c/2)  (ref is scaled by fp at projection time)
  *   expanded (EXPANDED=true ): f_img = c,         fp[p] = c/2,  Bt[t] = sum_p c/2 |translate(img_p,t)|^2
  */
-template<bool EXPANDED>
+template<bool EXPANDED, bool A1 = false>
 __global__ void __launch_bounds__(128) prep_kernel(
 		const XFLOAT *__restrict__ trans_x,
 		const XFLOAT *__restrict__ trans_y,
@@ -75,7 +75,7 @@ __global__ void __launch_bounds__(128) prep_kernel(
 	int p = blockIdx.x * blockDim.x + threadIdx.x;
 	bool valid = p < P;
 	int x = 0, y = 0;
-	XFLOAT re = 0.f, im = 0.f, c2 = 0.f, f = 0.f;
+	XFLOAT re = 0.f, im = 0.f, img_norm = 0.f, f = 0.f;
 	if (valid)
 	{
 		x = p % imgX;
@@ -84,9 +84,18 @@ __global__ void __launch_bounds__(128) prep_kernel(
 			y -= imgY;
 		re = g_real[p];
 		im = g_imag[p];
-		c2 = g_corr[p] / 2;
-		f = EXPANDED ? g_corr[p] : sqrtf(c2);
-		fp[p] = EXPANDED ? c2 : f;
+		if (A1)
+		{
+			fp[p] = g_corr[p];
+			img_norm = g_corr[P + p];
+			f = g_corr[2 * P + p];
+		}
+		else
+		{
+			img_norm = g_corr[p] / 2;
+			f = EXPANDED ? g_corr[p] : sqrtf(img_norm);
+			fp[p] = EXPANDED ? img_norm : f;
+		}
 		pxy[p] = (x & 0xffff) | (y << 16);
 	}
 	for (int t = 0; t < T; t++)
@@ -102,7 +111,7 @@ __global__ void __launch_bounds__(128) prep_kernel(
 		}
 		if (EXPANDED)
 		{
-			XFLOAT b = c2 * (tr * tr + ti * ti);
+			XFLOAT b = img_norm * (tr * tr + ti * ti);
 			for (int off = 16; off > 0; off >>= 1)
 				b += __shfl_down_sync(0xffffffff, b, off);
 			if ((threadIdx.x & 31) == 0)
@@ -789,6 +798,27 @@ inline void prepare(XFLOAT *scratch, const XFLOAT *trans_x, const XFLOAT *trans_
 				T, P, projector.imgX, projector.imgY, projector.maxR);
 }
 
+#ifndef ACC_DOUBLE_PRECISION
+// A1 stages [raw real, raw imag, ref norm, image norm, cross], P elements each.
+// Keep Bt[t] in the absolute score; the caller still adds highres_Xi2 / 2.
+inline void runA1(XFLOAT *scratch, AccProjectorKernel &projector,
+		const XFLOAT *trans_x, const XFLOAT *trans_y, const XFLOAT *pixels,
+		const XFLOAT *eulers, XFLOAT *diff2s, int O, int T, int P, cudaStream_t stream)
+{
+	float2 *img_t = reinterpret_cast<float2 *>(scratch);
+	XFLOAT *fp = scratch + 2 * (size_t)T * P;
+	int *pxy = reinterpret_cast<int *>(fp + P);
+	XFLOAT *Bt = fp + 2 * (size_t)P;
+	HANDLE_ERROR(cudaMemsetAsync(Bt, 0, sizeof(XFLOAT) * T, stream));
+	prep_kernel<true, true><<<(P + 127) / 128, 128, 0, stream>>>(
+			trans_x, trans_y, pixels, pixels + P, pixels + 2 * P, img_t, fp, Bt, pxy,
+			T, P, projector.imgX, projector.imgY, projector.maxR);
+	LAUNCH_HANDLE_ERROR(cudaGetLastError());
+	launchAll<true>(forcedCfg(), eulers, img_t, fp, Bt, pxy, projector, diff2s, O, T, P, stream);
+	LAUNCH_HANDLE_ERROR(cudaGetLastError());
+}
+#endif
+
 /* Returns true if the tiled kernel handled the call. */
 inline bool run(XFLOAT *scratch, AccProjectorKernel &projector,
 		const XFLOAT *trans_x, const XFLOAT *trans_y,
@@ -826,8 +856,10 @@ inline bool run(XFLOAT *scratch, AccProjectorKernel &projector,
 /* ---------------- debug comparison against the original kernel (RELION_D2C_CHECK=1) ---------------- */
 struct CheckStats
 {
+	explicit CheckStats(const char *label) : label(label) {}
+	const char *label;
 	std::mutex mtx;
-	long calls = 0, values = 0;
+	long calls = 0, values = 0, nonfinite = 0;
 	double max_abs = 0, max_rel = 0;          // on raw diff2 values
 	double max_abs_rel_to_min = 0;            // on diff2 - min(diff2) (what the weights see), all values
 	double max_abs_rel_to_min_sig = 0;        // same, only where orig - min < 30 (non-negligible weights)
@@ -836,15 +868,20 @@ struct CheckStats
 	~CheckStats()
 	{
 		if (calls)
-			fprintf(stderr, "D2C_CHECK impl=%d calls=%ld values=%ld max_abs=%.6g max_rel=%.6g mean_abs=%.6g "
+			fprintf(stderr, "%s impl=%d calls=%ld values=%ld nonfinite=%ld max_abs=%.6g max_rel=%.6g mean_abs=%.6g "
 					"max_abs(d2-min)=%.6g max_abs(d2-min | d2-min<30)=%.6g max_diff2=%.6g\n",
-					impl(), calls, values, max_abs, max_rel, sum_abs / (double)values,
+					label, impl(), calls, values, nonfinite, max_abs, max_rel, sum_abs / (double)values,
 					max_abs_rel_to_min, max_abs_rel_to_min_sig, max_val);
 	}
 };
-inline CheckStats &checkStats() { static CheckStats s; return s; }
+inline CheckStats &checkStats(bool a1 = false)
+{
+	if (a1) { static CheckStats s("A1_CHECK"); return s; }
+	static CheckStats s("D2C_CHECK");
+	return s;
+}
 
-inline void compare(const XFLOAT *d_orig, const XFLOAT *d_new, size_t n, cudaStream_t stream)
+inline void compare(const XFLOAT *d_orig, const XFLOAT *d_new, size_t n, cudaStream_t stream, bool a1 = false)
 {
 	std::vector<XFLOAT> a(n), b(n);
 	cudaMemcpyAsync(a.data(), d_orig, n * sizeof(XFLOAT), cudaMemcpyDeviceToHost, stream);
@@ -853,8 +890,10 @@ inline void compare(const XFLOAT *d_orig, const XFLOAT *d_new, size_t n, cudaStr
 	double mina = 1e300, minb = 1e300;
 	for (size_t i = 0; i < n; i++) { mina = std::min(mina, (double)a[i]); minb = std::min(minb, (double)b[i]); }
 	double mabs = 0, mrel = 0, mmin = 0, mmins = 0, sabs = 0, mval = 0;
+	long nonfinite = 0;
 	for (size_t i = 0; i < n; i++)
 	{
+		if (!std::isfinite(a[i]) || !std::isfinite(b[i])) { ++nonfinite; continue; }
 		double d = fabs((double)a[i] - (double)b[i]);
 		if (d > 0.05 && envInt("RELION_D2C_CHECKPRINT", 0))
 		{
@@ -869,9 +908,9 @@ inline void compare(const XFLOAT *d_orig, const XFLOAT *d_new, size_t n, cudaStr
 		mmin = std::max(mmin, dm);
 		if ((double)a[i] - mina < 30.) mmins = std::max(mmins, dm);
 	}
-	CheckStats &s = checkStats();
+	CheckStats &s = checkStats(a1);
 	std::lock_guard<std::mutex> lk(s.mtx);
-	s.calls++; s.values += n; s.sum_abs += sabs;
+	s.calls++; s.values += n; s.nonfinite += nonfinite; s.sum_abs += sabs;
 	s.max_abs = std::max(s.max_abs, mabs); s.max_rel = std::max(s.max_rel, mrel);
 	s.max_abs_rel_to_min = std::max(s.max_abs_rel_to_min, mmin);
 	s.max_abs_rel_to_min_sig = std::max(s.max_abs_rel_to_min_sig, mmins);

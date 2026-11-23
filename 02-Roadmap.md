@@ -64,7 +64,7 @@ tags: [relion, roadmap]
 2. **S1/S2 justification cards:**
    - S1: show at 0.47° sampling the resolution is unchanged on this dataset and why RELION's 0.75·acc_rot rule over-refines here; ideally confirm on a second dataset.
    - S2: show `--maxsig 100` only affects iterations with broad posteriors.
-   - Decide default or not.
+   - The combined S1/S2 sweep is complete: 0.5° is the strict-quality candidate; 1.0° is the faster relaxed-gate candidate. Replicate before deciding on a profile or default (I26).
 3. **Profile the fixed per-iteration overhead** with ncu/nsys now that counters work (expectation setup, accuracy estimate, M-step, write): ≈28 % of the optimised run. T1 preflight found no trustworthy reconstruction/FFT share: existing C1 CUDA traces have no stage NVTX ranges. Get non-overlapping setup/accuracy/reconstruction/write timings on the pinned n3/j4 layout before choosing GPU reconstruction or overlap.
 4. **Q5b** (host latency still exposed at the baseline layout without MPS). The bounded Q5-9 coarse scratch slice is verified opt-in for G3/L5; I25 multiclass transient-stride fix verified on its branch, not yet integrated. Keep pinned-host changes behind the I16 lifetime/synchronization check. I17 development continues independently. S2 restart/override is verified on CUDA MPI; the S1/S2 sweep is separate.
 5. **ncu-guided kernel pass:**

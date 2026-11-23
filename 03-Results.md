@@ -99,6 +99,17 @@ Recomputed from saved corrected masked FSC curves using the unchanged job020 pos
 
 One same-binary L3 beta-gal MPI pair (`runs/S2-adaptive/{off,on}`, n3/j4, no MPS), changing only the experimental post-CC cap: wall **234.403 → 227.872 s** (−2.79%); iteration-2 expectation **16.473 → 7.761 s** (−52.89%). Both ran 20 iterations. Same-mask corrected FSC 0.143 **3.0093 → 3.0102 Å** and FSC 0.5 **3.4938 → 3.4921 Å**; mean FSC **0.49730 → 0.49762**. The pair passes both the 0.10 Å and historical strict gates. Single paired result; not a promoted default, and not included in the code-only headline. CUDA MPI continuation and explicit `--maxsig -1` / `37` precedence passed on `b964494a`; CPU runtime and cross-dataset quality are unverified (I26).
 
+## S1/S2 sweep — angular-sampling limit with scoped post-CC cap
+
+Same binary (`runs/S1S2-sweep.StT4qP/binary.sha256`), beta-gal n3/j4, no MPS, same postprocessing. Both candidates used `--auto_resol_angles --post_cc_maxsig`. Deltas below are against the pinned `runs/L3/baseline_pad1`; both also pass the 0.10 Å gate against the same-binary `runs/S2-adaptive/off` reference (234.403 s).
+
+| Angular limit | Wall | Iterations | FSC 0.143 (Δ) | FSC 0.5 (Δ) | Mean FSC (Δ) | Gate / strict |
+|---|---:|---:|---:|---:|---:|---|
+| 0.5° | 189.7 s | 16 | 3.0211 Å (+0.01240) | 3.4877 Å (−0.00742) | 0.49978 (+0.00253) | pass / pass |
+| 1.0° | 171.6 s | 15 | 3.0547 Å (+0.04600) | 3.5483 Å (+0.05313) | 0.48209 (−0.01516) | pass / fail |
+
+1.0° was the fastest tested option in this sweep, with measurable loss of mean FSC. One observation per limit and different host load; keep both experimental and do not add these scheduling gains to the code-only headline. Prefer 0.5° when retaining historical strict quality; replicate 1.0° before recommending it as a fast profile.
+
 ## Setup experiments (track O, out of scope; information only)
 CUDA MPS let 2 follower processes overlap on the GPU (−25 %). 4 followers + MPS reached 137 s with code + S1 + S2, which shows the GPU still has idle capacity at the baseline layout. Not counted.
 

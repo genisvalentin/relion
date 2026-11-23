@@ -151,7 +151,7 @@ On this dataset the 1.0° setting reduced median wall by **6.6%** versus 0.5°. 
 
 ## TRPV5–CaM transfer fixture — 50 Å-start baseline screen
 
-EMPIAR-10256 C1 subset (4,821 deposited particles, same fixed mask/reference strategy; native n3/j4 CUDA, S2 disabled). First baseline completed in **260.701 s** with both half-maps. Corrected masked FSC crossings **7.0114 / 9.1317 Å**, mean FSC shells 60–120 **−0.00184**. The finest logged angular sampling was **1.875°**: the run cannot distinguish 0.5° and 1.0° angular limits, so it is not a transfer-quality benchmark. Retain this negative fixture result; verify deposited-pose reconstruction and a separately labeled 15 Å-start baseline on the identical subset before running variants. Raw: `runs/EMPIAR-10256/baseline-r1/`.
+EMPIAR-10256 C1 subset (4,821 deposited particles, same fixed mask/reference strategy; native n3/j4 CUDA, S2 disabled). First baseline completed in **260.701 s** with both half-maps. Corrected masked FSC crossings **7.0114 / 9.1317 Å**, mean FSC shells 60–120 **−0.00184**. The finest logged angular sampling was **1.875°**: the run cannot distinguish 0.5° and 1.0° angular limits, so it is not a transfer-quality benchmark. The 15 Å-start repeat reached 0.9375° and yielded 6.5670 / 8.4610 Å; reconstruction at deposited poses yielded 4.0019 / 7.3780 Å. User retired this fixture; no schedule variants were run. Raw: `runs/EMPIAR-10256/`.
 
 ## Setup experiments (track O, out of scope; information only)
 CUDA MPS let 2 follower processes overlap on the GPU (−25 %). 4 followers + MPS reached 137 s with code + S1 + S2, which shows the GPU still has idle capacity at the baseline layout. Not counted.

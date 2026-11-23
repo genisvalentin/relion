@@ -153,6 +153,10 @@ On this dataset the 1.0° setting reduced median wall by **6.6%** versus 0.5°. 
 
 EMPIAR-10256 C1 subset (4,821 deposited particles, same fixed mask/reference strategy; native n3/j4 CUDA, S2 disabled). First baseline completed in **260.701 s** with both half-maps. Corrected masked FSC crossings **7.0114 / 9.1317 Å**, mean FSC shells 60–120 **−0.00184**. The finest logged angular sampling was **1.875°**: the run cannot distinguish 0.5° and 1.0° angular limits, so it is not a transfer-quality benchmark. The 15 Å-start repeat reached 0.9375° and yielded 6.5670 / 8.4610 Å; reconstruction at deposited poses yielded 4.0019 / 7.3780 Å. User retired this fixture; no schedule variants were run. Raw: `runs/EMPIAR-10256/`.
 
+## EMPIAR-10028 — 10,000-particle baseline
+
+Native CUDA MPI (`n3/j4`, no MPS, pad 1, 60 Å low-pass start, no S1/S2 shortcuts). Selective HTTP ranges supplied exactly 10,000 images from 105 stacks (5,184,000,000 payload bytes); RELION seeded the split (5,087/4,913). Exit 0 in **1,231.015 s** over 29 iterations; both final half-maps verified. Corrected masked FSC crossings were **4.4694 Å at 0.143 / 7.1844 Å at 0.5**. Finest logged sampling was **0.234375°**, so the angular limits could matter, but the subset missed the near-3 Å target. Raw: `runs/EMPIAR-10028/baseline-10k-r1/`. Neither new subset qualifies; refinement-flag testing paused at user direction.
+
 ## EMPIAR-10097 — 10,000-particle baseline
 
 Single-gold-standard CUDA MPI baseline (`n3/j4`, no MPS, pad 1, fresh 30 Å start, no S1/S2 shortcuts) on exactly 10,000 particles obtained by HTTP range (2,621,440,000 image bytes). Deposited split 5,016/4,984 retained. Exit 0 after 18 iterations in **375.662 s**, both final half-maps verified. Corrected masked FSC crossings **6.5413 Å at 0.143 / 8.2421 Å at 0.5**; finest logged angular sampling **1.875°**. This is a completed subset baseline, not a near-3 Å transfer fixture and not an angular-limit test. Raw: `runs/EMPIAR-10097/baseline-10k-r1/`.

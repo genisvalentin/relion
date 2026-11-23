@@ -52,7 +52,14 @@ inline int checkMode() { static const int v = envInt("RELION_D2C_CHECK", 0); ret
 inline int dbgMode() { static const int v = envInt("RELION_D2C_DBG", 0); return v; }   // tuning only: 1 = skip projection, 2 = skip FMA loop
 
 // Scratch layout (in XFLOATs): [ img_t : float2[P][T] ][ fp : P ][ pxy : int P (x | y<<16) ][ Bt : T ]
-inline size_t scratchFloats(size_t T, size_t P) { return 2*T*P + 2*P + T + 8; }
+// Round the entire slice, not its internal offsets: the transient allocation
+// also packs multiple classes, each of which aliases its base as float2.
+inline size_t scratchFloats(size_t T, size_t P)
+{
+	constexpr size_t alignment = alignof(float2) / sizeof(float);
+	const size_t count = 2*T*P + 2*P + T + 8;
+	return (count + alignment - 1) / alignment * alignment;
+}
 
 /*
  * Preparation: img_t[p][t] = f_img(p) * translate(img_p, t)

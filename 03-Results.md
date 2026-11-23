@@ -91,6 +91,10 @@ Recomputed from saved corrected masked FSC curves using the unchanged job020 pos
 | `S2_maxang1_fast` | 287.5 s | 3.0180 / 3.5363 | 0.47889 | Pass | Fail |
 | `D1e_S5_sub15v2` | 387.4 s | 3.1686 / 3.7398 | 0.42173 | Fail | Fail |
 
+## Scoped post-CC cap (S2 development, opt-in)
+
+One same-binary L3 beta-gal MPI pair (`runs/S2-adaptive/{off,on}`, n3/j4, no MPS), changing only the experimental post-CC cap: wall **234.403 → 227.872 s** (−2.79%); iteration-2 expectation **16.473 → 7.761 s** (−52.89%). Both ran 20 iterations. Same-mask corrected FSC 0.143 **3.0093 → 3.0102 Å** and FSC 0.5 **3.4938 → 3.4921 Å**; mean FSC **0.49730 → 0.49762**. The pair passes both the 0.10 Å and historical strict gates. Single paired result; not a promoted default, and not included in the code-only headline. Continuation/override and broader validation tracked in I26.
+
 ## Setup experiments (track O, out of scope; information only)
 CUDA MPS let 2 follower processes overlap on the GPU (−25 %). 4 followers + MPS reached 137 s with code + S1 + S2, which shows the GPU still has idle capacity at the baseline layout. Not counted.
 

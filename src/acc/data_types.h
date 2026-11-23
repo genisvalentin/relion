@@ -41,7 +41,7 @@ public:
 	{}
 
 	template <typename T1>
-	Image(MultidimArray<T1> img, AccPtrFactory &f):
+	Image(const MultidimArray<T1> &img, AccPtrFactory &f):
 		AccPtr<T>(f.make<T>(img.nzyxdim)),
 		x(img.xdim), y(img.ydim), z(img.zdim), fourier(false)
 	{}

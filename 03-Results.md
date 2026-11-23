@@ -6,6 +6,8 @@ tags: [relion, results]
 Benchmark: beta-galactosidase auto-refine (4501 particles, box 256, D2, job019 flags with `--pad 1`). Layout `mpirun -n 3`, `--j 4`, no MPS. RTX 2000 Ada Laptop. Acceptance rule and tools: [[05-Test-Environment]].
 
 ## Headline (code changes only)
+
+Code speedups below exclude flag changes and setup changes; L0–L3 and M0–M8 are defined in [[05-Test-Environment]].
 | run (L3) | code | flags | wall s | speedup | masked FSC 0.143 | masked FSC 0.5 | mean FSC 60–120 |
 |---|---|---|---|---|---|---|---|
 | baseline (2 runs) | `opt/base` | baseline | 601.2 / 603.4 | 1.00× | 3.0087 / 3.0103 | 3.4951 / 3.4938 | 0.49726 / 0.49723 |

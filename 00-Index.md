@@ -12,7 +12,7 @@ tags: [relion, index]
 | With proposed default flags S1 + S2 (pending justification) | 3.35× (180 s) |
 | Integration branch | `opt/int2` (tag `relion-opt-v1`) in `/opt/relion-opt-tools/testbed/src/relion` |
 | Merged work packages | Q0, Q5, H1, H2, K1, K2 |
-| Next | S1/S2 justification · profile the per-iteration overhead → T1 · Q5b · ncu kernel pass · ENV-4 → A-cluster |
+| Next | S1/S2 justification · profile the per-iteration overhead → T1 · Q5b · ncu kernel pass · L1 capture/replay → A-cluster |
 
 ## Notes
 | note | content |
@@ -25,21 +25,24 @@ tags: [relion, index]
 | `Findings/` | audit findings F01–F29, final verdicts only |
 
 ## Findings
-| code | finding | status | work package |
-|---|---|---|---|
-| F01 | [[F01-BP-Wavg-Atomics]] | DONE (by K2) | K2 |
-| F03 | [[F03-MPI-Combine]] | OPEN, low value on one node | T2 |
-| F05 | [[F05-Schedule-and-Convergence]] (includes F21) | GATED (flag part proposed as S1) | S1, D2 / M7 |
-| F06 | [[F06-CTF-Envelope-Cutoff]] | GATED | E2 / M8 |
-| F08 | [[F08-Stream-Syncs]] | PARTLY DONE | Q0, Q5, Q5b |
-| F11 | [[F11-Adaptive-Budget-Certified-Reuse]] | PARKED | M6 |
-| F13 | [[F13-VDAM-Ideas]] | OPEN (spike) | X1, T3 |
-| F16 | [[F16-Particle-FT-Cache]] (includes F02) | OPEN (prep hot spot fixed by H2) | Q6 |
-| F20 | [[F20-Branch-and-Bound]] (includes F04/F18, F22-A) | GATED | E0, E1 / M1 |
-| F24 | [[F24-TensorCore-GEMM-Batching]] | OPEN (K1 done as interim) | A1–A7 / M2 |
-| F25 | [[F25-Specialization-Fusion-Graphs]] | OPEN | Q1, A7 |
-| F26 | [[F26-Particle-Compression]] | GATED | B1–B3, Q6 / M3, M4 |
-| F27 | [[F27-GPU-M-Step]] | OPEN (next) | T1 |
-| F28 | [[F28-Subset-Warm-Start]] | PARKED (measured) | D1 |
-| F29 | [[F29-Orientation-Binned-Backprojection]] | GATED | A6 / M5 |
-| others | [[_Closed-Findings]] | F02, F04, F07, F09, F10, F12, F14, F15, F17, F18, F19, F21, F22, F23: merged, superseded or archived | — |
+| code   | finding                                            | status                                                                                               | work package       |
+| ------ | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ------------------ |
+| F01    | [[F01-BP-Wavg-Atomics]]                            | DONE (by K2)                                                                                         | K2                 |
+| F03    | [[F03-MPI-Combine]]                                | OPEN, low value on one node                                                                          | T2                 |
+| F05    | [[F05-Schedule-and-Convergence]] (includes F21)    | GATED (flag part proposed as S1)                                                                     | S1, D2 / M7        |
+| F06    | [[F06-CTF-Envelope-Cutoff]]                        | GATED                                                                                                | E2 / M8            |
+| F08    | [[F08-Stream-Syncs]]                               | PARTLY DONE                                                                                          | Q0, Q5, Q5b        |
+| F11    | [[F11-Adaptive-Budget-Certified-Reuse]]            | PARKED                                                                                               | M6                 |
+| F13    | [[F13-VDAM-Ideas]]                                 | OPEN (spike)                                                                                         | X1, T3             |
+| F16    | [[F16-Particle-FT-Cache]] (includes F02)           | OPEN (prep hot spot fixed by H2)                                                                     | Q6                 |
+| F20    | [[F20-Branch-and-Bound]] (includes F04/F18, F22-A) | GATED                                                                                                | E0, E1 / M1        |
+| F24    | [[F24-TensorCore-GEMM-Batching]]                   | OPEN (K1 done as interim)                                                                            | A1–A7 / M2         |
+| F25    | [[F25-Specialization-Fusion-Graphs]]               | OPEN                                                                                                 | Q1, A7             |
+| F26    | [[F26-Particle-Compression]]                       | GATED                                                                                                | B1–B3, Q6 / M3, M4 |
+| F27    | [[F27-GPU-M-Step]]                                 | OPEN (next)                                                                                          | T1                 |
+| F28    | [[F28-Subset-Warm-Start]]                          | PARKED (measured)                                                                                    | D1                 |
+| F29    | [[F29-Orientation-Binned-Backprojection]]          | GATED                                                                                                | A6 / M5            |
+| others | [[_Closed-Findings]]                               | F02, F04, F07, F09, F10, F12, F14, F15, F17, F18, F19, F21, F22, F23: merged, superseded or archived | —                  |
+
+## Measurement and test layers
+The measurement experiment gates M0–M8 and L0–L3 test layers are defined in [[05-Test-Environment]]. The H0 NumPy harness lives under the historical `phaseM/h0` path; “Phase-M” is not a current roadmap phase name.

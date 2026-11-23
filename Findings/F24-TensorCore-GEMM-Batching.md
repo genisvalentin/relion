@@ -38,6 +38,8 @@ Precision:
 - Margin policy from M2: statistical k·σ_tile or the deterministic bound. Inflating the threshold by ~2× the deterministic margin at local orders would multiply fine-pass samples, so the cheaper policy that preserves the significant set wins. Audit discarded mass at L2.
 - Schedule: FP16 + margin for coarse passes; split-FP16 or 3×TF32 (≈FP32) for the fine pass; FP32 kernels in the final iteration.
 
+Hardware portability: query compute capability and memory budget at run time, and select a tested kernel family per architecture (e.g. Ada sm_89 `mma.sync`/cuBLASLt; other architectures require their own supported MMA path and validation). Specialization keys should include device architecture, box/image shape, precision, batch/tile dimensions, and mode. See [[F25-Specialization-Fusion-Graphs]]. Avoid assuming one tuned tile or precision policy is optimal on all systems.
+
 Ada (sm_89, 8 GB) constraints: `mma.sync`/cuBLASLt/CUTLASS sm_80–89, no wgmma/TMA/clusters. A precomputed FP16 projection library fits only for orders 2–3 (model at box 360: ≈4 MB and ≈133 MB per class); local orders need on-the-fly projection tiles in shared memory.
 
 Work packages (each behind a flag, sequential, one owner):

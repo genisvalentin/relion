@@ -13,8 +13,8 @@ tags: [relion, roadmap]
 | prefix    | meaning                                         |
 | --------- | ----------------------------------------------- |
 | F01–F29   | audit findings ([[00-Index]] · `Findings/`)     |
-| ENV-n, P0 | test environment, baseline profile              |
-| M0–M8     | L0 measurement experiments (gates)              |
+| P0 | baseline profile; test environment is described in [[05-Test-Environment]] (legacy ENV-1…5 labels retired; see current layers below) |
+| M0–M8     | Offline measurement experiment gates; defined in [[05-Test-Environment]] |
 | Q         | GPU runtime: syncs, copies, allocations, caches |
 | K         | GPU kernels                                     |
 | H         | host CPU code                                   |
@@ -31,8 +31,7 @@ tags: [relion, roadmap]
 ## Status board
 | code           | title                                                                                                    | finding       | status                              | result (details: [[03-Results]])              |
 | -------------- | -------------------------------------------------------------------------------------------------------- | ------------- | ----------------------------------- | --------------------------------------------- |
-| ENV-0…3, ENV-5 | builds, calibration, fixtures, tools, noise floor, L3 fixture                                            | —             | DONE                                | see [[05-Test-Environment]]                   |
-| ENV-4          | L1 capture-and-replay harness (`l1bench`)                                                                | —             | OPEN                                | needed for the A-cluster                      |
+| L1 | capture-and-replay harness (`l1bench`) | — | OPEN | needed for the A-cluster; see [[05-Test-Environment]] |
 | P0             | baseline profile                                                                                         | —             | DONE                                | kernel shares and host hot spots              |
 | M0             | NumPy E-step harness                                                                                     | F20, F24, F26 | PARTLY DONE                         | pose check passes; I07 open                   |
 | Q0             | CUDA event pool for allocator deferred frees                                                             | F08           | **DONE** (merged)                   | L5 E-step −13 % (j8)                          |
@@ -53,7 +52,7 @@ tags: [relion, roadmap]
 | Q6             | particle FT/CTF RAM cache                                                                                | F16           | OPEN (small expected gain after H2) | —                                             |
 | Q1             | sm_89 fast-math phase helpers                                                                            | F25           | OPEN                                | —                                             |
 | Q2             | `ceilfracf` fix                                                                                          | F07           | OPEN (trivial)                      | —                                             |
-| A1–A7          | batched tensor-core E-step                                                                               | F24, F25, F29 | OPEN (needs ENV-4, M2)              | —                                             |
+| A1–A7          | batched tensor-core E-step                                                                               | F24, F25, F29 | OPEN (needs L1 capture/replay, M2)              | —                                             |
 | B1–B3          | polar ψ-FFT, Shannon box, PCA subspace                                                                   | F26           | GATED (M3, M4)                      | —                                             |
 | E0, E1, E2     | B&B prototype, B&B in GEMM, CTF cutoff                                                                   | F20, F06      | GATED (M1, M8)                      | —                                             |
 | T2             | MPI combine ring → collective                                                                            | F03           | LOW (≈0 on one node)                | —                                             |
@@ -71,14 +70,16 @@ tags: [relion, roadmap]
 5. **ncu-guided kernel pass:**
    - K1 is at ≈34 % of FP32 peak, issue/latency bound (SM 58.6 %, L1 44.9 %);
    - check K2 and `diff2_fine` with full sections.
-6. **A-cluster entry** (A1 → A2 → A3) once ENV-4 exists. This is the route beyond per-particle kernel floors.
+6. **A-cluster entry** (A1 → A2 → A3) once L1 capture/replay exists. This is the route beyond per-particle kernel floors.
 
 ## Work-package cards (open items)
+
+Measurement gates M0–M8 and test layers L0–L3 are defined in [[05-Test-Environment]]. Do not use legacy ENV-1…5 labels; they are retired.
 - **Q5b** — follow `testbed/reports/Q5-sync-inventory.md` items Q5-3 (pinned per-thread host arena), Q5-5, Q5-6b–f, Q5-7, Q5-8, Q5-9 (persistent per-thread device workspace), Q5-10, plus I14/I16/I17. Bitwise-equal outputs. Measure L2 at j4 and L3 at n3 j4 without MPS.
 - **T1** — port `BackProjector::reconstruct` (`backprojector.cpp:1382-1810`) to cuFFT with the volume resident on the GPU; overlap `expectationSetup` (reference FT + projector upload) and the accuracy estimate with the M-step. Acceptance: map relative difference ≤ 1e-4 vs CPU; L3 within the rule.
 - **Q6** — RAM cache of each particle's masked/unmasked FT across iterations, re-windowed per iteration. Expected small after H2: remaining prep ≈1 ms per particle of thread time.
-- **ENV-4** — capture branch + `l1bench` replay (spec in `testbed/reports` to be written from the archived plan).
-- **A1–A7** — A1 algebraic refactor (CTF on the particle side, expanded square) → A2 batched driver + GPU-resident whitened cache → A3 global coarse GEMM (FP16 in / FP32 accumulate, 4M complex, margin from M2) → A4 local coarse tiles → A5 fine pass MMA → A6 wavg GEMM + F29 binned BP → A7 shape variants + CUDA Graphs. K3's measurement is a warning: FP16 reference storage flipped 1/1000 particles, so the margins are mandatory.
+- **L1 capture/replay** — capture branch + `l1bench` replay (spec in `testbed/reports` to be written from the archived plan).
+- **A1–A7** — tune for device and box size (architecture + actual shape dispatch; evaluate per-run compile/cached AOT, generic fallback, and graph recapture only on shape changes; include compile/capture amortization in L2/L3). A1 algebraic refactor (CTF on the particle side, expanded square) → A2 batched driver + GPU-resident whitened cache → A3 global coarse GEMM (FP16 in / FP32 accumulate, 4M complex, margin from M2) → A4 local coarse tiles → A5 fine pass MMA → A6 wavg GEMM + F29 binned BP → A7 shape variants + CUDA Graphs. K3's measurement is a warning: FP16 reference storage flipped 1/1000 particles, so the margins are mandatory.
 
 ## Links
 [[00-Index]] · [[03-Results]] · [[04-Backlog]] · [[05-Test-Environment]] · [[01-Architecture]]

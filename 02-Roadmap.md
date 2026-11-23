@@ -52,7 +52,7 @@ tags: [relion, roadmap]
 | Q6             | particle FT/CTF RAM cache                                                                                | F16           | OPEN (small expected gain after H2) | —                                             |
 | Q1             | sm_89 fast-math phase helpers                                                                            | F25           | OPEN                                | —                                             |
 | Q2             | `ceilfracf` fix                                                                                          | F07           | OPEN (trivial)                      | —                                             |
-| A1–A7          | batched tensor-core E-step                                                                               | F24, F25, F29 | A1 STARTED; A2–A7 gated                        | A1 FP32 coarse tracer on `wp/A1-fp32`; no result yet                                             |
+| A1–A7          | batched tensor-core E-step                                                                               | F24, F25, F29 | A1 COARSE TRACER VERIFIED (opt-in); A2–A7 gated | A1 passed live parity and G3/L5 L2; slower, not promoted                                             |
 | B1–B3          | polar ψ-FFT, Shannon box, PCA subspace                                                                   | F26           | GATED (M3, M4)                      | —                                             |
 | E0, E1, E2     | B&B prototype, B&B in GEMM, CTF cutoff                                                                   | F20, F06      | GATED (M1, M8)                      | —                                             |
 | T2             | MPI combine ring → collective                                                                            | F03           | LOW (≈0 on one node)                | —                                             |
@@ -70,11 +70,11 @@ tags: [relion, roadmap]
 5. **ncu-guided kernel pass:**
    - K1 is at ≈34 % of FP32 peak, issue/latency bound (SM 58.6 %, L1 44.9 %);
    - check K2 and `diff2_fine` with full sections.
-6. **A1 active:** start with the CUDA coarse FP32 tracer on `opt/int2`; verify the division-free reformulation against the original path on same-input replay and G3/L5 L2. A2+ retain their prerequisites; reduced precision is M2-gated.
+6. **A1 coarse tracer verified, opt-in only:** keep `89060e49` as a numerical reference, not a speedup or default change. Before A2 implement its Q5b workspace/sync and Q6 input-cache prerequisites; reduced precision remains M2-gated.
 
 ## Work-package cards (open items)
 
-Measurement gates M0–M8 and test layers L0–L3 are defined in [[05-Test-Environment]]. Do not use legacy ENV-1…5 labels; they are retired. A1 is active; A2+ are not started.
+Measurement gates M0–M8 and test layers L0–L3 are defined in [[05-Test-Environment]]. Do not use legacy ENV-1…5 labels; they are retired. A1’s initial CUDA coarse slice is verified on G3/L5; A2+ have not started.
 - **Q5b** — follow `testbed/reports/Q5-sync-inventory.md` items Q5-3 (pinned per-thread host arena), Q5-5, Q5-6b–f, Q5-7, Q5-8, Q5-9 (persistent per-thread device workspace), Q5-10, plus I14/I16/I17. Bitwise-equal outputs. Measure L2 at j4 and L3 at n3 j4 without MPS.
 - **T1** — port `BackProjector::reconstruct` (`backprojector.cpp:1382-1810`) to cuFFT with the volume resident on the GPU; overlap `expectationSetup` (reference FT + projector upload) and the accuracy estimate with the M-step. Acceptance: map relative difference ≤ 1e-4 vs CPU; L3 within the rule.
 - **Q6** — RAM cache of each particle's masked/unmasked FT across iterations, re-windowed per iteration. Expected small after H2: remaining prep ≈1 ms per particle of thread time.

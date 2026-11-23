@@ -12,7 +12,7 @@ tags: [relion, index]
 | With proposed default flags S1 + S2 (pending justification) | 3.35× (180 s) |
 | Integration branch | `opt/int2` (tag `relion-opt-v1`) in `/opt/relion-opt-tools/testbed/src/relion` |
 | Merged work packages | Q0, Q5, H1, H2, K1, K2 |
-| Next | S1/S2 justification · profile the per-iteration overhead → T1 · Q5b · A1 FP32 coarse tracer started; F24/F25 internal bucketing policy recorded |
+| Next | S1/S2 justification · profile the per-iteration overhead → T1 · Q5b · A1 FP32 coarse tracer verified, opt-in; Q5b/Q6 prerequisites before A2 |
 
 ## Notes
 | note | content |
@@ -36,7 +36,7 @@ tags: [relion, index]
 | F13    | [[F13-VDAM-Ideas]]                                 | OPEN (spike)                                                                                         | X1, T3             |
 | F16    | [[F16-Particle-FT-Cache]] (includes F02)           | OPEN (prep hot spot fixed by H2)                                                                     | Q6                 |
 | F20    | [[F20-Branch-and-Bound]] (includes F04/F18, F22-A) | GATED                                                                                                | E0, E1 / M1        |
-| F24    | [[F24-TensorCore-GEMM-Batching]]                   | OPEN (K1 interim; A1 generic FP32 first)                                                                            | A1–A7 / M2         |
+| F24    | [[F24-TensorCore-GEMM-Batching]]                   | OPEN (A1 coarse FP32 verified as opt-in reference)                                                                            | A1–A7 / M2         |
 | F25    | [[F25-Specialization-Fusion-Graphs]]               | OPEN (native AOT first; JIT/graphs gated)                                                                                                 | Q1, A7             |
 | F26    | [[F26-Particle-Compression]]                       | GATED                                                                                                | B1–B3, Q6 / M3, M4 |
 | F27    | [[F27-GPU-M-Step]]                                 | OPEN (next)                                                                                          | T1                 |

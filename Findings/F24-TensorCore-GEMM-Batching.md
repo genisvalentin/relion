@@ -54,6 +54,10 @@ Work packages (each behind a flag, sequential, one owner):
 - **A6** wavg GEMM fused with backprojection; orientation-binned BP if M5 says go ([[F29-Orientation-Binned-Backprojection]]).
 - **A7** measured hot-shape AOT variants, optional amortized JIT experiment, and independently gated CUDA Graphs ([[F25-Specialization-Fusion-Graphs]]).
 
+## A1 coarse tracer outcome
+
+`wp/A1-fp32` (`89060e49`, based on `opt/int2`) adds opt-in `RELION_A1_FP32=1` for supported CUDA FP32 non-CC 2D-particle/3D-reference coarse calls. It preserves the strict host CTF cutoff and absolute score offsets. It passed in-process same-input comparison with K1 direct, and both G3/L5 L2 gates, but was slower; retain it as an opt-in numerical reference only. The comparison is live, not integrated offline L1. No promotion for untested zero-oversampling, near-tie/multi-class, or wider mode coverage. See [[03-Results]] and I23 in [[04-Backlog]].
+
 ## Expected impact
 Model estimates (unmeasured targets): coarse 8–25× global and 5–15× local, fine 3–6×, wavg 2–4×. The test GPU's tensor:FP32 ratio is lower than datacenter GPUs, so report % of measured peak alongside speedups. On the beta-gal benchmark the particle loop is 78 s of 137 s, so end-to-end gains are bounded by the fixed per-iteration overhead ([[F27-GPU-M-Step]]).
 

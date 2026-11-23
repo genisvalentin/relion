@@ -36,6 +36,7 @@
 #include <time.h>
 #include <math.h>
 #include <ctime>
+#include <cstdint>
 #include <iostream>
 #include <string>
 #include <fstream>
@@ -9310,7 +9311,72 @@ void MlOptimiser::updateOverallChangesInHiddenVariables()
 }
 
 
-void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long int my_last_part_id)
+// Diagnostic-only fingerprints of the actual probe inputs and outputs, in particle order.
+// Separate passes start with the same reference, metadata and noise model; this estimator
+// overwrites (does not consume) the only model outputs it changes.
+struct MlOptimiser::AccuracyReuseAudit
+{
+    struct Probes
+    {
+        uint64_t fingerprint = 14695981039346656037ULL;
+        long angular = 0, shift = 0, crossed = 0, nominal = 0;
+
+        void addBytes(const void *data, size_t size)
+        {
+            const auto *bytes = static_cast<const unsigned char *>(data);
+            for (size_t i = 0; i < size; ++i)
+                fingerprint = (fingerprint ^ bytes[i]) * 1099511628211ULL;
+        }
+
+        template <typename T> void add(T value) { addBytes(&value, sizeof(value)); }
+
+        template <typename T> void addArray(const MultidimArray<T> &array)
+        {
+            addBytes(MULTIDIM_ARRAY(array), NZYXSIZE(array) * sizeof(T));
+        }
+    };
+    std::vector<uint64_t> fingerprints;
+    long particles = 0, angular = 0, shift = 0, crossed = 0, nominal = 0;
+
+    void append(const Probes &record)
+    {
+        fingerprints.push_back(record.fingerprint);
+        ++particles;
+        angular += record.angular;
+        shift += record.shift;
+        crossed += record.crossed;
+        nominal += record.nominal;
+    }
+};
+
+void MlOptimiser::verifyExpectedAngularErrorsReuse(long int first, long int last, bool reuse_nominal)
+{
+    AccuracyReuseAudit control, candidate;
+    // Run the selected implementation last, so its outputs are the ones broadcast.
+    if (reuse_nominal)
+    {
+        calculateExpectedAngularErrors(first, last, false, &control);
+        calculateExpectedAngularErrors(first, last, true, &candidate);
+    }
+    else
+    {
+        calculateExpectedAngularErrors(first, last, true, &candidate);
+        calculateExpectedAngularErrors(first, last, false, &control);
+    }
+    if (control.fingerprints != candidate.fingerprints ||
+        control.angular != candidate.angular || control.shift != candidate.shift ||
+        control.crossed != candidate.crossed)
+        REPORT_ERROR("T1 accuracy reuse diverged from same-input control");
+
+    std::cout << "T1_ACCURACY_VERIFIED ctf=" << static_cast<int>(do_ctf_correction)
+              << " particles=" << candidate.particles << " angular=" << candidate.angular
+              << " shift=" << candidate.shift << " crossed=" << candidate.crossed
+              << " control_nominal=" << control.nominal << " reused_nominal=" << candidate.nominal
+              << std::endl;
+}
+
+void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long int my_last_part_id,
+                                                bool reuse_nominal, AccuracyReuseAudit *audit)
 {
 
      // Separate angular error estimate for each of the classes
@@ -9352,6 +9418,8 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
         // testbed H1: particles are processed in parallel; per-particle results are reduced afterwards in particle order (deterministic)
         std::vector<RFLOAT> acc_rot_p(nr_particles, 0.), acc_trans_p(nr_particles, 0.);
         std::vector<MultidimArray<RFLOAT> > orient_p(nr_particles);
+        std::vector<AccuracyReuseAudit::Probes> audit_p(audit ? nr_particles : 0);
+        const bool reuse_class = reuse_nominal && !mydata.is_tomo && mymodel.data_dim == 2 && mymodel.ref_dim == 3;
         const int h1_threads = (getenv("RELION_ACC_SERIAL") != NULL) ? 1 : XMIPP_MAX(1, nr_threads);
         #pragma omp parallel for num_threads(h1_threads) schedule(dynamic, 1)
         for (long int h1_ip = 0; h1_ip < nr_particles; h1_ip++)
@@ -9367,6 +9435,13 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
 
             std::vector<MultidimArray<RFLOAT> > Fctfs;
             long int part_id = mydata.sorted_idx[part_id_sorted];
+
+            auto *probe_audit = audit ? &audit_p[h1_ip] : nullptr;
+            const bool reuse_particle = reuse_class && mydata.numberOfImagesInParticle(part_id) == 1;
+            // Thread-private, particle/class/body-local. Leave both grids unallocated until
+            // the first valid probe. The shift reads raw F1, not its CTF-weighted version.
+            MultidimArray<Complex> nominal_raw, nominal_weighted;
+            bool have_nominal = false;
 
             int group_id = mydata.getGroupId(part_id);
             RFLOAT my_pixel_size = mydata.getImagePixelSize(part_id);
@@ -9544,23 +9619,29 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
                     RFLOAT yoff1 = 0.;
                     RFLOAT zoff1 = 0.;
 
+                    auto &raw_F1 = reuse_particle ? nominal_raw : F1;
+                    const auto &scored_F1 = reuse_particle ? (do_ctf_correction ? nominal_weighted : nominal_raw) : F1;
+
                     // sum my_snr over all img_id
                     my_snr = 0.;
                     for (int img_id = 0; img_id < mydata.numberOfImagesInParticle(part_id); img_id++)
                     {
 
-                        if (mymodel.data_dim == 2)
-                            F1.initZeros(current_image_size, current_image_size/ 2 + 1);
-                        else
-                            F1.initZeros(current_image_size, current_image_size, current_image_size/ 2 + 1);
+                        if (!have_nominal)
+                        {
+                            if (mymodel.data_dim == 2)
+                                raw_F1.initZeros(current_image_size, current_image_size/ 2 + 1);
+                            else
+                                raw_F1.initZeros(current_image_size, current_image_size, current_image_size/ 2 + 1);
 
-                        // Get the FT of the first image
-                        Euler_angles2matrix(rot1, tilt1, psi1, A1, false);
-
-                        if (mydata.is_tomo) A1 = mydata.getRotationMatrix(part_id, img_id) * A1;
-                        A1 = mydata.obsModel.applyAnisoMag(A1, optics_group);
-                        A1 = mydata.obsModel.applyScaleDifference(A1, optics_group, mymodel.ori_size, mymodel.pixel_size);
-                        (mymodel.PPref[iclass]).get2DFourierTransform(F1, A1);
+                            // Projector::project reads the projector and matrix, writing only the output grid.
+                            Euler_angles2matrix(rot1, tilt1, psi1, A1, false);
+                            if (mydata.is_tomo) A1 = mydata.getRotationMatrix(part_id, img_id) * A1;
+                            A1 = mydata.obsModel.applyAnisoMag(A1, optics_group);
+                            A1 = mydata.obsModel.applyScaleDifference(A1, optics_group, mymodel.ori_size, mymodel.pixel_size);
+                            (mymodel.PPref[iclass]).get2DFourierTransform(raw_F1, A1);
+                            if (probe_audit) ++probe_audit->nominal;
+                        }
 
                         // Apply the angular or shift error
                         RFLOAT rot2 = rot1;
@@ -9632,44 +9713,84 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
                                 mydata.getTranslationInTiltSeries(part_id, img_id, xshift, yshift, zshift, xshift, yshift, zshift);
                             }
 
-                            // Get shifted version
-                            shiftImageInFourierTransform(F1, F2, (RFLOAT)image_full_size[optics_group], -xshift, -yshift, -zshift);
+                            // The shift reads raw F1 and writes only the distinct F2 grid.
+                            shiftImageInFourierTransform(raw_F1, F2, (RFLOAT)image_full_size[optics_group], -xshift, -yshift, -zshift);
                         }
 
-                        // Apply CTF to F1 and F2 if necessary
+                        if (probe_audit)
+                        {
+                            probe_audit->addArray(raw_F1);
+                            probe_audit->addArray(F2);
+                        }
+
+                        // Fctfs already contains CTF^2 for premultiplied data.
                         if (do_ctf_correction)
                         {
-                            // JO 5Mar2020: For both 2D and 3D data, CTF^2 will be provided if ctf_premultiplied!
-                            // JO 5Mar2020: For both 2D and 3D data, CTF^2 will be provided if ctf_premultiplied!
-                            FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(F1)
+                            if (reuse_particle)
                             {
-                                DIRECT_MULTIDIM_ELEM(F1, n) *= DIRECT_MULTIDIM_ELEM(Fctfs[img_id], n);
-                                DIRECT_MULTIDIM_ELEM(F2, n) *= DIRECT_MULTIDIM_ELEM(Fctfs[img_id], n);
+                                if (!have_nominal)
+                                {
+                                    nominal_weighted.resize(nominal_raw);
+                                    FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(nominal_raw)
+                                    {
+                                        DIRECT_MULTIDIM_ELEM(nominal_weighted, n) = DIRECT_MULTIDIM_ELEM(nominal_raw, n);
+                                        DIRECT_MULTIDIM_ELEM(nominal_weighted, n) *= DIRECT_MULTIDIM_ELEM(Fctfs[img_id], n);
+                                    }
+                                }
+                                FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(F2)
+                                    DIRECT_MULTIDIM_ELEM(F2, n) *= DIRECT_MULTIDIM_ELEM(Fctfs[img_id], n);
+                            }
+                            else
+                            {
+                                FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(F1)
+                                {
+                                    DIRECT_MULTIDIM_ELEM(F1, n) *= DIRECT_MULTIDIM_ELEM(Fctfs[img_id], n);
+                                    DIRECT_MULTIDIM_ELEM(F2, n) *= DIRECT_MULTIDIM_ELEM(Fctfs[img_id], n);
+                                }
                             }
                         }
+                        have_nominal = reuse_particle;
 
-                        FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(F1)
+                        if (probe_audit)
+                        {
+                            probe_audit->addArray(scored_F1);
+                            probe_audit->addArray(F2);
+                        }
+
+                        FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(scored_F1)
                         {
                             int ires = DIRECT_MULTIDIM_ELEM(*myMresol, n);
                             int ires_remapped = ROUND(remap_image_sizes * ires);
                             if (ires > 0 && ires_remapped < XSIZE(mymodel.sigma2_noise[optics_group]))
                             {
-                                my_snr += norm(DIRECT_MULTIDIM_ELEM(F1, n) - DIRECT_MULTIDIM_ELEM(F2, n)) / (2 * sigma2_fudge * mymodel.sigma2_noise[optics_group](ires_remapped) );
+                                my_snr += norm(DIRECT_MULTIDIM_ELEM(scored_F1, n) - DIRECT_MULTIDIM_ELEM(F2, n)) / (2 * sigma2_fudge * mymodel.sigma2_noise[optics_group](ires_remapped) );
                             }
                         }
 
                     } // end for img_id
 
+                    if (probe_audit)
+                    {
+                        if (imode == 0) ++probe_audit->angular;
+                        else ++probe_audit->shift;
+                        if (my_snr > pvalue) ++probe_audit->crossed;
+                        probe_audit->add(imode);
+                        probe_audit->add(ang_error);
+                        probe_audit->add(sh_error);
+                        probe_audit->add(my_snr);
+                        probe_audit->add(my_snr > pvalue);
+                    }
+
                     // Only for the psi-angle and the translations, and only when my_prob < 0.01 calculate a histogram of the contributions at each resolution shell
                     if (my_snr > pvalue && imode == 0)
                     {
-                        FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(F1)
+                        FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(scored_F1)
                         {
                             int ires = DIRECT_MULTIDIM_ELEM(*myMresol, n);
                             int ires_remapped = ROUND(remap_image_sizes * ires);
                             if (ires > 0 && ires_remapped < XSIZE(mymodel.sigma2_noise[optics_group]))
                                 my_orient(ires_remapped) +=
-                                        norm(DIRECT_MULTIDIM_ELEM(F1, n) - DIRECT_MULTIDIM_ELEM(F2, n)) / ( (2 * sigma2_fudge * mymodel.sigma2_noise[optics_group](ires_remapped) ) );
+                                        norm(DIRECT_MULTIDIM_ELEM(scored_F1, n) - DIRECT_MULTIDIM_ELEM(F2, n)) / ( (2 * sigma2_fudge * mymodel.sigma2_noise[optics_group](ires_remapped) ) );
                         }
                     }
 
@@ -9680,9 +9801,16 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
                     acc_trans_p[h1_ip] += my_pixel_size * sh_error; // now in Angstroms!
             } // end for imode
 
+            if (probe_audit)
+            {
+                probe_audit->add(acc_rot_p[h1_ip]);
+                probe_audit->add(acc_trans_p[h1_ip]);
+                probe_audit->addArray(my_orient);
+            }
         } // end for part_id
         for (long int h1_ip = 0; h1_ip < nr_particles; h1_ip++)
         {
+            if (audit) audit->append(audit_p[h1_ip]);
             acc_rot_class += acc_rot_p[h1_ip];
             acc_trans_class += acc_trans_p[h1_ip];
             mymodel.orientability_contrib[iclass] += orient_p[h1_ip];
@@ -9701,6 +9829,15 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
         acc_trans   = XMIPP_MIN(mymodel.acc_trans[iclass], acc_trans);
 
 
+        if (audit)
+        {
+            AccuracyReuseAudit::Probes result;
+            result.add(mymodel.acc_rot[iclass]);
+            result.add(mymodel.acc_trans[iclass]);
+            result.addArray(mymodel.orientability_contrib[iclass]);
+            audit->fingerprints.push_back(result.fingerprint);
+        }
+
         // Richard's formula with Greg's constant
         //RFLOAT b_orient = (acc_rot_class*acc_rot_class* particle_diameter*particle_diameter) / 3000.;
         //std::cout << " + expected B-factor from the orientational errors = "
@@ -9712,6 +9849,14 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
     } // end loop iclass
     progress_bar(nr_particles * mymodel.nr_classes * mymodel.nr_bodies);
 
+
+    if (audit)
+    {
+        AccuracyReuseAudit::Probes result;
+        result.add(acc_rot);
+        result.add(acc_trans);
+        audit->fingerprints.push_back(result.fingerprint);
+    }
 
     std::cout << " Auto-refine: Estimated accuracy angles= " << acc_rot<< " degrees; offsets= " << acc_trans << " Angstroms" << std::endl;
     // Warn for inflated resolution estimates

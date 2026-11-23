@@ -3692,7 +3692,13 @@ void MlOptimiserMpi::calculateExpectedAngularErrors(long int my_first_part_id, l
 		}
 		{
 			fixed_stage_profile::Scope compute("accuracy_compute");
-			MlOptimiser::calculateExpectedAngularErrors(my_first_part_id, my_last_part_id);
+			const char *reuse = getenv("RELION_T1_ACCURACY_REUSE");
+			const bool reuse_nominal = reuse && strcmp(reuse, "1") == 0;
+			const char *verify = getenv("RELION_T1_ACCURACY_VERIFY");
+			if (verify && strcmp(verify, "1") == 0)
+				verifyExpectedAngularErrorsReuse(my_first_part_id, my_last_part_id, reuse_nominal);
+			else
+				MlOptimiser::calculateExpectedAngularErrors(my_first_part_id, my_last_part_id, reuse_nominal);
 		}
 	}
 

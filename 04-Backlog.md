@@ -9,7 +9,7 @@ Work packages (Q/K/H/T/A/…) are tracked in [[02-Roadmap]]; measured results ar
 ## Open
 | code | issue | where | next step |
 |---|---|---|---|
-| I07 | M0 offline harness: per-particle posterior concentration does not rank-correlate with RELION (Spearman −0.05). The median pmax matches (0.35 vs 0.44) and poses match (98 % within one step). | `testbed/phaseM/h0` (historical directory name; H0 harness; experiment definitions: [[05-Test-Environment]]) | Check the final-iteration reference, norm/scale correction, translation oversampling, and priors centred on the previous pose. Required before per-particle M1/M2 claims. |
+| I07 | M0 offline harness: per-particle posterior concentration does not rank-correlate with RELION (Spearman −0.05). The median pmax matches (0.35 vs 0.44) and poses match (98 % within one step). | `phaseM/h0` relative to testbed root (historical directory name; H0 harness; M-gate definitions: [[05-Test-Environment]]) | Check the final-iteration reference, norm/scale correction, translation oversampling, and priors centred on the previous pose. Required before per-particle M1/M2 claims. |
 | I14 | `my_significant_weight` read uninitialised in some paths (RELION bug) | `acc_ml_optimiser_impl.h` ≈1994 / 2540 | Initialise it; add to Q5b. |
 | I16 | Unsynchronised host read in the helical + noise-mask path; latent, it becomes a real race once host buffers are pinned (Q5b) | `getFourierTransformsAndCtfs`, helical branch | Add a stream sync before the host read as part of Q5b. |
 | I17 | Particle image copied by value three times per particle | `data_types.h:44` and callers | Pass by reference (Q5b / Q6). |

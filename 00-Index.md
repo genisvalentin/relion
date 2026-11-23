@@ -45,4 +45,4 @@ tags: [relion, index]
 | others | [[_Closed-Findings]]                               | F02, F04, F07, F09, F10, F12, F14, F15, F17, F18, F19, F21, F22, F23: merged, superseded or archived | —                  |
 
 ## Measurement and test layers
-The measurement experiment gates M0–M8 and L0–L3 test layers are defined in [[05-Test-Environment]]. The H0 NumPy harness lives under the historical `phaseM/h0` path; “Phase-M” is not a current roadmap phase name.
+The measurement experiment gates M0–M8 and L0–L3 test layers are defined in [[05-Test-Environment]]. The H0 NumPy harness lives at `phaseM/h0` relative to the testbed root; “Phase-M” is a historical work-area label, not a current roadmap phase.

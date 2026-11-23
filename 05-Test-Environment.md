@@ -37,18 +37,18 @@ Root: `/opt/relion-opt-tools/testbed` (host-shared, persistent). Dataset (read-o
 | L2 | One iteration, 1000-particle subset: G2/G3 global; L4/L5 local | `fixtures/regimes/*.sh`, approx. 5–12 s |
 | L3 | Full job019 auto-refine, `--pad 1`, `mpirun -n 3`, `--j 4` | `fixtures/L3.sh`, approx. 10 min baseline |
 
-**Measurement experiments (M0–M8)** are experimental gates, not test-layer names. The `M` namespace formerly called Phase-M refers specifically to offline numerical measurements; H0 is its NumPy harness. Work packages link to these named gates:
-| code | experiment | gate |
+**Measurement experiments (M0–M8)** are experimental gates, not test-layer names. The historical “Phase-M” name refers to the offline measurement work area, not a current roadmap phase. H0 is the M0 NumPy harness; its repository path is `phaseM/h0` relative to the testbed root. Work packages link to these named gates:
+| code | experiment | status / dependency |
 |---|---|---|
-| M0 | NumPy E-step harness / RELION posterior calibration | H0 median pmax and pose agreement; I07 remains open for per-particle ranking |
-| M1 | B&B bound comparison (deterministic vs high-probability) | F20 / E0, E1 |
-| M2 | precision margins for reduced-precision GEMM | F24 / A1–A7 |
-| M3 | PCA subspace rank | F26 / B3 |
-| M4 | polar ψ-FFT agreement and sample recall | F26 / B1 |
-| M5 | BP sharing factor for orientation binning | F29 / A6 |
-| M6 | certified cross-iteration support reuse | F11 |
-| M7 | schedule replay | F05 / D2 |
-| M8 | CTF cutoff work saved vs M-step weight loss | F06 / E2 |
+| M0 | NumPy E-step harness and RELION posterior calibration | PARTLY DONE; H0 pose/median checks pass, but I07 per-particle calibration remains OPEN |
+| M1 | B&B bound comparison (deterministic vs high-probability) | GATED on resolving I07; F20 / E0, E1 |
+| M2 | precision margins for reduced-precision GEMM | GATED on calibrated posterior / I07; F24 / A1–A7 |
+| M3 | PCA subspace rank | GATED; F26 / B3 |
+| M4 | polar ψ-FFT agreement and sample recall | GATED; F26 / B1 |
+| M5 | BP sharing factor for orientation binning | GATED on L1 captures; F29 / A6 |
+| M6 | certified cross-iteration support reuse | PARKED pending sound certificate; F11 |
+| M7 | schedule replay | GATED; F05 / D2 |
+| M8 | metadata-only CTF cutoff work saved vs M-step weight loss | GATED; F06 / E2 |
 
 ## Fixtures, measurements and tools
 L3 command: `fixtures/L3.sh`. `NRANKS`, `NTHREADS`, `PREREAD`, `POOL`, `LOCAL_ORDER`, `EXTRA_FLAGS` and `RANK_WRAPPER` are experiment controls only; **reported code speedups use baseline layout (n3, j4, no MPS) and baseline flags.** `tools/gpu_lock.sh` serialises GPU use and logs host load. Other tool names and purposes are documented beside the tools in `tools/`.

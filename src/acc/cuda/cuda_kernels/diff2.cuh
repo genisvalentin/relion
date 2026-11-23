@@ -10,6 +10,12 @@
 #include "src/acc/cuda/cuda_settings.h"
 #include "src/acc/cuda/cuda_kernels/cuda_device_utils.cuh"
 
+// For nonnegative sizes and a positive stride; avoid forming a padded size.
+static __host__ __device__ constexpr unsigned diff2PassCount(unsigned size, unsigned stride)
+{
+	return size / stride + (size % stride != 0);
+}
+
 
 /*
  *   	DIFFERNECE-BASED KERNELS
@@ -40,11 +46,8 @@ __global__ void cuda_kernel_diff2_coarse(
 	//Prefetch euler matrices
 	__shared__ XFLOAT s_eulers[eulers_per_block * 9];
 
-	int max_block_pass_euler( ceilfracf(eulers_per_block*9, block_sz) * block_sz);
-
-	for (int i = tid; i < max_block_pass_euler; i += block_sz)
-		if (i < eulers_per_block * 9)
-			s_eulers[i] = g_eulers[blockIdx.x * eulers_per_block * 9 + i];
+	for (int i = tid; i < eulers_per_block * 9; i += block_sz)
+		s_eulers[i] = g_eulers[blockIdx.x * eulers_per_block * 9 + i];
 
 
 	//Setup variables
@@ -61,10 +64,10 @@ __global__ void cuda_kernel_diff2_coarse(
 	XFLOAT ty = trans_y[tid%translation_num];
 	XFLOAT tz = trans_z[tid%translation_num];
 
-	//Step through data
-	int max_block_pass_pixel( ceilfracf(image_size,block_sz) * block_sz );
-
-	for (int init_pixel = 0; init_pixel < max_block_pass_pixel; init_pixel += block_sz/prefetch_fraction)
+	// Stop at the last nonempty prefetch tile. Unsigned offsets leave room
+	// for lane offsets and the final increment even when image_size is INT_MAX.
+	for (unsigned init_pixel = 0; image_size > 0 && init_pixel < (unsigned)image_size;
+			init_pixel += block_sz/prefetch_fraction)
 	{
 		__syncthreads();
 
@@ -237,7 +240,7 @@ __global__ void cuda_kernel_diff2_fine(
 		// index of comparison
 		unsigned long int ix = d_rot_idx[d_job_idx[bid]];
 		unsigned long int iy;
-		unsigned pass_num(ceilfracf(image_size,block_sz));
+		unsigned pass_num(diff2PassCount(image_size, block_sz));
 
 		for (unsigned pass = 0; pass < pass_num; pass++) // finish an entire ref image each block
 		{
@@ -310,6 +313,8 @@ __global__ void cuda_kernel_diff2_fine(
 			}
 			__syncthreads();
 		}
+		// With no pixel pass, synchronize the initial shared writes before reducing.
+		if (pass_num == 0) __syncthreads();
 		for(int j=(block_sz/2); j>0; j/=2)
 		{
 			if(tid<j)
@@ -378,7 +383,7 @@ __global__ void cuda_kernel_diff2_CC_coarse(
 
 	__syncthreads();
 
-	unsigned pixel_pass_num( ceilfracf(image_size,block_sz) );
+	unsigned pixel_pass_num( diff2PassCount(image_size > 0 ? image_size : 0, block_sz) );
 	for (unsigned pass = 0; pass < pixel_pass_num; pass++)
 	{
 		unsigned pixel = (pass * block_sz) + tid;
@@ -491,7 +496,7 @@ __global__ void cuda_kernel_diff2_CC_fine(
 //    // Allocate shared memory for BlockReduce
 //    __shared__ typename BlockReduce::TempStorage temp_storage;
 
-	int pixel;
+	unsigned pixel;
 	XFLOAT ref_real, ref_imag, shifted_real, shifted_imag;
 
 	__shared__ XFLOAT      s[block_sz*chunk_sz]; //We MAY have to do up to chunk_sz translations in each block
@@ -510,7 +515,7 @@ __global__ void cuda_kernel_diff2_CC_fine(
 		// index of comparison
 		unsigned long int ix = d_rot_idx[d_job_idx[bid]];
 		unsigned long int iy;
-		unsigned pass_num( ceilfracf(image_size,block_sz) );
+		unsigned pass_num( diff2PassCount(image_size, block_sz) );
 
 		for (unsigned pass = 0; pass < pass_num; pass++) // finish an entire ref image each block
 		{

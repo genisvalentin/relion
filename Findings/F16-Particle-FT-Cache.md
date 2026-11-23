@@ -7,7 +7,7 @@ wp: [Q6, H2]
 # F16 — Cache of each particle's Fourier transform and CTF
 
 ## Summary
-RELION recomputes every particle's forward FFT and CTF in every iteration, although both are iteration-invariant within a job (even with `--preread_images`). Q6 caches them in RAM. Measurement showed the particle-preparation stage was dominated not by FFT/CTF but by local-search prior selection, which H2 fixed (L5 E-step −27 %). The remaining preparation costs ≈1 ms of thread time per particle, so Q6's expected gain is now small; its main value is as the base of the GPU-resident cache in A2. This finding includes F02: the pass-1 rebuild of CTF and Minvsigma2 is not redundant within an iteration.
+RELION recomputes prepared particle FFTs and CTFs each iteration even with `--preread_images`. The raw image is generally fixed; **prepared masked/unmasked FFTs are not generally iteration-invariant**. Q6 must isolate and measure reuse of invariant inputs rather than cache the final arrays by particle ID. Measurement showed the particle-preparation stage was dominated not by FFT/CTF but by local-search prior selection, which H2 fixed (L5 E-step −27 %). The remaining preparation costs ≈1 ms of thread time per particle, so Q6's expected gain is now small; its main value is as the base of the GPU-resident cache in A2. This finding includes F02: the pass-1 rebuild of CTF and Minvsigma2 is not redundant within an iteration.
 
 ## Evidence
 Code at afdd816:
@@ -23,19 +23,18 @@ Measured:
 - H2 (done): direction vectors and symmetry mates cached once per sampling, identical arithmetic, `RELION_H2_OFF=1` restores the old loop. L5 E-step 1.627 → 1.186 s (−27 %); late local L3 iterations 14 → 7 s; poses identical, Δpmax at the GPU-atomics noise level.
 
 ## Proposed change / implementation
-Q6:
-- Cache each particle's masked and unmasked FT (and CTF) in RAM after the first computation; re-window to the current sizes each iteration.
-- Off by default behind a flag; memory cap with LRU fallback; invalidate if any path mutates the particle image.
-- Memory (estimate): one complex half transform per image, ≈0.26 MB at box 256 in single precision, ×2 for masked + unmasked → ≈2.4 GB for 4501 particles.
-- Not pursued: on-disk mode-4 stacks (only useful for datasets too large for RAM).
-- Q6 is the first step of the GPU-resident whitened particle cache in A2 ([[F26-Particle-Compression]] C4, [[F24-TensorCore-GEMM-Batching]]).
+Q6, rechecked on `opt/int2` (`ac37b9d8`):
+- The CUDA path reads updated offsets at `src/acc/acc_ml_optimiser_impl.h:52–67`, rounds them at `:220`, and applies translation and normalization at `:436–466`. The same path updates normalization metadata at `:3554–3558`. Noise masking also uses the model's `sigma2_noise` (`:363–399`). Neither output of the masked/unmasked FFT pipeline is safe to reuse solely from particle ID and image shape; a zero mask does not eliminate offset and normalization dependencies.
+- First measure a narrow **2D non-tomography CTF** candidate. Audit the key at `:837–856`: particle/image identity, optics and calibration generation, full and requested grid, pixel size, exact effective CTF metadata, phase/peak/padding flags and premultiplication. Exact grid is the initial safe key; do not assume crop-from-full equivalence for padded CTF. Keep Minvsigma2, scale weighting and reference-derived data out of it. Use bounded job/follower-local storage and an uncached fallback; measure hit rate and bytes before committing to persistence.
+- Keep any raw or partially prepared Fourier cache separate. Prove operation ordering and exact parity (including offsets, normalization and masking) before moving transforms across those operations; a changed arithmetic path needs numerical gates. Full-box caching costs must be measured with the native element type, both buffers, and MPI duplication included. Do not cache mutable state across half-sets.
+- Q6 feeds A2 only when the chosen cache has a verified lifetime and reuse contract; no correctness or speedup claimed yet.
 
 ## Expected impact
 Model estimate: saves part of the ≈1 ms thread time per particle-iteration listed above, a few % of E-step time on this benchmark at most. Larger with slow storage or without `--preread_images`.
 
 ## Gate / tests
 - L2 regimes on iteration 2 of a 2-iteration run (the cache needs a warm iteration): preparation timer and RAM used.
-- Bitwise-equal FTs and outputs vs the uncached run (pure memoisation).
+- Compare CTF arrays exactly at the cache boundary with caching on/off; exercise changing grids, optics/metadata, fallback, bounded memory, continuation and premultiplication. Test FFT changes separately on updated offsets, normalization and noise-mask cases.
 
 ## Links
 [[02-Roadmap]] · [[03-Results]] · [[F26-Particle-Compression]] · [[F24-TensorCore-GEMM-Batching]] · [[F08-Stream-Syncs]]

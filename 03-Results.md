@@ -140,7 +140,14 @@ Same binary (`runs/S1S2-sweep.StT4qP/binary.sha256`), beta-gal n3/j4, no MPS, sa
 | 0.5° | 189.7 s | 16 | 3.0211 Å (+0.01240) | 3.4877 Å (−0.00742) | 0.49978 (+0.00253) | pass / pass |
 | 1.0° | 171.6 s | 15 | 3.0547 Å (+0.04600) | 3.5483 Å (+0.05313) | 0.48209 (−0.01516) | pass / fail |
 
-1.0° was the fastest tested option in this sweep, with measurable loss of mean FSC. One observation per limit and different host load; keep both experimental and do not add these scheduling gains to the code-only headline. Prefer 0.5° when retaining historical strict quality; replicate 1.0° before recommending it as a fast profile.
+Two additional same-binary runs per limit (`runs/S1S2-repeat.DlkHS6`) reproduced the difference. The table below combines the original pair and the alternating-order repeats. Deltas are versus the pinned pad-1 baseline; the strict/relaxed verdicts also hold against the same-binary off run.
+
+| Limit | Wall median (range), s | FSC 0.143 Δ, Å | FSC 0.5 Δ, Å | Mean FSC Δ | 0.10 Å / strict |
+|---|---:|---:|---:|---:|---|
+| 0.5° | 181.0 (180.2–189.7) | +0.00249 to +0.01240 | −0.00742 to −0.00724 | +0.00223 to +0.00321 | 3/3 pass / 3/3 pass |
+| 1.0° | 169.0 (167.5–171.6) | +0.04529 to +0.05013 | +0.05186 to +0.05571 | −0.01516 to −0.01500 | 3/3 pass / 0/3 pass |
+
+On this dataset the 1.0° setting reduced median wall by **6.6%** versus 0.5°. Host load varied across runs. Keep both experimental until a second-dataset check; use 0.5° when retaining historical strict quality. These scheduling gains do not count toward the code-only headline.
 
 ## Setup experiments (track O, out of scope; information only)
 CUDA MPS let 2 follower processes overlap on the GPU (−25 %). 4 followers + MPS reached 137 s with code + S1 + S2, which shows the GPU still has idle capacity at the baseline layout. Not counted.

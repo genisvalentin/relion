@@ -7,7 +7,7 @@ wp: [A1, A2, A3, A4, A5, A6, A7]
 # F24 — Tensor-core GEMM form of diff2/wavg with particle batching
 
 ## Summary
-Expanding the squared difference, whitening and putting the CTF on the particle side turns the dominant diff2 term into a dense complex GEMM shared by a batch of particles, and wavg into a GEMM as well. FP16 inputs with FP32 accumulation are safe for the coarse pass if the significance threshold carries a margin chosen by experiment M2; the deterministic margin is ≈√N times the RMS error, and only the 4M complex product is allowed. After K1 the per-particle coarse kernel is at its FMA/shared-memory floor, so further gains need batching and tensor cores. Implementation is cluster A (A1–A7), on Ada via `mma.sync`/cuBLASLt.
+Expanding the squared difference, whitening and putting the CTF on the particle side turns the dominant diff2 term into a dense complex GEMM shared by a batch of particles, and wavg into a GEMM as well. FP16 inputs with FP32 accumulation are candidates for the coarse pass; enable them only if experiment M2 validates the significance margin; the deterministic margin is ≈√N times the RMS error, and only the 4M complex product is allowed. After K1 the per-particle coarse kernel is at its FMA/shared-memory floor, so further gains need batching and tensor cores. Implementation is cluster A (A1–A7), on Ada via `mma.sync`/cuBLASLt.
 
 ## Evidence
 Code at afdd816:
@@ -29,7 +29,7 @@ diff2(b,t,o) = ½‖X_b‖²_w                         (per particle; cancels in
              + ½ Σ_k w_k c_bk² |P_ok|²            (A[b,o]: real GEMM [B×N]·[N×O])
              − Re Σ_k (w_k c_bk s_tk X_bk)·conj(P_ok)   (C[(b,t),o]: complex GEMM [B·T×N]·[N×O])
 ```
-- Y = w·c·s·X is built once per particle per iteration, well conditioned (no division by the CTF). In global searches one projection tile serves all B particles.
+- Y = w·c·s·X is built once per particle per iteration, well conditioned (no division by the CTF). In global searches one projection tile can serve B particles only when their reference, ordered Euler grid, projector geometry and transforms match. `opt/int2:src/acc/acc_ml_optimiser_impl.h:1063–1153` builds particle-specific plans when needed, including anisotropic magnification, scale, body and tomography transforms. Equal extents alone do not make a projection library shareable.
 - wavg: Σ_t w(o,t)·s_tk·X_k = X_k·Ŵ_o(k) — a GEMM [O×T]·[T×N] with the phase matrix.
 
 Precision:
@@ -38,23 +38,26 @@ Precision:
 - Margin policy from M2: statistical k·σ_tile or the deterministic bound. Inflating the threshold by ~2× the deterministic margin at local orders would multiply fine-pass samples, so the cheaper policy that preserves the significant set wins. Audit discarded mass at L2.
 - Schedule: FP16 + margin for coarse passes; split-FP16 or 3×TF32 (≈FP32) for the fine pass; FP32 kernels in the final iteration.
 
-Hardware portability: query compute capability and memory budget at run time, and select a tested kernel family per architecture (e.g. Ada sm_89 `mma.sync`/cuBLASLt; other architectures require their own supported MMA path and validation). Specialization keys should include device architecture, box/image shape, precision, batch/tile dimensions, and mode. See [[F25-Specialization-Fusion-Graphs]]. Avoid assuming one tuned tile or precision policy is optimal on all systems.
+### Hardware and active-shape design
 
-Ada (sm_89, 8 GB) constraints: `mma.sync`/cuBLASLt/CUTLASS sm_80–89, no wgmma/TMA/clusters. A precomputed FP16 projection library fits only for orders 2–3 (model at box 360: ≈4 MB and ≈133 MB per class); local orders need on-the-fly projection tiles in shared memory.
+- **Architecture-native code; device-specific tuning.** Start with Ada `sm_89` and a portable FP32 fallback. Benchmark cuBLASLt for packed GEMMs and native `mma.sync` where projection/epilogue fusion merits a custom kernel. Use the same FP32 numerical reference and do not select lower precision based on GPU capability alone. Tile, packing, batch size, split-K and workspace are tuning choices based on device resources and actual GEMM dimensions. Library heuristic selection/reuse is not a reason to compile RELION again. Test other SM targets before promoting their tuned paths; do not require a new dependency for the first slice.
+- **Shape is stage-specific.** Derive physical Fourier extent and valid K from the actual pass/optics group, not the extraction box or iteration number. O and T, `B·T`, layout and tails affect GEMM selection independently. Keep geometry/runtime fallback available in the first implementation; no requirement to template all combinations. Revisit dispatch after RELION updates active windows. The same shape may return; reuse code/plan, not stale reference or phase data. [[F25-Specialization-Fusion-Graphs]] defines the AOT-first policy and its evidence.
+- **Global library vs streamed tiles is a capacity-and-reuse decision.** Budget from actual packed O × K × bytes per complex entry plus norm storage, alignment, projector, workspace, accumulators, backprojector and other live allocations (including other followers on the same GPU). Measure library construction and reuse over each valid reference/grid generation. Do not assume an angular order alone decides whether a library fits or pays. Local/non-shared grids and over-budget global cases use on-the-fly/streamed tiles or the generic path. Ada uses the supported `mma.sync`/cuBLASLt path; Hopper/Blackwell instructions are not part of the Ada implementation.
 
 Work packages (each behind a flag, sequential, one owner):
-- **A1** CTF on the particle side and expanded-square diff2 in the existing kernels (FP32).
-- **A2** batched driver `accDoExpectationParticleBatch(B)` with a GPU-resident whitened FT cache (from Q6, [[F16-Particle-FT-Cache]]); needs Q5/Q5b.
+- **A1** CTF on the particle side and expanded-square diff2 in the existing kernels (FP32), retaining the original path for same-input comparison. Define shape/precision dispatch metadata, without code generation.
+- **A2** batched driver `accDoExpectationParticleBatch(B)` with a GPU-resident whitened FT cache (from Q6, [[F16-Particle-FT-Cache]]); needs Q5/Q5b; instrument actual workloads and memory headroom.
 - **A3** global coarse GEMM over an FP16 projection library, fused epilogue (min, exp, histogram-select with the M2 margin), radius-sorted shell-blocked K.
 - **A4** local coarse with on-the-fly tiles; batches sorted by prior pose (union-of-caps O dimension).
 - **A5** fine pass as MMA tiles, split precision, per-iteration precision schedule.
 - **A6** wavg GEMM fused with backprojection; orientation-binned BP if M5 says go ([[F29-Orientation-Binned-Backprojection]]).
-- **A7** shape-specialised variants and CUDA Graphs ([[F25-Specialization-Fusion-Graphs]]).
+- **A7** measured hot-shape AOT variants, optional amortized JIT experiment, and independently gated CUDA Graphs ([[F25-Specialization-Fusion-Graphs]]).
 
 ## Expected impact
 Model estimates (unmeasured targets): coarse 8–25× global and 5–15× local, fine 3–6×, wavg 2–4×. The test GPU's tensor:FP32 ratio is lower than datacenter GPUs, so report % of measured peak alongside speedups. On the beta-gal benchmark the particle loop is 78 s of 137 s, so end-to-end gains are bounded by the fixed per-iteration overhead ([[F27-GPU-M-Step]]).
 
 ## Gate / tests
+- A1: first establish FP32 equivalence on L1 and L2, including CTF-zero and scale branches; the algebraic gate is independent of MMA/JIT. A3+ compare against generic/FP32 using each supported hardware and representative stage shapes, including tails and fallback. Include packing, library build, workspace, plan selection and cold-start costs in comparisons; judge M2 on downstream significance decisions, not just pointwise error.
 - **M2** (precision margins, M0 harness): reformulated diff2 in FP16/BF16/TF32 vs FP64 on 300 particles at G2/G3/L4/L5; error vs the √E_s prediction; deterministic/RMS ratio; Jaccard and discarded mass with margins k·σ_tile (k = 0, 2, 4, 6) vs the deterministic bound; extra fine samples. **Go:** a margin with Jaccard ≥ 0.999, discarded-mass increase ≤ 1e-4 and ≤ 20 % extra fine samples.
 - Per WP: L1 ms/particle and deviation vs FP32 on captured inputs; L2 per-stage timers, poses, pmax, significant sets within the pad-1 thresholds; L3 acceptance rule at milestones.
 

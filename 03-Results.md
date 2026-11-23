@@ -23,7 +23,7 @@ Code speedups below exclude flag changes and setup changes; L0–L3 and M0–M8 
   - local 0.23°: 63.6 → 13.1 (4.9×).
 - The S1/S2 gain (234 → 180 s) counts only once the S cards in [[02-Roadmap]] are accepted.
 
-## L1 enablement (measured replay; A not started)
+## L1 enablement (legacy coarse replay)
 
 The source branch `wp/L1-capture` (`1cff3ffb`) adds environment-gated capture at `runDiff2KernelCoarse`. With `RELION_L1_CAPTURE_DIR` unset, a follow-up L5 L2 run exited 0 and wrote no capture; captured L5 run also exited 0 (6.028 s vs 6.081 s uncaptured; single runs, not a timing claim).
 
@@ -35,7 +35,7 @@ The first working L1 slice captures only the first non-CC CUDA coarse-diff2 invo
 | G3 automated-script smoke | 774,144 | 0.05811 | 3.90e-5 | 0 | PASS |
 | L5 local/orientation-tail | 756 | 0.03516 | 3.25e-6 | 0 | PASS |
 
-The 1e-4 threshold accommodates observed FP32 atomic accumulation differences. Capture recipe and limits: `/opt/relion-opt-tools/testbed/l1bench/README.md`. This is correctness replay, not a performance claim. Fine diff2, weight conversion, BP/wavg remain uncovered (I21 in [[04-Backlog]]). A implementation was not started.
+The 1e-4 threshold accommodates observed FP32 atomic accumulation differences. Capture recipe and limits: `/opt/relion-opt-tools/testbed/l1bench/README.md`. This is correctness replay, not a performance claim. Fine diff2, weight conversion, BP/wavg remain uncovered (I21 in [[04-Backlog]]). This fixture comes from `opt/base`; it does not exercise the integrated K1 path used by A1.
 
 ## A1 — FP32 coarse diff2 tracer (opt-in; no speedup)
 

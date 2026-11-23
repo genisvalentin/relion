@@ -91,6 +91,10 @@ Opt-in `RELION_Q5_TRANSLATION_REUSE=1`, `wp/Q5-translation-reuse` (`0116d71e`). 
 
 `runs/Q6-ctf-screen/{screen.py,C1.json}` replayed the model-size remap and exact-grid keys over **90,020** serialized C1 checkpoint particle records. The six input CTF metadata fields were unchanged at STAR precision. One retained grid per particle yielded **25%** modeled hits and **722 MiB** peak combined RFLOAT array payload; retaining every visited key yielded **45%** and **3,741 MiB**. Cache metadata and transient storage are excluded. These are offline checkpoint estimates, not actual L3 hit rate or time saved; the screen omits the unnumbered final pass and does not validate CTF equivalence or runtime input bits. Measure live result grids and CTF time before allocating a general cache.
 
+## Q2 — Bound CUDA diff2 to nonempty pixel tiles
+
+`wp/Q2-diff2-ceil` (`5bbf5c86`), native sm_89. Pass-count regression passed **16/16** (zero, exact multiples, tails, and integer limits); direct coarse/fine and CC kernel tests showed max relative score deviation **3.73e-7**. Legacy coarse real-input replay max relative change was **2.24e-7** (G3) and **1.77e-7** (L5). All six G3/L5 L2 pairs passed their pad-1 gates. The common K1 tiled coarse kernel and the shared soft-mask partitioning helper are untouched. Median wall G3 **8.497 → 8.533 s**; no gain established. Not integrated; no full MPI L3 qualification. Raw: `runs/Q2-diff2-ceil/{README.md,score.json,pass_count_green.log}`.
+
 ## Per work package (L2, 1000 particles, interleaved A/B, median of ≥3)
 | WP | change | stage / kernel effect | E-step effect | correctness |
 |---|---|---|---|---|

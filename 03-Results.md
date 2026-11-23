@@ -71,6 +71,14 @@ No end-to-end speedup established. Actual multi-class refinement, MPI/multi-GPU 
 
 Diagnostics `1f9f840f`, based on `opt/int2`; native sm_89, beta-gal L3, n3/j4, no MPS, unchanged flags. The 232.287 s iteration window includes particle dispatch/work 186.295 s, M-step reconstruction phase 14.544 s, accuracy 12.204 s, setup 7.934 s, and output and temporary writes 4.103 s. The inverse FFT's measured cross-rank union was **4.596 s**, nested within reconstruction. This is stage attribution from one profiled run, not a speedup or a claim that all stage time can be removed. Both FSC gates pass versus C1 and the pinned baseline. Rank-1 accuracy work is the next fixed-stage target; particle work still dominates overall. Raw: `runs/T1-fixed-profile/{REPORT.md,stages.json,L3.log,L3/fixed.rank*.tsv}`.
 
+## Q5 integration — native workspace-off L3
+
+`857f12cf` combines I25 and I17. Native `sm_89`, beta-gal n3/j4, baseline flags, no MPS, workspace off. L3 exit 0 in **235.2 s**; corrected masked FSC crossings **3.0089 / 3.4938 Å**, mean FSC **0.49704**. Versus C1, Δ **−0.00098 / −0.00019 Å**; versus pinned pad-1 baseline, Δ **+0.00026 / −0.00137 Å**. Both gates pass against both references. No new speedup established compared with C1's 234.3 s; this single check does not qualify workspace on. The earlier CPU-only attempt is invalid. Raw: `runs/Q5-integration/native/`.
+
+## Q6 — 2D CTF cache checkpoint screen
+
+`runs/Q6-ctf-screen/{screen.py,C1.json}` replayed the model-size remap and exact-grid keys over **90,020** serialized C1 checkpoint particle records. The six input CTF metadata fields were unchanged at STAR precision. One retained grid per particle yielded **25%** modeled hits and **722 MiB** peak combined RFLOAT array payload; retaining every visited key yielded **45%** and **3,741 MiB**. Cache metadata and transient storage are excluded. These are offline checkpoint estimates, not actual L3 hit rate or time saved; the screen omits the unnumbered final pass and does not validate CTF equivalence or runtime input bits. Measure live result grids and CTF time before allocating a general cache.
+
 ## Per work package (L2, 1000 particles, interleaved A/B, median of ≥3)
 | WP | change | stage / kernel effect | E-step effect | correctness |
 |---|---|---|---|---|

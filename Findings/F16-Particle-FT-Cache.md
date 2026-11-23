@@ -29,6 +29,8 @@ Q6, rechecked on `opt/int2` (`ac37b9d8`):
 - Keep any raw or partially prepared Fourier cache separate. Prove operation ordering and exact parity (including offsets, normalization and masking) before moving transforms across those operations; a changed arithmetic path needs numerical gates. Full-box caching costs must be measured with the native element type, both buffers, and MPI duplication included. Do not cache mutable state across half-sets.
 - Q6 feeds A2 only when the chosen cache has a verified lifetime and reuse contract; no correctness or speedup claimed yet.
 
+The C1 checkpoint screen ([[03-Results]]) suggests substantial grid churn: one exact grid per particle gives 25% modeled reuse, all observed grids 45% at roughly 3.65 GiB of array payload across the two followers. Do not start with an all-grid cache. Get live dimensions, effective metadata and CPU timings, then compare a bounded hot-grid candidate with recomputation.
+
 ## Expected impact
 Model estimate: saves part of the ≈1 ms thread time per particle-iteration listed above, a few % of E-step time on this benchmark at most. Larger with slow storage or without `--preread_images`.
 

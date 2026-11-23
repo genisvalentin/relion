@@ -13,6 +13,17 @@
 #include "src/error.h"
 */
 #ifdef _CUDA_ENABLED
+#include <cuda_runtime.h>
+#include <fstream>
+#include <sstream>
+#include <cstdlib>
+#include <vector>
+#include <string>
+#include <stdexcept>
+#include <sys/stat.h>
+#include <atomic>
+#endif
+#ifdef _CUDA_ENABLED
 	using deviceStream_t = cudaStream_t;
 #elif _HIP_ENABLED
 	using deviceStream_t = hipStream_t;
@@ -1136,6 +1147,75 @@ void mapAllWeightsToMweights(
 #endif
 }
 
+#ifdef _CUDA_ENABLED
+namespace relion_l1_capture {
+static inline void writeFloats(const std::string &dir, const char *name, const XFLOAT *d, size_t n, cudaStream_t stream)
+{
+    std::vector<XFLOAT> h(n);
+    if (n && cudaMemcpyAsync(h.data(), d, n*sizeof(XFLOAT), cudaMemcpyDeviceToHost, stream) != cudaSuccess)
+        throw std::runtime_error("L1 capture: device-to-host copy failed");
+    if (cudaStreamSynchronize(stream) != cudaSuccess)
+        throw std::runtime_error("L1 capture: stream synchronization failed");
+    std::ofstream f((dir + "/" + name + ".f32").c_str(), std::ios::binary);
+    f.write(reinterpret_cast<const char*>(h.data()), n*sizeof(XFLOAT));
+    if (!f) throw std::runtime_error("L1 capture: file write failed");
+}
+static inline void writeModel(const std::string &dir, const char *name, cudaTextureObject_t tex,
+                              int x, int y, int z, cudaStream_t stream)
+{
+    cudaResourceDesc rd; memset(&rd, 0, sizeof(rd));
+    if (cudaGetTextureObjectResourceDesc(&rd, tex) != cudaSuccess || rd.resType != cudaResourceTypeArray)
+        throw std::runtime_error("L1 capture: projector texture is not a CUDA array");
+    std::vector<XFLOAT> h((size_t)x*y*z);
+    cudaMemcpy3DParms cp; memset(&cp, 0, sizeof(cp));
+    cp.srcArray = rd.res.array.array;
+    cp.dstPtr = make_cudaPitchedPtr(h.data(), x*sizeof(XFLOAT), x, y);
+    cp.extent = make_cudaExtent(x, y, z);
+    cp.kind = cudaMemcpyDeviceToHost;
+    if (cudaMemcpy3DAsync(&cp, stream) != cudaSuccess || cudaStreamSynchronize(stream) != cudaSuccess)
+        throw std::runtime_error("L1 capture: projector copy failed");
+    std::ofstream f((dir + "/" + name + ".f32").c_str(), std::ios::binary);
+    f.write(reinterpret_cast<const char*>(h.data()), h.size()*sizeof(XFLOAT));
+    if (!f) throw std::runtime_error("L1 capture: projector write failed");
+}
+static inline int begin(const AccProjectorKernel &p, const char *root,
+                        XFLOAT *tx, XFLOAT *ty, XFLOAT *tz, XFLOAT *corr,
+                        XFLOAT *re, XFLOAT *im, XFLOAT *eulers,
+                        unsigned long no, unsigned long nt, unsigned long ni,
+                        XFLOAT scale, cudaStream_t stream)
+{
+    static std::atomic<int> count(0);
+    if (!root || !*root) return -1;
+    const int id = count.fetch_add(1);
+    if (id >= 1) return -1;
+    std::ostringstream path; path << root << "/capture_" << id;
+    const std::string d = path.str();
+    if (mkdir(d.c_str(), 0775) != 0) throw std::runtime_error("L1 capture: mkdir failed (directory may already exist)");
+    writeFloats(d,"trans_x",tx,nt,stream); writeFloats(d,"trans_y",ty,nt,stream); writeFloats(d,"trans_z",tz,nt,stream);
+    writeFloats(d,"corr_img",corr,ni,stream); writeFloats(d,"Fimg_real",re,ni,stream); writeFloats(d,"Fimg_imag",im,ni,stream);
+    writeFloats(d,"eulers",eulers,no*9,stream);
+    writeModel(d,"model_real",p.mdlReal,p.mdlX,p.mdlXY/p.mdlX,p.mdlZ,stream);
+    writeModel(d,"model_imag",p.mdlImag,p.mdlX,p.mdlXY/p.mdlX,p.mdlZ,stream);
+    std::ofstream m((d+"/manifest.json").c_str());
+    m << "{\"orientation_num\":" << no << ",\"translation_num\":" << nt
+      << ",\"image_size\":" << ni << ",\"model_x\":" << p.mdlX << ",\"model_y\":" << p.mdlXY/p.mdlX
+      << ",\"model_z\":" << p.mdlZ << ",\"img_x\":" << p.imgX << ",\"img_y\":" << p.imgY
+      << ",\"img_z\":" << p.imgZ << ",\"mdl_init_y\":" << p.mdlInitY << ",\"mdl_init_z\":" << p.mdlInitZ
+      << ",\"max_r\":" << p.maxR << ",\"padding_factor\":" << p.padding_factor
+      << ",\"local_sqrt_xi2\":" << scale << ",\"block_size\":" << D2C_BLOCK_SIZE_REF3D
+      << ",\"eulers_per_block\":" << D2C_EULERS_PER_BLOCK_REF3D << ",\"prefetch\":4}\n";
+    if (!m) throw std::runtime_error("L1 capture: manifest write failed");
+    return id;
+}
+static inline void end(int id, const std::string &root, XFLOAT *out, size_t n, cudaStream_t stream)
+{
+    if (id < 0) return;
+    std::ostringstream path; path << root << "/capture_" << id;
+    writeFloats(path.str(),"diff2_golden",out,n,stream);
+}
+}
+#endif
+
 void runDiff2KernelCoarse(
 		AccProjectorKernel &projector,
 		XFLOAT *trans_x,
@@ -1155,6 +1235,13 @@ void runDiff2KernelCoarse(
 		bool data_is_3D)
 {
 	const long unsigned blocks3D = (data_is_3D? D2C_BLOCK_SIZE_DATA3D : D2C_BLOCK_SIZE_REF3D);
+#ifdef _CUDA_ENABLED
+    const char *l1_root = std::getenv("RELION_L1_CAPTURE_DIR");
+    int l1_capture_id = -1;
+    if (!do_CC && projector.mdlZ != 0 && !data_is_3D && l1_root && *l1_root)
+        l1_capture_id = relion_l1_capture::begin(projector,l1_root,trans_x,trans_y,trans_z,corr_img,Fimg_real,Fimg_imag,d_eulers,
+                                                orientation_num,translation_num,image_size,local_sqrtXi2,stream);
+#endif
 
 	if(!do_CC)
 	{
@@ -1807,6 +1894,10 @@ void runDiff2KernelCoarse(
 		LAUNCH_HANDLE_ERROR(hipGetLastError());
 		#endif
 	} // do_CC
+#ifdef _CUDA_ENABLED
+    if (l1_capture_id >= 0)
+        relion_l1_capture::end(l1_capture_id,std::string(l1_root),diff2s,(size_t)orientation_num*translation_num,stream);
+#endif
 }
 
 

@@ -18,6 +18,7 @@
  * author citations must be preserved.
  ***************************************************************************/
 #include "src/ml_optimiser_mpi.h"
+#include "src/fixed_stage_profile.h"
 #include "src/ml_optimiser.h"
 #ifdef _CUDA_ENABLED
 	#include "src/acc/cuda/cuda_ml_optimiser.h"
@@ -1026,7 +1027,9 @@ void MlOptimiserMpi::expectation()
 #endif
 	}
 
+	fixed_stage_profile::step("reference_setup_barrier");
 	MPI_Barrier(MPI_COMM_WORLD);
+	fixed_stage_profile::step("reference_exchange");
 #ifdef TIMING
 	timer.toc(TIMING_EXP_1a);
 #endif
@@ -1079,6 +1082,7 @@ void MlOptimiserMpi::expectation()
 	timer.toc(TIMING_EXP_1);
 	timer.tic(TIMING_EXP_2);
 #endif
+	fixed_stage_profile::step("accuracy");
 	// C. Calculate expected angular errors
 	// Skip for maxCC
 	// Skip if not doing alignment
@@ -1091,6 +1095,7 @@ void MlOptimiserMpi::expectation()
 		timer.toc(TIMING_EXP_2);
 		timer.tic(TIMING_EXP_3);
 #endif
+	fixed_stage_profile::step("sampling_setup");
 	// D. Update the angular sampling (all nodes except leader)
 	if (!do_grad && !node->isLeader() && ( (do_auto_refine || do_auto_sampling) && iter > 1 || (mymodel.nr_classes > 1 && allow_coarser_samplings) ))
 		updateAngularSampling(node->rank == 1);
@@ -1158,7 +1163,9 @@ void MlOptimiserMpi::expectation()
 #endif
 
 	// Wait until expected angular errors have been calculated
+	fixed_stage_profile::step("sampling_barrier");
 	MPI_Barrier(MPI_COMM_WORLD);
+	fixed_stage_profile::step("pre_device_setup");
 #ifdef TIMING
 	timer.toc(TIMING_EXP_4a);
 #endif
@@ -1176,7 +1183,9 @@ void MlOptimiserMpi::expectation()
 	//GPU memory setup
 
 	std::vector<size_t> allocationSizes;
+	fixed_stage_profile::step("device_setup_barrier");
 	MPI_Barrier(MPI_COMM_WORLD);
+	fixed_stage_profile::step("device_setup");
 
 	if (do_gpu && ! node->isLeader())
 	{
@@ -1351,6 +1360,7 @@ void MlOptimiserMpi::expectation()
 #ifdef TIMING
 	timer.toc(TIMING_EXP_4);
 #endif
+	fixed_stage_profile::step("particle_dispatch");
 	long int my_nr_particles = (subset_size > 0) ? subset_size : mydata.numberOfParticles();
 	if (node->isLeader())
 	{
@@ -1561,6 +1571,7 @@ void MlOptimiserMpi::expectation()
 #ifdef TIMING
 		timer.toc(TIMING_EXP_5);
 #endif
+		fixed_stage_profile::step("device_drain");
 	}
 	else  // if not Leader
 	{
@@ -1593,7 +1604,10 @@ void MlOptimiserMpi::expectation()
 				timer.tic(TIMING_MPISLAVEWAIT1);
 #endif
 				//Receive a new bunch of particles
-				node->relion_MPI_Recv(MULTIDIM_ARRAY(first_last_nr_images), MULTIDIM_SIZE(first_last_nr_images), MPI_LONG, 0, MPITAG_JOB_REPLY, MPI_COMM_WORLD, status);
+				{
+					fixed_stage_profile::Scope wait("particle_job_wait");
+					node->relion_MPI_Recv(MULTIDIM_ARRAY(first_last_nr_images), MULTIDIM_SIZE(first_last_nr_images), MPI_LONG, 0, MPITAG_JOB_REPLY, MPI_COMM_WORLD, status);
+				}
 #ifdef TIMING
 				timer.toc(TIMING_MPISLAVEWAIT1);
 #endif
@@ -1613,6 +1627,7 @@ void MlOptimiserMpi::expectation()
 #ifdef TIMING
 					timer.tic(TIMING_MPISLAVEWAIT2);
 #endif
+					fixed_stage_profile::Scope payload("particle_receive_payload");
 					// Also receive the imagedata and the metadata for these images from the leader
 					exp_metadata.resize(JOB_NIMG, METADATA_LINE_LENGTH_BEFORE_BODIES + (mymodel.nr_bodies) * METADATA_NR_BODY_PARAMS);
 					node->relion_MPI_Recv(MULTIDIM_ARRAY(exp_metadata), MULTIDIM_SIZE(exp_metadata), MY_MPI_DOUBLE, 0, MPITAG_METADATA, MPI_COMM_WORLD, status);
@@ -1674,6 +1689,7 @@ void MlOptimiserMpi::expectation()
 						}
 						node->relion_MPI_Recv(MULTIDIM_ARRAY(exp_imagedata), MULTIDIM_SIZE(exp_imagedata), MY_MPI_DOUBLE, 0, MPITAG_IMAGE, MPI_COMM_WORLD, status);
 					}
+					payload.stop();
 
 					// Now process these images
 #ifdef DEBUG_MPIEXP
@@ -1683,22 +1699,28 @@ void MlOptimiserMpi::expectation()
 					timer.toc(TIMING_MPISLAVEWAIT2);
 					timer.tic(TIMING_MPISLAVEWORK);
 #endif
-					expectationSomeParticles(JOB_FIRST, JOB_LAST);
+					{
+						fixed_stage_profile::Scope compute("particle_work");
+						expectationSomeParticles(JOB_FIRST, JOB_LAST);
+					}
 #ifdef TIMING
 					timer.toc(TIMING_MPISLAVEWORK);
 					timer.tic(TIMING_MPISLAVEWAIT3);
 #endif
 
+					fixed_stage_profile::Scope result("particle_send_result");
 					// Report to the leader how many particles I have processed
 					node->relion_MPI_Send(MULTIDIM_ARRAY(first_last_nr_images), MULTIDIM_SIZE(first_last_nr_images), MPI_LONG, 0, MPITAG_JOB_REQUEST, MPI_COMM_WORLD);
 					// Also send the metadata belonging to those
 					node->relion_MPI_Send(MULTIDIM_ARRAY(exp_metadata), MULTIDIM_SIZE(exp_metadata), MY_MPI_DOUBLE, 0, MPITAG_METADATA, MPI_COMM_WORLD);
+					result.stop();
 
 #ifdef TIMING
 					timer.toc(TIMING_MPISLAVEWAIT3);
 #endif
 				}
 			}
+			fixed_stage_profile::step("device_drain");
 //		TODO: define MPI_COMM_SLAVES!!!!	MPI_Barrier(node->MPI_COMM_SLAVES);
 
 #if defined _CUDA_ENABLED || defined _HIP_ENABLED
@@ -1904,6 +1926,7 @@ void MlOptimiserMpi::expectation()
 		progress_bar(my_nr_particles);
 	}
 
+	fixed_stage_profile::step("expectation_end_barriers");
 #ifdef TIMING
 	// Measure how long I have to wait for the rest
 	timer.tic(TIMING_MPIWAIT);
@@ -1914,6 +1937,7 @@ void MlOptimiserMpi::expectation()
 	// Wait until expected angular errors have been calculated
 	MPI_Barrier(MPI_COMM_WORLD);
 
+	fixed_stage_profile::step("expectation_cleanup");
 	// All followers reset the size of their projector to zero to save memory
 	if (!node->isLeader())
 	{
@@ -2712,7 +2736,9 @@ void MlOptimiserMpi::maximization()
 #ifdef DEBUG
 	std::cerr << "rank= "<<node->rank<<" has reached barrier of reconstruction" << std::endl;
 #endif
+	fixed_stage_profile::step("reconstruction_barrier");
 	MPI_Barrier(MPI_COMM_WORLD);
+	fixed_stage_profile::step("max_parameters_exchange");
 
 #ifdef DEBUG
 	std::cerr << "All classes have been reconstructed" << std::endl;
@@ -3527,7 +3553,10 @@ void MlOptimiserMpi::readTemporaryDataAndWeightArraysAndReconstruct(int iclass, 
 	Iunreg.setStatisticsInHeader();
 	Iunreg.setSamplingRateInHeader(mymodel.pixel_size);
 	// And write the resulting model to disc
-	Iunreg.write(fn_root+"_unfil.mrc");
+	{
+		fixed_stage_profile::Scope write("unfiltered_map_write");
+		Iunreg.write(fn_root+"_unfil.mrc");
+	}
 
 
 	// remove temporary arrays from the disc
@@ -3661,7 +3690,10 @@ void MlOptimiserMpi::calculateExpectedAngularErrors(long int my_first_part_id, l
 			exp_fn_ctf = rec_buf2;
 			free(rec_buf2);
 		}
-		MlOptimiser::calculateExpectedAngularErrors(my_first_part_id, my_last_part_id);
+		{
+			fixed_stage_profile::Scope compute("accuracy_compute");
+			MlOptimiser::calculateExpectedAngularErrors(my_first_part_id, my_last_part_id);
+		}
 	}
 
 	// The reconstructing follower Bcast acc_rottilt, acc_psi, acc_trans to all other nodes!
@@ -3874,8 +3906,10 @@ void MlOptimiserMpi::iterate()
 	// Initialize the current resolution
 	updateCurrentResolution();
 
+	fixed_stage_profile::Trace fixed_trace(node->rank);
 	for (iter = iter + 1; iter <= nr_iter; iter++)
     {
+		fixed_stage_profile::Iteration record(fixed_trace, iter);
 #ifdef TIMING
 		timer.tic(TIMING_EXP);
 #endif
@@ -3883,6 +3917,7 @@ void MlOptimiserMpi::iterate()
 		// Nobody can start the next iteration until everyone has finished
 		MPI_Barrier(MPI_COMM_WORLD);
 
+		fixed_stage_profile::step("iteration_setup");
 		if (gradient_refine && iter < 10)
 			nr_iter_wo_resol_gain = 0;
 
@@ -3931,15 +3966,18 @@ void MlOptimiserMpi::iterate()
 			std::cerr << " WARNING: skipping randomisation of particle order because random_seed equals zero..." << std::endl;
 		}
 
+		fixed_stage_profile::step("reference_setup");
 		expectation();
 #ifdef DEBUG
 		std::cerr << " finished expectation..." << std::endl;
 #endif
 
+		fixed_stage_profile::step("post_expectation_barrier");
 		MPI_Barrier(MPI_COMM_WORLD);
 
 		if (do_skip_maximization)
 		{
+			fixed_stage_profile::step("output_writes");
 			// Only write data.star file and break from the iteration loop
 			if (node->isLeader())
 			{
@@ -3952,6 +3990,7 @@ void MlOptimiserMpi::iterate()
 			break;
 		}
 
+		fixed_stage_profile::step("weighted_sums_combine");
 		// Now combine all weighted sums
 		// Leave the option to both for a while. Then, if there are no problems with the system via files keep that one and remove the MPI version from the code
 #ifdef DEBUG
@@ -3965,8 +4004,10 @@ void MlOptimiserMpi::iterate()
 		std::cerr << " after combineAllWeightedSums..." << std::endl;
 #endif
 
+		fixed_stage_profile::step("combine_barrier");
 		MPI_Barrier(MPI_COMM_WORLD);
 
+		fixed_stage_profile::step("symmetry");
 		// Sjors & Shaoda Apr 2015
 		// This function does enforceHermitianSymmetry, applyHelicalSymmetry and applyPointGroupSymmetry sequentially.
 		// First it enforces Hermitian symmetry to the back-projected Fourier 3D matrix.
@@ -3993,12 +4034,14 @@ void MlOptimiserMpi::iterate()
 		if ( (verb > 0) && (node->isLeader()) && (fn_local_symmetry_masks.size() != 0) && (fn_local_symmetry_operators.size() != 0) )
 			std::cout << " Applying local symmetry in real space..." << std::endl;
 
+		fixed_stage_profile::step("temporary_writes");
 		// Write out data and weight arrays to disc in order to also do an unregularized reconstruction
 #ifndef DEBUG_RECONSTRUCTION
 		if ((do_auto_refine && has_converged) || do_keep_debug_reconstruct_files)
 #endif
 			writeTemporaryDataAndWeightArrays();
 
+		fixed_stage_profile::step("half_fsc_join");
 		// Inside iterative refinement: do FSC-calculation BEFORE the solvent flattening, otherwise over-estimation of resolution
 		// anyway, now that this is done inside BPref, there would be no other way...
 		if (do_split_random_halves)
@@ -4097,7 +4140,9 @@ void MlOptimiserMpi::iterate()
 		timer.tic(TIMING_MAX);
 #endif
 
+		fixed_stage_profile::step("max_reconstruction_phase");
 		maximization();
+		fixed_stage_profile::step("max_model_broadcast");
 
 		// Make sure all nodes have the same resolution, set the data_vs_prior array from half1 also for half2
 		// Because there is an if-statement on ave_Pmax to set the image size, also make sure this one is the same for both halves
@@ -4125,8 +4170,10 @@ void MlOptimiserMpi::iterate()
 		timer.toc(TIMING_MAX);
 #endif
 
+		fixed_stage_profile::step("max_barrier");
 		MPI_Barrier(MPI_COMM_WORLD);
 
+		fixed_stage_profile::step("post_max_processing");
 #ifdef TIMING
 		timer.tic(TIMING_ITER_HELICALREFINE);
 #endif
@@ -4180,6 +4227,7 @@ void MlOptimiserMpi::iterate()
         timer.tic(TIMING_ITER_WRITE);
 #endif
 
+		fixed_stage_profile::step("output_writes");
 		// If we are joining random halves, then do not write an optimiser file so that it cannot be restarted!
                 // SHWS 11052020: from release-3.2 optimiser.star is an output node, so always write it out....
 		//bool do_write_optimiser = !do_join_random_halves;
@@ -4205,6 +4253,7 @@ void MlOptimiserMpi::iterate()
 		timer.toc(TIMING_ITER_WRITE);
 #endif
 
+		fixed_stage_profile::step("iteration_tail");
 		if (do_auto_refine && has_converged)
 		{
 			if (verb > 0)
@@ -4272,4 +4321,5 @@ void MlOptimiserMpi::iterate()
 	// delete threads etc.
 	MlOptimiser::iterateWrapUp();
 	MPI_Barrier(MPI_COMM_WORLD);
+	fixed_trace.flush();
 }

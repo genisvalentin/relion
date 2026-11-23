@@ -24,6 +24,7 @@
  *      Author: scheres
  */
 
+#include "src/fixed_stage_profile.h"
 #include "src/backprojector.h"
 
 #ifdef TIMING
@@ -1389,6 +1390,7 @@ void BackProjector::reconstruct(MultidimArray<RFLOAT> &vol_out,
                                 bool printTimes,
                                 Image<RFLOAT>* weight_out)
 {
+	fixed_stage_profile::Scope reconstruct("backproject_reconstruct");
 #ifdef TIMING
 	Timer ReconTimer;
 	int ReconS_1 = ReconTimer.setNew(" RcS1_Init ");
@@ -2604,7 +2606,10 @@ void BackProjector::windowToOridimRealSpace(FourierTransformer &transformer, Mul
 	if(printTimes)
 		std::cout << std::endl << "FFTrealDims = (" << transformer.fReal->xdim << " , " << transformer.fReal->ydim << " , " << transformer.fReal->zdim << " ) " << std::endl;
 #endif
-	transformer.inverseFourierTransform();
+	{
+		fixed_stage_profile::Scope fft("window_inverse_fft");
+		transformer.inverseFourierTransform();
+	}
 	RCTOC(OriDimTimer,OriDim5);
 	//transformer.inverseFourierTransform(Fin, Mout);
 	Fin.clear();

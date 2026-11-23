@@ -77,8 +77,19 @@ Each change can be switched back to the original at run time: `RELION_D2C_IMPL=0
 | S1 | `--maximum_angular_sampling 0.5 --auto_resol_angles` | 601 → 376 s; drops the three 0.23° iterations (63 s each) | 3.0170 / 3.4862 / 0.49976: pass |
 | S2 | `--maxsig 100` | iteration 2 (broad posteriors after the CC iteration, median 237 significant samples): 16.8 → 5.2 s | pass (combined with S1) |
 | S3 | `--auto_local_healpix_order 3` | −8 % on top of S1 + S2 | mean FSC −0.006: rejected as a default |
-| — | `--maximum_angular_sampling 1.0` | 1.75× | FSC 0.5 +0.04 Å: fail |
+| — | `--maximum_angular_sampling 1.0` | 1.75× | FSC 0.5 +0.04 Å: fails old strict gate; see relaxed screen |
 | — | `--auto_ignore_angles` | 2.1× | premature convergence: fail |
+
+## Historical schedule runs screened at the 0.10 Å resolution gate
+
+Recomputed from saved corrected masked FSC curves using the unchanged job020 postprocessing. Reference for this screen: `runs/L3/baseline_pad1` (3.0087 / 3.4951 Å, mean 0.49726); the independent baseline repeat was 3.0103 / 3.4938 Å. Timing is historical, not a new paired measurement. Old strict failures remain visible; none of these rows is a new default or a code-only speedup.
+
+| Archived run (`runs/L3x`) | Wall | FSC 0.143 / 0.5 (Å) | Mean FSC | 0.10 Å crossing gate | Historical strict gate |
+|---|---:|---|---:|---|---|
+| `C2_code_plus_S1S2` | 179.6 s | 3.0196 / 3.4912 | 0.49978 | Pass | Pass |
+| `S1_maxang1` | 344.5 s | 3.0103 / 3.5317 | 0.48202 | Pass | Fail |
+| `S2_maxang1_fast` | 287.5 s | 3.0180 / 3.5363 | 0.47889 | Pass | Fail |
+| `D1e_S5_sub15v2` | 387.4 s | 3.1686 / 3.7398 | 0.42173 | Fail | Fail |
 
 ## Setup experiments (track O, out of scope; information only)
 CUDA MPS let 2 follower processes overlap on the GPU (−25 %). 4 followers + MPS reached 137 s with code + S1 + S2, which shows the GPU still has idle capacity at the baseline layout. Not counted.

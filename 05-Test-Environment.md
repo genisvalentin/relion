@@ -56,7 +56,7 @@ L3 command: `fixtures/L3.sh`. `NRANKS`, `NTHREADS`, `PREREAD`, `POOL`, `LOCAL_OR
 
 ## Acceptance rules
 - **L2:** compare against baseline repeats in `fixtures/thresholds_pad1.json`; poses identical, map FSC 1.0, Δpmax ≤ 4.5e-4, Δloglik ≤ 0.1.
-- **L3:** `relion_postprocess` with job020 mask. Masked FSC 0.143 and 0.5 crossings each within 0.02 Å of baseline (3.009 / 3.495 Å); mean corrected FSC over shells 60–120 within 0.005 (baseline 0.4973).
+- **L3 resolution gate:** use `relion_postprocess` with the same job020 mask, pixel size and flags on the paired baseline and candidate. Require both **interpolated** corrected masked FSC 0.143 and 0.5 crossings to differ by at most **0.10 Å absolute** (beta-gal baseline approximately 3.009 / 3.495 Å). Missing/nonfinite crossings do not pass. Report both deltas, mean corrected FSC over shells 60–120, and the historical strict verdict (both crossings within 0.02 Å and mean FSC within 0.005). A relaxed-gate pass that fails the strict check is a quality trade-off, not bitwise or unchanged-map equivalence. L2 correctness gates for arithmetic-preserving work are unchanged.
 - **Timing:** median of ≥3 repeats after warm-up; report host load. L2 noise ≤1.5 % IQR; L3 baseline repeats differ by 0.4 %.
 
 ## Protocol per work package

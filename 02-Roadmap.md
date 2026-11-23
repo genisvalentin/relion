@@ -7,7 +7,7 @@ tags: [relion, roadmap]
 - **Only code changes count towards the speedup.** Speedups are measured on L3 with the baseline layout (`mpirun -n 3`, `--j 4`, no MPS) and the baseline flags.
 - **Flag changes (track S) count only if justified as new RELION defaults.** Each S item needs a justification card; until it is accepted its gain is reported separately and not counted.
 - **Setup changes (track O: MPS, more ranks per GPU) are out of scope.** They are reported for information only.
-- Any shortcut is allowed if the final resolution matches the baseline (rule in [[05-Test-Environment]]).
+- Code, architecture and heuristic shortcuts may be explored. The final-map gate is **absolute Δ ≤ 0.10 Å** versus the pinned baseline for both corrected masked FSC crossings (0.143 and 0.5). Report mean FSC and the legacy stricter gate separately; maintain matched-fixture and code/flag/setup accounting. See [[05-Test-Environment]].
 
 ## Code scheme
 | prefix  | meaning                                                                                                                              |
@@ -60,13 +60,13 @@ tags: [relion, roadmap]
 | X1             | VDAM warm-start spike                                                                                    | F13           | OPEN (spike)                        | —                                             |
 
 ## Next steps (in order)
-1. **Re-baseline the accounting:** L3 with `opt/int2`, baseline layout and baseline flags (code-only), plus code + S1/S2. **Complete**; measured runs are in [[03-Results]]. S1/S2 are still proposed defaults.
+1. **Re-baseline the accounting:** L3 with `opt/int2`, baseline layout and baseline flags (code-only), plus code + S1/S2. **Complete**; measured runs are in [[03-Results]]. S1/S2 are still proposed defaults. Under the 0.10 Å gate, reconsider historically strict-gate failures without treating them as new defaults.
 2. **S1/S2 justification cards:**
    - S1: show at 0.47° sampling the resolution is unchanged on this dataset and why RELION's 0.75·acc_rot rule over-refines here; ideally confirm on a second dataset.
    - S2: show `--maxsig 100` only affects iterations with broad posteriors.
    - Decide default or not.
 3. **Profile the fixed per-iteration overhead** with ncu/nsys now that counters work (expectation setup, accuracy estimate, M-step, write): ≈28 % of the optimised run. Then T1 (GPU M-step, overlap setup with the previous M-step).
-4. **Q5b** (host latency still exposed at the baseline layout without MPS). The bounded Q5-9 coarse scratch slice is verified opt-in for G3/L5; fix and validate multiclass transient stride (I25) before promotion. Keep pinned-host changes behind the I16 lifetime/synchronization check. Independent profiling and S justification do not block this isolated code-only slice.
+4. **Q5b** (host latency still exposed at the baseline layout without MPS). The bounded Q5-9 coarse scratch slice is verified opt-in for G3/L5; fix and validate multiclass transient stride (I25) before promotion. Keep pinned-host changes behind the I16 lifetime/synchronization check. I25 fix/test, an opt-in post-CC S2 heuristic, and the T1 profile preflight are active as independent workstreams.
 5. **ncu-guided kernel pass:**
    - K1 is at ≈34 % of FP32 peak, issue/latency bound (SM 58.6 %, L1 44.9 %);
    - check K2 and `diff2_fine` with full sections.

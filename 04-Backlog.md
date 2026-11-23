@@ -19,6 +19,7 @@ Work packages (Q/K/H/T/A/…) are tracked in [[02-Roadmap]]; measured results ar
 | I27 | Rank-1 accuracy estimation accounts for 12.20 s in the instrumented L3 | T1 in [[02-Roadmap]], `runs/T1-fixed-profile` | `wp/T1-accuracy-reuse` is testing exact, within-call nominal projection reuse with separate raw and CTF-weighted views. Require same-input parity and full fixed-layout FSC before reporting a gain. |
 | I28 | Initial Q5b integration configure used stale nvcc and ran CPU-only; not a valid L3 observation | `runs/Q5-integration/L3_fixture.log` | Native retry uses `/opt/cuda/current`, a fresh build, and a required `sm_89` cubin check before L3. |
 | I29 | CUDA diff2 `ceilfracf` runs an extra pass for exact divisibility | Q2, `cuda_device_utils.cuh` and `diff2.cuh` | Test an exact integer loop bound on `wp/Q2-diff2-ceil`. Leave the generic helper and soft-mask partitioning untouched; check exact-multiple and tail cases before measuring. |
+| I30 | CUDA fine scoring and weighted sums regenerate and upload a second translation phase array for the same particle | Q5-6d (H13/H28), `acc_ml_optimiser_impl.h` | `wp/Q5-translation-reuse` tests one particle/body-local owner and the existing CUDA stream joins for single-image non-tomo/non-helical refinement. Verify phase bits, upload count and pad-1 L2; no cross-particle cache or performance verdict yet. |
 
 ## Fixed / mitigated
 | code | issue | resolution | verified by |

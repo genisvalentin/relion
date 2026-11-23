@@ -12,7 +12,7 @@ tags: [relion, index]
 | With proposed default flags S1 + S2 (pending justification) | 3.35× (180 s) |
 | Integration branch | `opt/int2` (tag `relion-opt-v1`) in `/opt/relion-opt-tools/testbed/src/relion` |
 | Merged work packages | Q0, Q5, H1, H2, K1, K2 |
-| Next | S1/S2 justification · profile the per-iteration overhead → T1 · Q5b · A1 awaiting go-ahead; coarse L1 verified, F24/F25 dispatch policy recorded |
+| Next | S1/S2 justification · profile the per-iteration overhead → T1 · Q5b · A1 FP32 coarse tracer started; F24/F25 internal bucketing policy recorded |
 
 ## Notes
 | note | content |

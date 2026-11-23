@@ -59,6 +59,10 @@ Interleaved sub1000 comparisons with unchanged flags/layout; poses and shifts un
 
 No end-to-end speedup established. Actual multi-class refinement, MPI/multi-GPU runtime and forced OOM were not tested; transient multi-class alignment remains open (I25 in [[04-Backlog]]). Raw artifacts: `testbed/runs/Q5b-coarse-workspace/README.md`, `summary.json`, `trace-summary.json`.
 
+## I25 — Multiclass scratch alignment
+
+`wp/I25-align` (`3db84637`, tests `99cab921`, based on Q5b workspace) aligns transient class slices as well as the reused path. Real odd-translation (`T=21`) two-class workload: 578 pre-fix sanitizer errors; zero in six fixed direct/expanded cases covering workspace on, off, and over-cap fallback. Direct traces confirm simultaneous class-stream work; expanded was sanitizer-tested, not independently traced. All 18 pad-1 comparisons passed. Workspace-off wall medians were 8.368 → 8.293 s (G3) and 4.475 → 4.502 s (L5); no speedup established. Raw: `runs/I25-align/{pad1-score.json,verified-traces-timing.json}`. Not yet integrated.
+
 ## Per work package (L2, 1000 particles, interleaved A/B, median of ≥3)
 | WP | change | stage / kernel effect | E-step effect | correctness |
 |---|---|---|---|---|
@@ -93,7 +97,7 @@ Recomputed from saved corrected masked FSC curves using the unchanged job020 pos
 
 ## Scoped post-CC cap (S2 development, opt-in)
 
-One same-binary L3 beta-gal MPI pair (`runs/S2-adaptive/{off,on}`, n3/j4, no MPS), changing only the experimental post-CC cap: wall **234.403 → 227.872 s** (−2.79%); iteration-2 expectation **16.473 → 7.761 s** (−52.89%). Both ran 20 iterations. Same-mask corrected FSC 0.143 **3.0093 → 3.0102 Å** and FSC 0.5 **3.4938 → 3.4921 Å**; mean FSC **0.49730 → 0.49762**. The pair passes both the 0.10 Å and historical strict gates. Single paired result; not a promoted default, and not included in the code-only headline. Continuation/override and broader validation tracked in I26.
+One same-binary L3 beta-gal MPI pair (`runs/S2-adaptive/{off,on}`, n3/j4, no MPS), changing only the experimental post-CC cap: wall **234.403 → 227.872 s** (−2.79%); iteration-2 expectation **16.473 → 7.761 s** (−52.89%). Both ran 20 iterations. Same-mask corrected FSC 0.143 **3.0093 → 3.0102 Å** and FSC 0.5 **3.4938 → 3.4921 Å**; mean FSC **0.49730 → 0.49762**. The pair passes both the 0.10 Å and historical strict gates. Single paired result; not a promoted default, and not included in the code-only headline. CUDA MPI continuation and explicit `--maxsig -1` / `37` precedence passed on `b964494a`; CPU runtime and cross-dataset quality are unverified (I26).
 
 ## Setup experiments (track O, out of scope; information only)
 CUDA MPS let 2 follower processes overlap on the GPU (−25 %). 4 followers + MPS reached 137 s with code + S1 + S2, which shows the GPU still has idle capacity at the baseline layout. Not counted.

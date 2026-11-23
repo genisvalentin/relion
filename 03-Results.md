@@ -71,6 +71,12 @@ No end-to-end speedup established. Actual multi-class refinement, MPI/multi-GPU 
 
 Diagnostics `1f9f840f`, based on `opt/int2`; native sm_89, beta-gal L3, n3/j4, no MPS, unchanged flags. The 232.287 s iteration window includes particle dispatch/work 186.295 s, M-step reconstruction phase 14.544 s, accuracy 12.204 s, setup 7.934 s, and output and temporary writes 4.103 s. The inverse FFT's measured cross-rank union was **4.596 s**, nested within reconstruction. This is stage attribution from one profiled run, not a speedup or a claim that all stage time can be removed. Both FSC gates pass versus C1 and the pinned baseline. Rank-1 accuracy work is the next fixed-stage target; particle work still dominates overall. Raw: `runs/T1-fixed-profile/{REPORT.md,stages.json,L3.log,L3/fixed.rank*.tsv}`.
 
+## T1 — Nominal-projection reuse in the accuracy estimator
+
+Opt-in `RELION_T1_ACCURACY_REUSE=1`, `wp/T1-accuracy-reuse` (`9ac12356`); rank-1 MPI, single-image non-tomographic 2D particles, 3D reference. Same-input audits with and without CTF matched probe arrays, SNR, decisions and estimates by byte fingerprint. Nominal projection calls: **1,084 → 100** (no CTF), **2,791 → 100** (CTF).
+
+Same-binary beta-gal n3/j4 L3 pair: accuracy compute **12.388 → 7.460 s** (−39.8%), total **238.233 → 236.015 s**. Both corrected masked FSC deltas versus control (**+0.00063 / −0.00006 Å**) pass the strict and 0.10 Å gates. One pair with differing host load does not establish repeatable wall gain. Remains opt-in; unsupported paths retain baseline behavior. Raw: `runs/T1-accuracy-reuse/REPORT.md` and per-run artifacts.
+
 ## Q5 integration — native workspace-off L3
 
 `857f12cf` combines I25 and I17. Native `sm_89`, beta-gal n3/j4, baseline flags, no MPS, workspace off. L3 exit 0 in **235.2 s**; corrected masked FSC crossings **3.0089 / 3.4938 Å**, mean FSC **0.49704**. Versus C1, Δ **−0.00098 / −0.00019 Å**; versus pinned pad-1 baseline, Δ **+0.00026 / −0.00137 Å**. Both gates pass against both references. No new speedup established compared with C1's 234.3 s; this single check does not qualify workspace on. The earlier CPU-only attempt is invalid. Raw: `runs/Q5-integration/native/`.

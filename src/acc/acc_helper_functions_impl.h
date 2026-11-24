@@ -1188,6 +1188,13 @@ void runDiff2KernelCoarse(
 	const long unsigned blocks3D = (data_is_3D? D2C_BLOCK_SIZE_DATA3D : D2C_BLOCK_SIZE_REF3D);
 
 #ifdef _CUDA_ENABLED
+    if (relion_d2c_capture::dir() && *relion_d2c_capture::dir())
+    {
+        if (do_CC) relion_d2c_capture::exclude(i21::Reason::CC);
+        else if (data_is_3D) relion_d2c_capture::exclude(i21::Reason::Unsupported);
+        else if (projector.mdlZ == 0 || d2c_scratch == nullptr || d2c_tiled::impl() <= 0)
+            relion_d2c_capture::exclude(i21::Reason::Unsupported);
+    }
 	// Register-tiled coarse kernel (3D reference, 2D data). RELION_D2C_IMPL=0 selects the original kernel.
 	if (!do_CC && projector.mdlZ != 0 && !data_is_3D && d2c_scratch != nullptr && d2c_tiled::impl() > 0)
 	{

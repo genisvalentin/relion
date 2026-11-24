@@ -795,6 +795,7 @@ void getFourierTransformsAndCtfs(long int part_id,
 				XSIZE(Fctf) > 0 && YSIZE(Fctf) > 0);
 			if (reason != Scope::eligible)
 			{
+				cache->exclude(reason);
 				cache = nullptr;
 			}
 		}

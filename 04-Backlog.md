@@ -17,7 +17,6 @@ Work packages (Q/K/H/T/A/…) are tracked in [[02-Roadmap]]; measured results ar
 | I27 | Rank-1 accuracy estimation overhead | T1 in [[02-Roadmap]], `runs/T1-accuracy-repeat/` | Three matched pairs completed on `9ac12356`; exact same-input probes and all paired/pinned FSC gates pass. Accuracy median 12.074 → 7.460 s; wall median 236.930 → 236.015 s with mixed paired deltas. Keep opt-in; no wall-speedup credit or default change. Wider-input coverage remains unverified. |
 | I32 | EMPIAR-13510 transfer-fixture attempt | `testbed/runs/EMPIAR-13510/` | Aborted at user direction; no accepted baseline. |
 | I38 | Reduce CUDA fine-scoring projection stalls | Packed-texture candidate screened at `7c036996`, [[03-Results]] | Bitwise same-input scores, fallback, CUDA memcheck and six L2 pairs pass. Wall deltas mixed in both G3/L5; no repeatable gain, no L3 or promotion. Keep the candidate opt-in; isolated kernel timing remains unmeasured. |
-| I41 | Screen Q6 cache transfer on the frozen EMPIAR-10028 30k fixture | `runs/Q6-ctf-transfer/` | Cache-off launched on native CUDA MPI; preflight verified the frozen inputs, same binary/flags/layout, and sole toggle `RELION_CTF_CACHE=1` for cache-on. Both corrected masked FSC limits against cache-off and historical fixture reference are pending. One pair is a transfer screen, not a promotion gate. |
 
 ## Fixed / mitigated
 | code | issue | resolution | verified by |
@@ -50,6 +49,7 @@ Work packages (Q/K/H/T/A/…) are tracked in [[02-Roadmap]]; measured results ar
 | I14 | Uninitialized accelerated significance cutoff | Fixed at `86dedc1c` on `wp/I14-significance`; not integrated | Production-path sentinel audit and native CUDA pad-1 G3/L5 plus CC/single controls passed. Combined Q5b integration and matched final-map FSC remain open; no speedup claim. |
 | I39 | Validate exact CTF keys against actual coefficient bytes before caching | Completed diagnostics on `wp/Q6-ctf-parity` (`8736155e`) | 93,945 exact comparisons, 40,077 across both particle and iteration, no mismatches or drops; both beta-gal L3 FSC gates pass. Scope limited to ordinary CTF, excluding even aberration and magnification matrices. Production cache unimplemented. |
 | I40 | Pilot bounded exact-key CTF reuse | Qualified opt-in on beta-gal L3 (`dd645d20`; qualification HEAD `390fb6c6`) | All three scored pairs faster (median paired wall −3.16%) and pass both FSC limits and historical strict checks. No default change; transfer tracked as I41. |
+| I41 | Screen Q6 cache transfer on EMPIAR-10028 30k | Completed; quality pass, no speedup observed | Same-binary off/on: 2817.325 → 2822.814 s (+0.195%); Δ crossings −0.00868 / −0.00658 Å, both paired and historical gates pass. Single pair; does not establish a regression. Remains opt-in. |
 
 ## Information (no action)
 | code | note |

@@ -19,6 +19,7 @@ Work packages (Q/K/H/T/A/…) are tracked in [[02-Roadmap]]; measured results ar
 | I27 | Rank-1 accuracy estimation accounts for 12.20 s in the instrumented L3 | T1 in [[02-Roadmap]], `runs/T1-fixed-profile` | `wp/T1-accuracy-reuse` (`9ac12356`) passed same-input fingerprints and both L3 FSC gates; stage time fell 39.8% in one pair. Two additional interleaved beta-gal L3 pairs are underway (`runs/T1-accuracy-repeat/`), with both FSC gates and stage/launcher times. Qualify wider inputs before promotion; no default change. |
 | I32 | EMPIAR-13510 transfer-fixture attempt | `testbed/runs/EMPIAR-13510/` | Aborted at user direction; no accepted baseline. |
 | I36 | Isolate the post-CC cap on EMPIAR-10028 30k | `testbed/runs/S2-ribosome-transfer/` | Full matched baseline command plus only `--post_cc_maxsig`; no angular flags. Verify activation, final half-maps and both masked FSC crossings ≤0.10 Å from the 30k baseline. Separate heuristic timing from code-only gains. |
+| I37 | Measure live 2D CTF work and viable cache reuse before implementing Q6 | `wp/Q6-live-ctf`, [[F16-Particle-FT-Cache]] | Instrument exact per-particle keys, elapsed/CPU cost and follower-local storage demand. Compare to checkpoint-model predictions and verify unchanged refinement under the 0.10 Å L3 gate. No cache or speedup claim yet. |
 
 ## Fixed / mitigated
 | code | issue | resolution | verified by |

@@ -20,6 +20,7 @@ Work packages (Q/K/H/T/A/…) are tracked in [[02-Roadmap]]; measured results ar
 | I32 | EMPIAR-13510 transfer-fixture attempt | `testbed/runs/EMPIAR-13510/` | Aborted at user direction; no accepted baseline. |
 | I36 | Isolate the post-CC cap on EMPIAR-10028 30k | `testbed/runs/S2-ribosome-transfer/` | Full matched baseline command plus only `--post_cc_maxsig`; no angular flags. Verify activation, final half-maps and both masked FSC crossings ≤0.10 Å from the 30k baseline. Separate heuristic timing from code-only gains. |
 | I37 | Measure live 2D CTF work and viable cache reuse before implementing Q6 | `wp/Q6-live-ctf`, [[F16-Particle-FT-Cache]] | Instrument exact per-particle keys, elapsed/CPU cost and follower-local storage demand. Compare to checkpoint-model predictions and verify unchanged refinement under the 0.10 Å L3 gate. No cache or speedup claim yet. |
+| I38 | Identify what limits CUDA fine diff2 in local search | `src/acc/cuda/cuda_kernels/diff2.cuh`, [[03-Results]] | G3/L5 trace triage complete; fine diff2 was 18.45% of L5 summed kernel time, mostly 8-block launches. Measure Nsight Compute on verified L5 launch geometries before changing code; require L2 parity and matched L3 before crediting any gain. |
 
 ## Fixed / mitigated
 | code | issue | resolution | verified by |

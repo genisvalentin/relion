@@ -182,6 +182,18 @@ Native CUDA MPI (`n3/j4`, no MPS, pad 1, unchanged 30 Å start/reference/mask fr
 
 Same frozen 30k input, binary, mask/reference and MPI layout as the baseline; only `--maximum_angular_sampling 0.5 --auto_resol_angles --post_cc_maxsig` differed. The scoped cap was logged and the finest sampled angle changed from 0.234375° to 0.46875°. Both runs exited 0 with both half-maps. Wall **2803.133 → 2487.088 s (−11.3%)**, 29 → 27 iterations. Corrected masked candidate FSC **3.8091 / 4.9867 Å**: deltas **+0.02915 / +0.17492 Å** and mean FSC delta **−0.00942**. FSC 0.5 failed the **0.10 Å** limit; neither gate passed. The wrapper exited 1 for the quality gate, not MPI/refinement failure. No accepted speedup or default change. Raw: `runs/S1S2-ribosome-transfer/angle-0.5-r1/`.
 
+## CUDA kernel triage — G3/L5 trace evidence (I38)
+
+Read-only reanalysis of the sub200, single-process `j4`, pad-1 G3/L5 Nsight Systems traces (`runs/Q5-translation-reuse/{G3,L5}/trace/off/trace.sqlite`). Both L2 runs completed; translation reuse was disabled. Source `0116d71e`; the three measured kernel bodies are unchanged from `opt/int2` (`ac37b9d8`). Durations below are **summed CUDA kernel activity**, not wall time or critical-path savings.
+
+| Kernel | G3 time / share of kernel activity | L5 time / share of kernel activity |
+|---|---:|---:|
+| Fine diff2 | 8.603 ms / 0.90% | 25.039 ms / 18.45% |
+| Tiled backprojection | 3.201 ms / 0.33% | 11.364 ms / 8.37% |
+| Tiled wavg | 1.084 ms / 0.11% | 2.383 ms / 1.76% |
+
+Fine diff2 is the first local-search counter target: 166 of 200 L5 launches had 8 blocks × 256 threads and accounted for 20.715 ms of fine diff2 activity. That is fewer blocks than the GPU's 24 SMs, but geometry alone cannot establish the limiting resource. The all-kernel interval union occupied 27.4% of the L5 kernel span (83.7% on G3), so local kernel activity shares should not be interpreted as attainable wall savings. No candidate code or speedup; profile representative L5 launches before choosing a design.
+
 ## Setup experiments (track O, out of scope; information only)
 CUDA MPS let 2 follower processes overlap on the GPU (−25 %). 4 followers + MPS reached 137 s with code + S1 + S2, which shows the GPU still has idle capacity at the baseline layout. Not counted.
 

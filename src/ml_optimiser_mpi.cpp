@@ -18,6 +18,7 @@
  * author citations must be preserved.
  ***************************************************************************/
 #include "src/ml_optimiser_mpi.h"
+#include "src/acc/acc_ctf_cache_job.h"
 #include "src/ml_optimiser.h"
 #ifdef _CUDA_ENABLED
 	#include "src/acc/cuda/cuda_ml_optimiser.h"
@@ -3932,6 +3933,7 @@ void MlOptimiserMpi::iterate()
 		}
 
 		expectation();
+		acc_ctf_cache::drain_grid_stats(iter);
 #ifdef DEBUG
 		std::cerr << " finished expectation..." << std::endl;
 #endif

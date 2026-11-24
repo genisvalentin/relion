@@ -8,10 +8,17 @@ namespace acc_ctf_cache {
 // Published before iterate(); read by workers; reset only after they join.
 inline Store *&active() { static Store *store = nullptr; return store; }
 
+// Called by iterate() on the controlling thread, not by particle workers.
+inline void drain_grid_stats(int iteration)
+{
+    if (auto *store = active()) store->drain_grid_stats(iteration);
+}
+
 class Job
 {
     const unsigned rank;
     const char *dir = nullptr;
+    std::unique_ptr<GridStats> grid;
     std::optional<Store> store;
 
 public:
@@ -23,7 +30,26 @@ public:
         const char *enabled = std::getenv("RELION_CTF_CACHE");
         if (!enabled || std::strcmp(enabled, "1") != 0) return;
         dir = std::getenv("RELION_CTF_CACHE_DIAGNOSTICS_DIR");
-        try { store.emplace(dir && *dir); }
+        const char *grid_dir = std::getenv("RELION_CTF_CACHE_GRID_STATS_DIR");
+        // Keep recompute-hit mode separate even if both settings are supplied.
+        if ((!dir || !*dir) && grid_dir && *grid_dir)
+        {
+            char path[4096];
+            const int len = std::snprintf(path, sizeof(path), "%s/cache-grid-rank%u.tsv", grid_dir, rank);
+            if (len < 0 || size_t(len) >= sizeof(path))
+                std::fprintf(stderr, "Q6 CTF cache grid stats: output path too long\n");
+            else if (FILE *out = std::fopen(path, "wx"))
+            {
+                grid.reset(new (std::nothrow) GridStats(out, rank));
+                if (!grid)
+                {
+                    std::fclose(out);
+                    std::fprintf(stderr, "Q6 CTF cache grid stats: allocation failed\n");
+                }
+            }
+            else std::perror(path);
+        }
+        try { store.emplace(dir && *dir, grid.get()); }
         catch (const std::bad_alloc &) { return; }
         active() = &*store;
     }
@@ -31,8 +57,9 @@ public:
     Job &operator=(const Job &) = delete;
     ~Job() { if (store) active() = nullptr; }
 
-    void flush() const
+    void flush()
     {
+        if (grid && store) grid->finish();
         if (!store || !dir || !*dir) return;
         char path[4096];
         const int len = std::snprintf(path, sizeof(path), "%s/cache-rank%u.txt", dir, rank);

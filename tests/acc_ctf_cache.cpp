@@ -1,4 +1,6 @@
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include "src/acc/acc_ctf_cache.h"
 #include <atomic>
 #include <thread>
@@ -193,8 +195,102 @@ int job_is_opt_in_and_releases_all_entries()
     return 0;
 }
 
-int main()
+
+// Request real grid reports, not hit recomputation. Fill the key cap on one
+// geometry and observe the next geometry without clearing the live store.
+int grid_reports_live_outcomes_and_retains_entries_across_iterations(const char *dir)
 {
+    setenv("RELION_CTF_CACHE", "1", 1);
+    setenv("RELION_CTF_CACHE_GRID_STATS_DIR", dir, 1);
+    unsigned calls = 0;
+    unsigned char out = 0;
+    auto produce = [&] { ++calls; out = 77; };
+    {
+        Job leader(0, false);
+        CHECK(!active());
+    }
+    {
+        Job follower(1);
+        CHECK(active());
+        auto *cache = active();
+        for (size_t i = 0; i < max_keys; ++i)
+            cache->fill(Key{256, 256, 19, 36, 1, 1, 0, 0, i}, &out, 1, produce);
+        drain_grid_stats(1);
+        const Key other{256, 256, 54, 106, 1, 1, 0, 0, 0};
+        cache->fill(other, &out, 1, produce);
+        cache->fill(other, &out, 1, produce);
+        out = 0;
+        cache->fill(Key{256, 256, 19, 36, 1, 1}, &out, 1, produce);
+        cache->exclude(Scope::no_ctf);
+        CHECK(out == 77 && calls == max_keys + 2 && cache->stats().compared == 0);
+        drain_grid_stats(2);
+        follower.flush();
+    }
+    const std::string prefix(dir);
+    CHECK(std::ifstream(prefix + "/cache-grid-rank1.tsv"));
+    CHECK(!std::ifstream(prefix + "/cache-grid-rank0.tsv"));
+    CHECK(!std::ifstream(prefix + "/cache-rank1.txt"));
+    std::ifstream report(prefix + "/cache-grid-rank1.tsv");
+    const std::string text((std::istreambuf_iterator<char>(report)), {});
+    CHECK(text.find("grid\t1\t256\t256\t19\t36\t1\t1\t0\t1024\t0\t1024\t0\t0\t0\t0\t0\n") != std::string::npos);
+    CHECK(text.find("grid\t2\t256\t256\t19\t36\t1\t1\t0\t1\t1\t0\t0\t0\t0\t0\t0\n") != std::string::npos);
+    CHECK(text.find("grid\t2\t256\t256\t54\t106\t1\t1\t0\t2\t0\t0\t0\t2\t0\t0\t0\n") != std::string::npos);
+    CHECK(text.find("excluded\t2\tno_ctf\t1\n") != std::string::npos);
+    CHECK(text.find("iteration\t2\t1024\t1024\t4\t3\t1\t0\t0\t2\t0\t0\t0\n") != std::string::npos);
+    CHECK(text.find("complete\t1\n") != std::string::npos);
+    return 0;
+}
+
+
+int grid_reports_cap_precedence_races_and_bounded_overflow(const char *dir)
+{
+    const std::string path = std::string(dir) + "/grid-overflow-test.tsv";
+    {
+        FILE *file = std::fopen(path.c_str(), "wx");
+        CHECK(file);
+        GridStats grid(file, 2);
+        Store cache(false, &grid);
+        const Key key{256, 256, 19, 36, 1, 1};
+        std::vector<unsigned char> big(max_payload_bytes);
+        cache.fill(key, big.data(), big.size(), [&] { big.back() = 15; });
+        unsigned char out = 0;
+        cache.fill(key, &out, 1, [&] { out = 1; }); // same key, different payload size
+        for (size_t i = 0; i < GridStats::max_grids + 1; ++i)
+        {
+            auto next = key;
+            next[acc_ctf_byte_parity::KeyField::grid_y] = 100 + i;
+            cache.fill(next, &out, 1, [&] { out = 2; });
+        }
+        cache.drain_grid_stats(1);
+        CHECK(out == 2 && cache.payload_bytes() == max_payload_bytes);
+
+        Store racing_cache(false, &grid);
+        std::atomic<unsigned> entered{0};
+        unsigned char outputs[2]{};
+        auto run = [&](unsigned i) {
+            racing_cache.fill(key, &outputs[i], 1, [&] {
+                entered.fetch_add(1);
+                while (entered.load() < 2) std::this_thread::yield();
+                outputs[i] = 3;
+            });
+        };
+        std::thread a(run, 0), b(run, 1);
+        a.join(); b.join();
+        racing_cache.drain_grid_stats(2);
+        grid.finish();
+    }
+    std::ifstream report(path);
+    const std::string text((std::istreambuf_iterator<char>(report)), {});
+    CHECK(text.find("grid_overflow\t1\t2\t0\t0\t0\t0\t2\t0\t0\n") != std::string::npos);
+    CHECK(text.find("iteration\t1\t1\t67108864\t35\t35\t0\t1\t0\t0\t33\t0\t1\n") != std::string::npos);
+    CHECK(text.find("grid\t2\t256\t256\t19\t36\t1\t1\t0\t2\t0\t1\t1\t0\t0\t0\t0\n") != std::string::npos);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 2) return grid_reports_live_outcomes_and_retains_entries_across_iterations(argv[1]) ||
+        grid_reports_cap_precedence_races_and_bounded_overflow(argv[1]);
     const int keys = keeps_existing_keys_at_capacity();
     const int bytes = payload_at_limit_falls_back_without_evicting();
     return copies_immutable_bytes_and_keys_are_exact() || keys || bytes || concurrent_misses_both_run_without_producer_lock() ||

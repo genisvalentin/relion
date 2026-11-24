@@ -43,6 +43,7 @@
 #include "src/macros.h"
 #include "src/error.h"
 #include "src/ml_optimiser.h"
+#include "src/acc/acc_ctf_cache_job.h"
 #ifdef _CUDA_ENABLED
     #include "src/acc/cuda/cuda_ml_optimiser.h"
     #ifdef CUDA_PROFILING
@@ -3398,6 +3399,7 @@ void MlOptimiser::iterate()
         //	std::cerr << "DEBUG: doing pseudo gold standard" << std::endl;
 
         expectation();
+        acc_ctf_cache::drain_grid_stats(iter);
 
 
         // Sjors & Shaoda Apr 2015

@@ -879,12 +879,28 @@ void getFourierTransformsAndCtfs(long int part_id,
 						(baseMLO->only_flip_phases ? ONLY_FLIP_PHASES : 0u) |
 						(baseMLO->intact_ctf_first_peak ? INTACT_FIRST_PEAK : 0u);
 					// Use the CTF object's actual inputs, including resolved optics values.
-					const acc_ctf_byte_parity::Key key{
-						box, box, uint64_t(XSIZE(Fctf)), uint64_t(YSIZE(Fctf)), uint64_t(ZSIZE(Fctf)), uint64_t(NSIZE(Fctf)),
-						uint64_t(optics_group), uint64_t(group_id), flags, value_bits(my_pixel_size),
-						value_bits(ctf.DeltafU), value_bits(ctf.DeltafV), value_bits(ctf.azimuthal_angle),
-						value_bits(ctf.Bfac), value_bits(ctf.scale), value_bits(ctf.phase_shift),
-						value_bits(ctf.kV), value_bits(ctf.Cs), value_bits(ctf.Q0), value_bits(ctf.dose)};
+					using Field = acc_ctf_byte_parity::KeyField;
+					acc_ctf_byte_parity::Key key;
+					key[Field::full_x] = box;
+					key[Field::full_y] = box;
+					key[Field::grid_x] = uint64_t(XSIZE(Fctf));
+					key[Field::grid_y] = uint64_t(YSIZE(Fctf));
+					key[Field::grid_z] = uint64_t(ZSIZE(Fctf));
+					key[Field::grid_n] = uint64_t(NSIZE(Fctf));
+					key[Field::optics_group] = uint64_t(optics_group);
+					key[Field::data_group] = uint64_t(group_id);
+					key[Field::flags] = flags;
+					key[Field::pixel_size] = value_bits(my_pixel_size);
+					key[Field::defocus_u] = value_bits(ctf.DeltafU);
+					key[Field::defocus_v] = value_bits(ctf.DeltafV);
+					key[Field::azimuth] = value_bits(ctf.azimuthal_angle);
+					key[Field::bfactor] = value_bits(ctf.Bfac);
+					key[Field::scale] = value_bits(ctf.scale);
+					key[Field::phase_shift] = value_bits(ctf.phase_shift);
+					key[Field::voltage] = value_bits(ctf.kV);
+					key[Field::cs] = value_bits(ctf.Cs);
+					key[Field::amplitude_contrast] = value_bits(ctf.Q0);
+					key[Field::dose] = value_bits(ctf.dose);
 					const size_t bytes = size_t(NZYXSIZE(Fctf)) * sizeof(RFLOAT);
 					if (cache) cache->fill(key, MULTIDIM_ARRAY(Fctf), bytes, produce);
 					else

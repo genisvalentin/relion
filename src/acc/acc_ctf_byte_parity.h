@@ -16,6 +16,11 @@
 namespace acc_ctf_byte_parity {
 
 using Key = std::array<uint64_t, 20>;
+// Stable key layout; the live producer and grid diagnostics share these fields.
+enum KeyField : size_t { full_x, full_y, grid_x, grid_y, grid_z, grid_n, optics_group,
+                        data_group, flags, pixel_size, defocus_u, defocus_v, azimuth,
+                        bfactor, scale, phase_shift, voltage, cs, amplitude_contrast, dose, key_fields };
+static_assert(key_fields == std::tuple_size<Key>::value, "CTF key layout");
 constexpr size_t max_keys = 1024;
 constexpr size_t max_payload_bytes = 64 * 1024 * 1024;
 

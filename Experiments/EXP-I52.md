@@ -7,13 +7,13 @@ kind: "comparison"
 test_layer: "L3"
 fixture_id: "FIX-BG-L3, FIX-RIB-30K"
 policy_id: "POL-GATES"
-execution_state: "planned"
+execution_state: "running"
 quality_verdict: "not-scored"
 performance_verdict: "not-scored"
 provenance: "measured"
 source_shas: ["bc7668ed"]
 harness_shas: ["09951dbb"]
-artifact_paths: ["runs/I52/build"]
+artifact_paths: ["runs/I52/build", "runs/I52/bg-1"]
 ---
 
 # CTF cache generation eviction + 512 MiB cap
@@ -41,7 +41,22 @@ artifact_paths: ["runs/I52/build"]
 
 ## Run receipts
 
-Pending.
+- **Build:** `runs/I52/build` (`NATIVE_PASS 589e29a5`; `src/` identical to `bc7668ed`; sm_89; both unit-test builds pass).
+- **Stage A, beta-gal (`runs/I52/bg-1`): PASS.**
+  - Smoke: verify mode, 0 mismatches on both followers (rank 2: 96 compared = 96 hits); stats mode, hits 56/96 with 0 recomputes; poses identical cache on vs off (geodesic max 0.000°).
+  - L3, 3 alternating pairs; off/on wall in s, order alternating, pair 1 off first:
+
+| Pair | Off (s) | On (s) | Δ |
+|---|---|---|---|
+| 1 | 238.5 | 227.4 | −4.67% |
+| 2 | 236.5 | 227.0 | −3.99% |
+| 3 | 236.7 | 226.0 | −4.53% |
+
+  - Median −4.53%, meeting the ≥ 2% gate; reference [[EXP-Q6-BG]] −3.16% on the older `opt/int2` base (not a like-for-like comparison).
+  - Every pair passes FSC vs its control and vs pinned `baseline_pad1` (0.10 Å and strict; max |Δ0.143| 0.0014 Å).
+  - Cache per follower: 47,570/47,859 and 46,374/46,662 hits (99.4%), 27 MB payload, 0 evictions, 0 cap bypasses. As predicted, eviction does not trigger on beta-gal.
+- **Stage B, ribosome:** pending.
+- Maps were removed after scoring (testbed retention rule; FSC receipts stay in `pp/postprocess.star`).
 
 ## Comparison and conclusion
 

@@ -25,3 +25,11 @@ Read this with the owning issue. Its work package selects fixture, recipe, base/
 **Add a new test:** specify the missing coverage in the issue, and keep first-use diagnostics in the experiment. Add a stable test ID here only after recording the reusable launcher, fixture, expected artifacts, scorer and qualification; update the protocol version if semantics change. Do not rewrite an old receipt to point to a revised test. See [[Experiment-template]] and [[POL-GATES]].
 
 See [[POL-INTEGRATION]] when a measured local speedup does not change full-refinement wall time.
+
+## Storage and retention (cleanup 2026-11-24)
+
+At the user's request, `/opt/relion-opt-tools` was cleaned from 98% to 72% full: 492 GB freed. Manifest and script: `testbed/reports/cleanup-2026-11-24/{cleanup.py,manifest.tsv,apply.log}`.
+
+- **Run maps:** all `.mrc`/`.mrcs` in `testbed/runs` were removed. Star files, logs, JSON receipts and `pp/postprocess.star` remain, so FSC gates and earlier experiment numbers stay checkable. **Kept:** the final maps (`run_half{1,2}_class001_unfil.mrc`, `run_class001.mrc`, `pp/*.mrc`) of the pinned references `runs/L3/baseline_pad1`, `runs/EMPIAR-10028/baseline-30k-r1` and `runs/EMPIAR-10097/baseline-50k-r1`. Going forward, delete a campaign's maps once it has been scored.
+- **Datasets:** removed the retired EMPIAR-10256 ([[EXP-FIXTURES]]) and EMPIAR-13510 ([[I32]]) together with their runs. Also removed superseded parent subsets (10k for both, 10097 30k) and download fragments (`ranges/`). The fixture stacks `EMPIAR-10028/30k/subset.mrcs` ([[FIX-RIB-30K]]) and `EMPIAR-10097/50k/subset.mrcs` ([[FIX-HA-50K]]) are self-contained and hash-verified after cleanup; provenance manifests stay.
+- **Builds kept:** `I52` (active), `INT3` (`opt/int3`), `INT2-bench` (`opt/int2`, [[REL-v1]]), `I21-capture` (`L2-K1-REPLAY`), `baseline-bench` and `baseline-prof` (pristine upstream). The postprocess tool `relion-fixed` and its build tree are also kept. 32 deprecated work-package builds were removed; worktrees and branches are untouched, so any of them can be rebuilt from git.

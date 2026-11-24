@@ -20,6 +20,7 @@
 
 #include <src/ml_optimiser_mpi.h>
 #include "src/acc/acc_live_ctf_trace.h"
+#include "src/acc/acc_ctf_byte_parity.h"
 
 int main(int argc, char **argv)
 {
@@ -33,9 +34,11 @@ int main(int argc, char **argv)
 		// Set things up
 		optimiser.initialise();
 
-			// Iterate
+		// Iterate
 		acc_live_ctf_trace::start_process();
+		acc_ctf_byte_parity::Job parity(optimiser.node->rank, !optimiser.node->isLeader());
 		optimiser.iterate();
+		parity.flush();
 		acc_live_ctf_trace::flush(optimiser.node->rank);
 	}
 	catch (RelionError XE)

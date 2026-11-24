@@ -6,7 +6,7 @@ P=/workspace/projects/RELION-opt/benchmark-dataset/PrecalculatedResults
 EXE=$1 OUT=$2; shift 2
 mkdir -p "$OUT"
 export RELION_CTF_CACHE=1
-unset RELION_CTF_CACHE_DIAGNOSTICS_DIR RELION_CTF_BYTE_PARITY_DIR RELION_CTF_TRACE_DIR
+unset RELION_CTF_CACHE_DIAGNOSTICS_DIR
 cd "$P"
 mpirun --allow-run-as-root -n 3 "$EXE" --i "$T/fixtures/sub200.star" \
     --ref Refine3D/job019/run_class001.mrc --o "$OUT/run" --K 1 --iter 1 \

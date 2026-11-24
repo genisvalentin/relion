@@ -71,7 +71,7 @@ int payload_at_limit_falls_back_without_evicting()
 }
 
 // Linker wraps only the cache's allocation calls; arm inside the producer.
-static bool fail_array = false, fail_node = false;
+static thread_local bool fail_array = false, fail_node = false;
 extern "C" void *__real__Znam(size_t);
 extern "C" void *__real__Znwm(size_t);
 extern "C" void *__wrap__Znam(size_t n)
@@ -106,7 +106,7 @@ int allocation_failure_leaves_fresh_bytes_and_can_retry()
 
 int concurrent_misses_both_run_without_producer_lock()
 {
-    Store cache;
+    Store cache(true);
     std::atomic<unsigned> entered{0};
     unsigned char outputs[2]{};
     auto run = [&](unsigned index) {
@@ -119,9 +119,10 @@ int concurrent_misses_both_run_without_producer_lock()
     std::thread a(run, 0), b(run, 1);
     a.join(); b.join();
     CHECK(entered == 2 && outputs[0] == 23 && outputs[1] == 23);
+    CHECK(cache.stats().inserted == 1 && cache.stats().raced == 1 && cache.payload_bytes() == 1);
     unsigned char out = 0;
-    cache.fill(Key{}, &out, 1, [&] { ++entered; });
-    CHECK(entered == 2 && out == 23);
+    cache.fill(Key{}, &out, 1, [&] { out = 23; });
+    CHECK(cache.stats().hits == 1 && cache.stats().compared == 1 && cache.stats().mismatches == 0);
     return 0;
 }
 

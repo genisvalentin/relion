@@ -182,6 +182,10 @@ Native CUDA MPI (`n3/j4`, no MPS, pad 1, unchanged 30 Å start/reference/mask fr
 
 Same frozen 30k input, binary, mask/reference and MPI layout as the baseline; only `--maximum_angular_sampling 0.5 --auto_resol_angles --post_cc_maxsig` differed. The scoped cap was logged and the finest sampled angle changed from 0.234375° to 0.46875°. Both runs exited 0 with both half-maps. Wall **2803.133 → 2487.088 s (−11.3%)**, 29 → 27 iterations. Corrected masked candidate FSC **3.8091 / 4.9867 Å**: deltas **+0.02915 / +0.17492 Å** and mean FSC delta **−0.00942**. FSC 0.5 failed the **0.10 Å** limit; neither gate passed. The wrapper exited 1 for the quality gate, not MPI/refinement failure. No accepted speedup or default change. Raw: `runs/S1S2-ribosome-transfer/angle-0.5-r1/`.
 
+## EMPIAR-10028 30k — isolated S2 checkpoint check (I36)
+
+Joined the completed iteration 1–4 particle STARs by image identity: all 30,000 images and half-set assignments match the baseline at every checkpoint. The cap logged exactly once, at iteration 2. Iteration 1 populations were identical (one significant sample per particle). At iteration 2, **14,506 → 0** particles exceeded 100 significant coarse samples and the maximum changed **24,397 → 100**. At iteration 3, **2,066** candidate particles exceeded 100 again, confirming the cap was not sustained. Later counts can differ because the iteration-2 intervention changes refinement state. This verifies scope and engagement, not runtime savings or final-map quality. Raw: `runs/S2-ribosome-transfer/post-cc-maxsig-r1/`.
+
 ## CUDA kernel triage — G3/L5 trace evidence (I38)
 
 Read-only reanalysis of the sub200, single-process `j4`, pad-1 G3/L5 Nsight Systems traces (`runs/Q5-translation-reuse/{G3,L5}/trace/off/trace.sqlite`). Both L2 runs completed; translation reuse was disabled. Source `0116d71e`; the three measured kernel bodies are unchanged from `opt/int2` (`ac37b9d8`). Durations below are **summed CUDA kernel activity**, not wall time or critical-path savings.

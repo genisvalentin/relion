@@ -25,14 +25,21 @@ public:
         if (!worker) return;
         const char *enabled = std::getenv("RELION_CTF_CACHE");
         if (!enabled || std::strcmp(enabled, "1") != 0) return;
+        // DIAGNOSTICS_DIR: recompute every hit and compare bytes (slow).
+        // STATS_DIR: counters only; the cache behaves exactly as in production.
         dir = std::getenv("RELION_CTF_CACHE_DIAGNOSTICS_DIR");
-        try { store.emplace(dir && *dir); }
+        const bool verify = dir && *dir;
+        if (!verify) dir = std::getenv("RELION_CTF_CACHE_STATS_DIR");
+        try { store.emplace(verify); }
         catch (const std::bad_alloc &) { return; }
         active() = &*store;
     }
     Job(const Job &) = delete;
     Job &operator=(const Job &) = delete;
     ~Job() { if (store) active() = nullptr; }
+
+    // Controlling thread, after expectation() has joined its workers.
+    static void end_expectation() { if (auto *s = active()) s->end_expectation(); }
 
     void flush() const
     {
@@ -53,7 +60,7 @@ public:
         const char *const scopes[] = {"eligible", "no_ctf", "volume", "tomo", "multiple_images",
                                       "padded", "premultiplied", "even_zernike", "magnification", "shape"};
         static_assert(sizeof(scopes)/sizeof(*scopes) == size_t(Scope::count), "scope labels");
-        put("version", 1);
+        put("version", 2);
         put("rank", rank);
         for (size_t i = 0; i < s.calls.size(); ++i) put(scopes[i], s.calls[i]);
         put("payload_bytes", store->payload_bytes());
@@ -66,6 +73,11 @@ public:
         put("different_size", s.different_size);
         put("compared", s.compared);
         put("mismatches", s.mismatches);
+        put("evicted", s.evicted);
+        put("evicted_bytes", s.evicted_bytes);
+        put("generations", s.generations);
+        put("entries", store->size());
+        put("max_payload_bytes", max_payload_bytes);
         put("complete", 1);
         const bool ok = !std::ferror(out);
         if (std::fclose(out) != 0 || !ok)

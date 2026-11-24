@@ -4,7 +4,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <cstddef>
 namespace acc_ctf_cache_key {
 
 enum Flag : uint32_t {
@@ -13,7 +12,9 @@ enum Flag : uint32_t {
 };
 using Key = std::array<uint64_t, 20>;
 constexpr size_t max_keys = 1024;
-constexpr size_t max_payload_bytes = 64 * 1024 * 1024;
+// Per follower. One late ribosome working grid is 47-67 MB; the cap must hold
+// at least two grids across a grid change (Q6/I52).
+constexpr size_t max_payload_bytes = size_t(512) * 1024 * 1024;
 enum class Scope { eligible, no_ctf, volume, tomo, multiple_images, padded, premultiplied, even_zernike, magnification, shape, count };
 inline Scope scope(bool ctf, bool volume, bool tomo, bool single, bool padded,
                    bool premultiplied, bool even_zernike, bool magnification, bool shape)

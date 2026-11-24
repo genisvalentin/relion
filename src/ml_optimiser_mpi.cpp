@@ -17,6 +17,7 @@
  * source code. Additional authorship citations may be added, but existing
  * author citations must be preserved.
  ***************************************************************************/
+#include "src/acc/acc_ctf_cache_job.h"
 #include "src/ml_optimiser_mpi.h"
 #include "src/ml_optimiser.h"
 #ifdef _CUDA_ENABLED
@@ -3934,6 +3935,7 @@ void MlOptimiserMpi::iterate()
 		}
 
 		expectation();
+		acc_ctf_cache::Job::end_expectation();
 #ifdef DEBUG
 		std::cerr << " finished expectation..." << std::endl;
 #endif

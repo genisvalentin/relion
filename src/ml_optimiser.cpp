@@ -31,6 +31,7 @@
         #define RCTOC(timer,label)
 #endif
 
+#include "src/acc/acc_ctf_cache_job.h"
 #include <sys/time.h>
 #include <stdio.h>
 #include <time.h>
@@ -3399,6 +3400,7 @@ void MlOptimiser::iterate()
         //	std::cerr << "DEBUG: doing pseudo gold standard" << std::endl;
 
         expectation();
+        acc_ctf_cache::Job::end_expectation();
 
 
         // Sjors & Shaoda Apr 2015

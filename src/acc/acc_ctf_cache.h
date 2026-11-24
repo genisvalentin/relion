@@ -22,30 +22,74 @@ struct Stats
     std::array<uint64_t, size_t(Scope::count)> calls{};
     uint64_t hits = 0, inserted = 0, raced = 0, key_cap = 0, byte_cap = 0;
     uint64_t allocation = 0, different_size = 0, compared = 0, mismatches = 0;
+    uint64_t evicted = 0, evicted_bytes = 0, generations = 0;
 };
 
+// Bounded, job-local store of immutable CTF coefficient arrays.
+//
+// Lifetime: a hit takes a reference under the mutex and copies after unlocking,
+// so an entry may be evicted by another worker while it is being read.
+// Eviction: when an insertion would exceed the key or byte cap, every entry not
+// used in the current generation (expectation) is dropped, oldest first, until
+// the new entry fits. Entries used in the current generation are never evicted,
+// so a working set larger than the cap falls back (counted), it does not thrash.
 class Store
 {
     struct Entry
     {
-        std::unique_ptr<const unsigned char[]> data;
+        std::shared_ptr<const unsigned char[]> data;
         size_t bytes;
+        uint64_t used;
     };
     const bool verify;
     Stats s;
     std::map<Key, Entry> entries;
     std::mutex mutex;
     size_t payload = 0;
+    uint64_t generation = 0;
+    uint64_t oldest = 0; // no entry has used < oldest
+
+    // Caller holds the mutex.
+    bool make_room(size_t bytes)
+    {
+        auto full = [&] { return entries.size() >= max_keys || bytes > max_payload_bytes - payload; };
+        if (!full()) return true;
+        if (bytes > max_payload_bytes) return false;
+        // Entries only become stale at end_expectation(), so a failed scan stays
+        // failed until then: `oldest` reaching `generation` makes later calls O(1).
+        for (; full(); ++oldest)
+        {
+            if (oldest >= generation) return false;
+            for (auto it = entries.begin(); it != entries.end() && full();)
+            {
+                if (it->second.used != oldest) { ++it; continue; }
+                payload -= it->second.bytes;
+                ++s.evicted;
+                s.evicted_bytes += it->second.bytes;
+                it = entries.erase(it);
+            }
+            if (!full()) break;
+        }
+        return true;
+    }
 
 public:
     explicit Store(bool verify = false) : verify(verify) {}
     // Inspect only after workers have joined.
     size_t payload_bytes() const { return payload; }
+    size_t size() const { return entries.size(); }
     const Stats &stats() const { return s; }
+
+    // Controlling thread, between expectations, after workers have joined.
+    void end_expectation()
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        ++generation;
+        s.generations = generation;
+    }
 
     void exclude(Scope scope)
     {
-        if (!verify) return;
         const std::lock_guard<std::mutex> lock(mutex);
         ++s.calls[size_t(scope)];
     }
@@ -53,65 +97,72 @@ public:
     template<class Producer>
     void fill(const Key &key, void *out, size_t bytes, Producer produce)
     {
-        const Entry *hit = nullptr;
+        std::shared_ptr<const unsigned char[]> hit;
         {
             const std::lock_guard<std::mutex> lock(mutex);
-            if (verify) ++s.calls[size_t(Scope::eligible)];
+            ++s.calls[size_t(Scope::eligible)];
             const auto it = entries.find(key);
-            if (it != entries.end() && it->second.bytes == bytes) hit = &it->second;
+            if (it != entries.end() && it->second.bytes == bytes)
+            {
+                hit = it->second.data;
+                it->second.used = generation;
+                if (!verify) ++s.hits;
+            }
         }
         if (hit)
         {
-            // Entries are immutable; no eviction, and the job outlives workers.
             if (verify)
             {
                 // Rebuild independently; if there is a mismatch use the fresh bytes.
                 produce();
-                const bool mismatch = std::memcmp(out, hit->data.get(), bytes) != 0;
+                const bool mismatch = std::memcmp(out, hit.get(), bytes) != 0;
                 const std::lock_guard<std::mutex> lock(mutex);
                 ++s.hits;
                 ++s.compared;
                 s.mismatches += mismatch;
             }
-            else std::memcpy(out, hit->data.get(), bytes);
+            else std::memcpy(out, hit.get(), bytes);
             return;
         }
 
         // Concurrent misses run independently. First insertion wins, other
         // callers keep fresh bytes. No producer runs under the mutex.
         produce();
+        std::shared_ptr<unsigned char[]> copy;
+        try
+        {
+            copy.reset(new unsigned char[bytes]);
+            std::memcpy(copy.get(), out, bytes);
+        }
+        catch (const std::bad_alloc &)
+        {
+            const std::lock_guard<std::mutex> lock(mutex);
+            ++s.allocation;
+            return;
+        }
         const std::lock_guard<std::mutex> lock(mutex);
-        const auto it = entries.lower_bound(key);
-        if (it != entries.end() && it->first == key)
+        auto it = entries.find(key);
+        if (it != entries.end())
         {
-            if (verify)
-            {
-                if (it->second.bytes == bytes) ++s.raced;
-                else ++s.different_size;
-            }
+            if (it->second.bytes == bytes) ++s.raced;
+            else ++s.different_size;
             return;
         }
-        if (entries.size() >= max_keys)
+        if (!make_room(bytes))
         {
-            if (verify) ++s.key_cap;
-            return;
-        }
-        if (bytes > max_payload_bytes - payload)
-        {
-            if (verify) ++s.byte_cap;
+            if (entries.size() >= max_keys) ++s.key_cap;
+            else ++s.byte_cap;
             return;
         }
         try
         {
-            std::unique_ptr<unsigned char[]> copy(new unsigned char[bytes]);
-            std::memcpy(copy.get(), out, bytes);
-            entries.emplace_hint(it, key, Entry{std::move(copy), bytes});
+            entries.emplace(key, Entry{std::move(copy), bytes, generation});
             payload += bytes;
-            if (verify) ++s.inserted;
+            ++s.inserted;
         }
         catch (const std::bad_alloc &)
         {
-            if (verify) ++s.allocation;
+            ++s.allocation;
         }
     }
 };

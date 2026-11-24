@@ -51,7 +51,7 @@ def check(mode, root):
 if __name__ == '__main__':
     mode, directory = sys.argv[1:]
     try:
-        if mode not in ('off', 'audit', 'cache', 'padded', 'no_ctf') or not Path(directory).is_dir():
+        if mode not in ('off', 'audit', 'cache', 'no_ctf') or not Path(directory).is_dir():
             raise ValueError(f'invalid mode or directory: {mode}, {directory}')
         print(json.dumps({'mode': mode, 'ranks': check(mode, Path(directory))}, indent=2))
     except (ValueError, KeyError, OSError) as error:

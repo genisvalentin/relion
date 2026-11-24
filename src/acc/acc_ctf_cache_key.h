@@ -1,10 +1,16 @@
 #ifndef ACC_CTF_CACHE_KEY_H_
 #define ACC_CTF_CACHE_KEY_H_
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <cstddef>
 namespace acc_ctf_cache_key {
+
+enum Flag : uint32_t {
+    PHASE_FLIPPED = 1u, ONLY_FLIP_PHASES = 2u, INTACT_FIRST_PEAK = 4u,
+    DAMPING = 8u, PADDING = 16u, PREMULTIPLIED = 32u, INTACT_AFTER_PEAK = 64u
+};
 using Key = std::array<uint64_t, 20>;
 constexpr size_t max_keys = 1024;
 constexpr size_t max_payload_bytes = 64 * 1024 * 1024;

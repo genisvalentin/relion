@@ -176,6 +176,10 @@ EMPIAR-10028 is the stronger candidate, and it samples finely enough to exercise
 
 Native CUDA MPI (`n3/j4`, no MPS, pad 1, unchanged 30 Å start/reference/mask from HA-30k; no experimental schedule switches). Exactly 50,000 distinct source images, including all prior 30,000 and 20,000 new ones (5,242,880,000 image bytes), deposited half-sets **25,061 / 24,939** preserved. Exit 0, **2,422.217 s**, 17 iterations; both half-maps verified. Corrected masked FSC **4.7588 Å (0.143) / 6.2227 Å (0.5)**; mean FSC shells 60–120 **0.06034**. Finest logged sampling **0.9375°**. This accepted baseline is the matched quality reference for future HA candidates; verify schedule engagement rather than assuming both angular caps will matter. Raw: `runs/EMPIAR-10097/baseline-50k-r1/`.
 
+## EMPIAR-10028 30k — combined S1/S2 transfer screen (quality fail)
+
+Same frozen 30k input, binary, mask/reference and MPI layout as the baseline; only `--maximum_angular_sampling 0.5 --auto_resol_angles --post_cc_maxsig` differed. The scoped cap was logged and the finest sampled angle changed from 0.234375° to 0.46875°. Both runs exited 0 with both half-maps. Wall **2803.133 → 2487.088 s (−11.3%)**, 29 → 27 iterations. Corrected masked candidate FSC **3.8091 / 4.9867 Å**: deltas **+0.02915 / +0.17492 Å** and mean FSC delta **−0.00942**. FSC 0.5 failed the **0.10 Å** limit; neither gate passed. The wrapper exited 1 for the quality gate, not MPI/refinement failure. No accepted speedup or default change. Raw: `runs/S1S2-ribosome-transfer/angle-0.5-r1/`.
+
 ## Setup experiments (track O, out of scope; information only)
 CUDA MPS let 2 follower processes overlap on the GPU (−25 %). 4 followers + MPS reached 137 s with code + S1 + S2, which shows the GPU still has idle capacity at the baseline layout. Not counted.
 

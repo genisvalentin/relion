@@ -870,6 +870,7 @@ void getFourierTransformsAndCtfs(long int part_id,
 				if (cache)
 				{
 					const auto box = uint64_t(baseMLO->image_full_size[optics_group]);
+					using namespace acc_ctf_cache_key;
 					const auto flags = DAMPING |
 						(baseMLO->ctf_phase_flipped ? PHASE_FLIPPED : 0u) |
 						(baseMLO->only_flip_phases ? ONLY_FLIP_PHASES : 0u) |

@@ -17,6 +17,7 @@ Work packages (Q/K/H/T/A/…) are tracked in [[02-Roadmap]]; measured results ar
 | I27 | Rank-1 accuracy estimation overhead | T1 in [[02-Roadmap]], `runs/T1-accuracy-repeat/` | Three matched pairs completed on `9ac12356`; exact same-input probes and all paired/pinned FSC gates pass. Accuracy median 12.074 → 7.460 s; wall median 236.930 → 236.015 s with mixed paired deltas. Keep opt-in; no wall-speedup credit or default change. Wider-input coverage remains unverified. |
 | I32 | EMPIAR-13510 transfer-fixture attempt | `testbed/runs/EMPIAR-13510/` | Aborted at user direction; no accepted baseline. |
 | I38 | Reduce CUDA fine-scoring projection stalls | Packed-texture candidate screened at `7c036996`, [[03-Results]] | Bitwise same-input scores, fallback, CUDA memcheck and six L2 pairs pass. Wall deltas mixed in both G3/L5; no repeatable gain, no L3 or promotion. Keep the candidate opt-in; isolated kernel timing remains unmeasured. |
+| I40 | Pilot bounded exact-key CTF reuse (Q6) | `wp/Q6-ctf-cache`, [[F16-Particle-FT-Cache]] | Opt-in only; follower/job-local immutable coefficients, byte/key caps and uncached fallback. Verify hits and exclusions on native CUDA, compare hit payloads against fresh calculations, and require paired pinned L3 wall and both FSC checks before crediting a gain. |
 
 ## Fixed / mitigated
 | code | issue | resolution | verified by |

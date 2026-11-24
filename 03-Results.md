@@ -250,6 +250,10 @@ Native `opt/int2`, same pad-1 sub200 L5 command (`j4`), six profiled launches pe
 
 Three interleaved unprofiled pairs per regime (sub1000, j4) gave median paired wall changes of **−1.02% G3** and **−0.50% L5**, with mixed signs in both regimes. No repeatable wall gain established; isolated kernel duration and full MPI L3 FSC were not measured. No default change or credited speedup. Raw: `runs/I38-fine-tex2/{REPORT.md,parity.ETs1Ot/,timing.YGeKWc/}`.
 
+## Q5-3 — pageable Fourier readback trace baseline (I43)
+
+Reanalyzed existing `runs/Q5-translation-reuse/{G3,L5}/trace/off/trace.sqlite` (sub200, j4, pad 1). The CUDA D2H size buckets consistent with the `d_Fimg` half-grid shape contained **400 pageable copies per regime** (two per image), **23,712 B** in G3 and **108,896 B** in L5. Each DMA record joined to `cudaMemcpyAsync` by correlation ID, followed by `cudaStreamSynchronize` as the next CUDA API on the same thread. Median host **copy-call plus following wait** was **95.531 µs G3 / 79.500 µs L5**; median DMA duration was **2.976 / 17.217 µs**. The intervals measure different things: the host call can wait for earlier GPU work and worker intervals can overlap. Size and API sequence identify candidate transfers, not instrumented call-site ground truth. Use this as a baseline for the three-mode readback pilot, not as staging or achievable wall savings.
+
 ## Setup experiments (track O, out of scope; information only)
 CUDA MPS let 2 follower processes overlap on the GPU (−25 %). 4 followers + MPS reached 137 s with code + S1 + S2, which shows the GPU still has idle capacity at the baseline layout. Not counted.
 

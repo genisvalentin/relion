@@ -208,6 +208,10 @@ Read-only reanalysis of the sub200, single-process `j4`, pad-1 G3/L5 Nsight Syst
 
 Fine diff2 is the first local-search counter target: 166 of 200 L5 launches had 8 blocks × 256 threads and accounted for 20.715 ms of fine diff2 activity. That is fewer blocks than the GPU's 24 SMs, but geometry alone cannot establish the limiting resource. The all-kernel interval union occupied 27.4% of the L5 kernel span (83.7% on G3), so local kernel activity shares should not be interpreted as attainable wall savings. No candidate code or speedup; profile representative L5 launches before choosing a design.
 
+### L5 hardware counters (I38)
+
+Native `opt/int2`, same pad-1 sub200 L5 command (`j4`), six profiled launches per kernel. All fine launches matched `<true,false,256,7>` with 8 × 256 threads (eight blocks of 256); both tiled controls used a 107 × 8 grid with 128 threads/block. Median fine achieved occupancy **16.6%**, DRAM throughput **2.26% of peak**. Median issue-normalized stall ratios: long scoreboard **3.724**, barrier **0.617**, short scoreboard **0.315**. Tiled BP/wavg achieved medians **82.7% / 76.5%** occupancy; they are geometry controls, not equivalent work. This supports investigating latency hiding and identifying the L1TEX dependency, not a bandwidth-saturation diagnosis or a barrier-first patch. Long scoreboard can include texture, global or local memory dependencies; aggregates cannot identify the instruction. SASS sampling is queued. Replay timings are not performance benchmarks. Raw: `runs/I38-local-counters/`.
+
 ## Setup experiments (track O, out of scope; information only)
 CUDA MPS let 2 follower processes overlap on the GPU (−25 %). 4 followers + MPS reached 137 s with code + S1 + S2, which shows the GPU still has idle capacity at the baseline layout. Not counted.
 

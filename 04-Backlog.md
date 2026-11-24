@@ -18,6 +18,7 @@ Work packages (Q/K/H/T/A/…) are tracked in [[02-Roadmap]]; measured results ar
 | I32 | EMPIAR-13510 transfer-fixture attempt | `testbed/runs/EMPIAR-13510/` | Aborted at user direction; no accepted baseline. |
 | I38 | Reduce CUDA fine-scoring projection stalls | Packed-texture candidate screened at `7c036996`, [[03-Results]] | Bitwise same-input scores, fallback, CUDA memcheck and six L2 pairs pass. Wall deltas mixed in both G3/L5; no repeatable gain, no L3 or promotion. Keep the candidate opt-in; isolated kernel timing remains unmeasured. |
 | I42 | Qualify combined Q5 correctness fixes I14 and I16 | `wp/Q5-correctness` (`d85bcfdf`), `runs/Q5-correctness/` | Only the two fixes over `857f12cf`; keep Q6 and workspace opt-ins out of the candidate run. Qualification runner launched (`qualification.log`): fresh native build, matched workspace-off Q5 control/fixed beta-gal L3, pinned-baseline FSC check, and the three I16 branch smokes. No verdict yet. No speedup credit. |
+| I43 | Identify a lifetime-safe first pinned-host slice (Q5-3) | `wp/Q5-correctness`; `utilities_impl.h:383–389`, `acc_ptr.h:1350–1402` | Do not pin all `AccPtr` buffers: raw-image staging enqueues H2D then leaves scope without waiting; the current owned host path frees on destruction. Pinning makes source lifetime explicit. Audit narrow staging candidates and their stream retirement, fallback and teardown; no implementation or throughput claim yet. |
 
 ## Fixed / mitigated
 | code | issue | resolution | verified by |

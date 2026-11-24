@@ -6,6 +6,8 @@ Read this with the owning issue. Its work package selects fixture, recipe, base/
 
 **Fixtures:** [[FIX-BG-L2]] (regime subsets), [[FIX-BG-L3]] (primary code accounting), [[FIX-RIB-30K]] and [[FIX-HA-50K]] (transfer, only where the tested path engages). Historical attempts are in [[EXP-FIXTURES]]. Set `TMPDIR` to disk-backed testbed/assigned scratch; set `LD_LIBRARY_PATH=/opt/cuda/current/lib64:${LD_LIBRARY_PATH:-}` for these saved CUDA builds. Pinned code-only layout is n3/j4, no MPS, baseline flags; serial L2 uses j4 unless the issue calls out a separate coverage case.
 
+## Available tests
+
 | Test ID | Entry point / recipe relative to testbed | Completion and scoring |
 |---|---|---|
 | L0-POSTERIOR | `phaseM/h0/README.md` and `phaseM/h0/selfcheck.py` | Pose smoke is not calibrated posterior coverage. See [[I07]] and [[POL-GATES]] before using any M gate. |
@@ -18,3 +20,5 @@ Read this with the owning issue. Its work package selects fixture, recipe, base/
 **Lock order:** heavy builds and scored benchmarks take `/tmp/relion-opt-build-or-bench.lock` first (e.g. `flock /tmp/relion-opt-build-or-bench.lock …`); GPU work uses `gpu_lock.sh` inside that lock. Do not bypass busy detection or time concurrent builds/CPU-heavy jobs. Keep lock wait out of wall timing. Existing helpers may already acquire the GPU lock; do not acquire it twice. Use `cuobjdump`, Compute Sanitizer, Nsight Systems/Compute and `tools/README.md` as applicable; diagnostic/profile runs are not scored timing. Preserve separate refinement, postprocess and scorer exits; `L3.sh` and the L2 wrappers printing `EXIT_CODE` does not guarantee the shell’s exit is the child’s exit.
 
 **Add a new test:** specify the missing coverage in the issue, and keep first-use diagnostics in the experiment. Add a stable test ID here only after recording the reusable launcher, fixture, expected artifacts, scorer and qualification; update the protocol version if semantics change. Do not rewrite an old receipt to point to a revised test. See [[Experiment-template]] and [[POL-GATES]].
+
+See [[POL-INTEGRATION]] when a measured local speedup does not change full-refinement wall time.

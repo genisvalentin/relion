@@ -21,9 +21,9 @@ test_ids: []
 
 ## Rationale
 
-Q5 removed the first sync/copy batch. The remaining runtime inventory has different lifetime and dispatch risks.
+[[Q5]] removed the first sync/copy batch. The remaining runtime inventory has different lifetime and dispatch risks.
 
-Original roadmap scope: remaining Q5 items: pinned host buffers, persistent device workspace, CTF arrays on the GPU, I14/I16/I17.
+Scope: remaining [[Q5]] items: pinned host buffers, persistent device workspace, CTF arrays on the GPU, [[I14]]/[[I16]]/[[I17]].
 
 ## Designs
 

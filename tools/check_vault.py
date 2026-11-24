@@ -126,13 +126,36 @@ for id,m in exps.items():
     if args.testbed:
         for pin in m.get('artifact_paths',[]):
             check(not Path(pin).is_absolute() and (args.testbed/pin).exists(),f'{id}: missing artifact {pin}')
+def bases_shape(text):
+    """Read just the filter/view shape from JSON or Obsidian's block YAML output."""
+    if text.lstrip().startswith('{'):
+        return json.loads(text)
+    sections = re.split(r'^(filters|views):\s*$', text, flags=re.M)
+    parsed = dict(zip(sections[1::2], sections[2::2]))
+    if 'filters' not in parsed or 'views' not in parsed:
+        raise ValueError('expected block filters and views')
+    conjunction = bool(re.search(r'^  and:\s*\n    - ', parsed['filters'], re.M))
+    views = []
+    for block in re.split(r'(?=^  - type: )', parsed['views'], flags=re.M):
+        kind = re.search(r'^  - type: (.*)$', block, re.M)
+        if kind:
+            name = re.search(r'^    name: (.*)$', block, re.M)
+            order = re.search(r'^    order:\s*\n      - ', block, re.M)
+            views.append({'type': scalar(kind[1]), 'name': scalar(name[1]) if name else None,
+                          'order': bool(order)})
+    return {'filters': {'and': conjunction}, 'views': views}
+
 for p in (root/'Views').glob('*.base'):
-    obj=json.loads(p.read_text())  # Generated as JSON, a YAML subset accepted by Bases.
+    try:
+        obj = bases_shape(p.read_text())
+    except ValueError as exc:
+        errors.append(f'{p.name}: {exc}')
+        continue
     check(bool(obj.get('filters',{}).get('and')),f'{p.name}: missing folder/type filters')
     names=[]
     for v in obj.get('views',[]):
         names.append(v['name'])
-        check(v.get('type')=='table' and v.get('order'),f'{p.name}: invalid view shape')
+        check(v.get('type')=='table' and v.get('name') and v.get('order'),f'{p.name}: invalid view shape')
     check(bool(names) and len(names)==len(set(names)),f'{p.name}: missing/duplicate view')
 check(json.loads((root/'.obsidian/core-plugins.json').read_text()).get('bases') is True, 'Bases disabled')
 if args.testbed:

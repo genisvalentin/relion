@@ -53,9 +53,11 @@ One canonical target per historical ID. Some umbrella IDs have additional succes
 | `F25-S2` | [[A6]] |
 | `F25-S3` | [[A7]] |
 | `F25-S4` | [[I22]] |
+| `G0-graph-admission` | [[I22]] |
 | `F25-S5` | [[Q1]] |
 | `F26` | [[B0]] |
 | `F26-C4` | [[B4]] |
+| `B4-quantized-storage` | [[B4]] |
 | `F27` | [[T1]] |
 | `F28` | [[D1]] |
 | `F29` | [[A6-BIN]] |

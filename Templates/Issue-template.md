@@ -32,4 +32,4 @@ Candidate, alternatives, invariants, fallback and trade-offs. Link shared design
 Owner, immutable base/control, dispatch boundaries and paths, steps, dependencies and clear conditions. Select environment fixture/test IDs. Specify scope, metrics, acceptance, and stop/reopen rules.
 
 ## Evidence and decision
-Links to experiment records, resulting decision and why. Integrated/released only when backed by exact Git and release records.
+Links to experiment records, resulting decision and why. Apply [[POL-INTEGRATION]]: a confirmed local win is eligible for integration even without a wall-clock win; state any concrete reason to keep it opt-in. Integrated/released only when backed by exact Git and release records.

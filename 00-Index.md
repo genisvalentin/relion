@@ -8,6 +8,7 @@
 - [[04-Backlog]] — live issue list and ready/blocked/closed views.
 - [[03-Results]] — historical evidence and future comparison ledger.
 - [[05-Test-Environment]] — subagent launch and scoring guide; [[POL-GATES]] for the pinned rules.
+- [[POL-INTEGRATION]] — measured kernel or stage wins can justify merging even when full-refinement wall time is flat.
 - [[01-Architecture]] — RELION execution context; source citations there are baseline observations, not live task status.
 - [[REL-v1]] — historical release scope and metrics; no new release created by migration.
 - [[Legacy-IDs]] · [[Archive]] — source history, redirects and superseded approaches.

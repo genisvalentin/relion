@@ -28,6 +28,10 @@ When both forced paths are useful in different measured scopes, an online select
 
 Use the two ready lanes and single-owner descriptor contract in [[A2]]. First eligible ready work can launch; if both lanes are ready, compare expected useful cost and bound the age of sparse groups. Use local slot credits and never wait for a full group if useful single-particle work can launch. Prepare immutable host descriptors for the next batch while the current submission runs. Do not put live particle state on two streams or cross an expectation/assignment lifetime without a proven retirement contract.
 
+### Cross-series implementation contract
+
+Route on ready valid pairs per issued tile, measured reuse and oldest-job wait. Never change a local center, shift grid or significant-parent list to fill a batch. Drain short assignments on the qualified direct or single-particle route; test that no particle commits weighted sums twice.
+
 ## Work package
 
 - **Prerequisites:** [[A3-SINGLE]] and [[A3]] supply same-mode forced comparisons and qualified paths, plus [[A2]]'s grouping/lifetime interface through the shared scorer. If there is no evidence that dynamic selection or overlap can add value, close or park this issue instead of wiring a hybrid by default.

@@ -4,4 +4,6 @@
 
 New issue: use [[Issue-template]]; add a legacy pointer if replacing a historical ID. `tracking` = non-dispatchable portfolio. `ready` = actionable handoff, not permission to allocate compute. `closed` = decision recorded, not necessarily shipped. Assigned agents update their own issue and evidence records; the integrator owns releases.
 
+For the coordinated scoring work, start at [[02-Roadmap#Scoring portfolio — decision sequence against K1–K3]]. The issue records distinguish standalone entry gates from cross-particle integration requirements; no performance decision was closed by the design update.
+
 ![[Issues.base]]

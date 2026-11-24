@@ -29,6 +29,10 @@ A single particle still exposes a matrix of shifts against views. Test that narr
 
 Keep the current worker, coarse score mapping and weight/fine consumers. Compare the real contraction `Yr·Pr + Yi·Pi` as two real products or one real product packed along the reduction dimension; do not compute the unused imaginary result. Preserve the production CTF cutoff/scale rules, per-shift image norm, weighted reference norm, high-frequency score seed, absolute minimum and texture coordinate semantics. Retain full-FP32 operands in the parity control (TF32 is not that control). Compare bounded materialized view panels with streamed projection where practical; treat a qualified [[K3]] library arm as a separate reuse control, not as a prerequisite or precision fallback. Do not write a whole output plane for each streamed pixel panel just to make the GEMM fit.
 
+### Cross-series implementation contract
+
+Expose logical view/shift IDs and pixel extent independently of tile capacity. Start with complete non-CC Cartesian scores. A future [[E1]] shell tile must be able to return partial contributions without treating them as completed scores; do not build checkpoint machinery into this first comparison.
+
 ## Work package
 
 - **Test environment:** [[05-Test-Environment]] · [[FIX-BG-L2]] · [[05-Test-Environment#Available tests]]. `L2-G3` is the initial global target and `L2-L5` is a local/fallback control. Use the integrated replay published by [[I21]] and accepted by [[I23]]; the legacy replay is not a substitute.

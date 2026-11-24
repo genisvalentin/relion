@@ -270,6 +270,10 @@ Reanalyzed existing `runs/Q5-translation-reuse/{G3,L5}/trace/off/trace.sqlite` (
 
 Native CUDA `dd600ae2`: G3/L5 sub200 masked and unmasked readback bytes matched the original in reused pageable and pinned modes; forced cap fallback was observed at both sites. The CUDA unit passed Compute Sanitizer memcheck (zero errors). The matched-image reconstruction fixture exercised the third production branch: each mode passed **189,042** readback comparisons, including **4,501** reconstruction readbacks, with no fallback on these parity runs. This is a byte-parity diagnostic, not a standard L3 FSC or timing result. Interleaved unprofiled G3/L5 timing queued. Raw: `runs/Q5-fourier-readback/{smoke.qQcFH7,reconstruct.SBUlS3,timing-launch.log}`.
 
+### Q5-3 three-mode L2 timing verdict
+
+Same native Release executable (`dd600ae2`), sub1000, j4, six interleaved timed blocks per regime after warmups; all 36 scored jobs completed. Median **launcher wall** for transient pageable / reused pageable / reused pinned was **11.936 / 11.529 / 11.636 s** on G3 and **8.415 / 8.303 / 8.497 s** on L5. Based on matched blocks rather than a ratio of medians, reused pageable vs transient was **−3.23% G3 / +1.18% L5**; pinned vs reused pageable was **+1.24% G3 / +2.07% L5**, with mixed signs. The G3 reuse signal did not generalize to L5; no evidence that pinning adds a wall gain. No matched copy+wait profiling across modes or standard L3 final-map gate run; no default change or speedup credit. Raw: `runs/Q5-fourier-readback/timing.wxB8Zo/wall.json`.
+
 ## Setup experiments (track O, out of scope; information only)
 CUDA MPS let 2 follower processes overlap on the GPU (−25 %). 4 followers + MPS reached 137 s with code + S1 + S2, which shows the GPU still has idle capacity at the baseline layout. Not counted.
 

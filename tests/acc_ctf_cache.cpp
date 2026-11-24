@@ -57,7 +57,7 @@ int keeps_existing_keys_at_capacity()
     return 0;
 }
 
-int payload_at_limit_falls_back_without_evicting()
+int payload_at_limit_falls_back_without_evicting_current_generation()
 {
     Store cache;
     unsigned char small = 0;
@@ -71,6 +71,145 @@ int payload_at_limit_falls_back_without_evicting()
     out.back() = 0;
     cache.fill(Key{}, out.data(), out.size(), [&] { ++produced; });
     CHECK(produced == 2 && out.back() == 123);
+    return 0;
+}
+
+// Payload chunk: four fill the byte cap exactly.
+static const size_t quarter = max_payload_bytes / 4;
+
+int evicts_stale_generations_oldest_first_and_keeps_used_entries()
+{
+    Store cache;
+    std::vector<unsigned char> out(quarter);
+    unsigned produced = 0;
+    // Producer writes the key number; out[0] == k after either a hit or a rebuild.
+    auto put = [&](uint64_t k) {
+        std::fill(out.begin(), out.end(), 0);
+        cache.fill(Key{k}, out.data(), out.size(), [&] { ++produced; std::fill(out.begin(), out.end(), uint8_t(k)); });
+        return out[0] == k && out.back() == k;
+    };
+    CHECK(put(1)); CHECK(put(2));              // generation 0
+    cache.end_expectation();
+    CHECK(put(3));                          // generation 1
+    CHECK(put(2));      // hit: key 2 now used in generation 1
+    cache.end_expectation();
+    CHECK(put(3));      // generation 2: key 3 used
+    CHECK(cache.payload_bytes() == 3 * quarter && produced == 3);
+    CHECK(put(4)); CHECK(cache.stats().evicted == 0); // fits exactly (4 quarters)
+    CHECK(put(5));                          // must evict exactly one: key 1 (generation 0) only
+    CHECK(cache.stats().evicted == 1 && cache.stats().evicted_bytes == quarter && cache.size() == 4);
+    CHECK(put(1)); CHECK(produced == 6); // key 1 was evicted and is rebuilt...
+    // ...which forces key 2 (generation 1, oldest remaining) out, not key 3 (generation 2).
+    CHECK(cache.stats().evicted == 2);
+    const auto before = produced;
+    CHECK(put(3)); CHECK(produced == before);
+    CHECK(put(2)); CHECK(produced == before + 1);
+    CHECK(cache.stats().byte_cap == 1 && cache.stats().evicted == 2); // all current: fallback, no eviction
+    CHECK(put(2)); CHECK(produced == before + 2);
+    CHECK(cache.payload_bytes() == 4 * quarter);
+    return 0;
+}
+
+int key_cap_evicts_stale_entries()
+{
+    Store cache;
+    unsigned char out = 0;
+    unsigned produced = 0;
+    auto produce = [&] { ++produced; out = 9; };
+    for (size_t i = 0; i < max_keys; ++i) cache.fill(Key{i}, &out, 1, produce);
+    cache.fill(Key{max_keys}, &out, 1, produce);
+    CHECK(cache.stats().key_cap == 1 && cache.stats().evicted == 0);
+    cache.end_expectation();
+    cache.fill(Key{0}, &out, 1, produce);            // hit, now current
+    CHECK(produced == max_keys + 1);
+    cache.fill(Key{max_keys}, &out, 1, produce);     // evicts one stale key (not key 0)
+    CHECK(cache.stats().evicted == 1 && cache.size() == max_keys);
+    cache.fill(Key{0}, &out, 1, produce);
+    CHECK(produced == max_keys + 2);
+    return 0;
+}
+
+int readers_survive_concurrent_eviction()
+{
+    Store cache;
+    const size_t n = quarter;
+    std::vector<unsigned char> seed(n, 7);
+    cache.fill(Key{0}, seed.data(), n, [] {});
+    cache.end_expectation(); // key 0 is stale and the first eviction victim
+    std::atomic<bool> stop{false};
+    std::atomic<unsigned> bad{0}, reads{0};
+    auto reader = [&] {
+        std::vector<unsigned char> out(n);
+        while (!stop.load())
+        {
+            cache.fill(Key{0}, out.data(), n, [&] { std::fill(out.begin(), out.end(), 7); });
+            if (out.front() != 7 || out.back() != 7) ++bad;
+            ++reads;
+        }
+    };
+    std::thread r1(reader), r2(reader);
+    while (reads.load() < 4) std::this_thread::yield();
+    std::vector<unsigned char> big(n, 1);
+    // Fill the cap with current entries until key 0 is evicted, while readers run.
+    for (uint64_t k = 1; k <= 8 && cache.stats().evicted == 0; ++k)
+    {
+        cache.end_expectation();
+        cache.fill(Key{k}, big.data(), n, [] {});
+    }
+    for (unsigned i = 0; i < 200; ++i) std::this_thread::yield();
+    stop = true;
+    r1.join(); r2.join();
+    CHECK(bad == 0 && reads > 4 && cache.stats().evicted > 0);
+    return 0;
+}
+
+int hit_reference_outlives_eviction_of_its_entry()
+{
+    // Verify mode runs the producer between taking the hit reference and reading it.
+    // The producer evicts that very entry; ASan reports a use-after-free if the
+    // reference does not keep the bytes alive.
+    Store cache(true);
+    std::vector<unsigned char> out(quarter, 5), big(quarter, 1);
+    cache.fill(Key{0}, out.data(), quarter, [] {});
+    uint64_t next = 1;
+    cache.fill(Key{0}, out.data(), quarter, [&] {
+        while (cache.size() && cache.stats().evicted == 0)
+        {
+            cache.end_expectation();
+            cache.fill(Key{next++}, big.data(), quarter, [] {});
+        }
+        std::fill(out.begin(), out.end(), 5);
+    });
+    const auto &st = cache.stats();
+    CHECK(st.evicted >= 1 && st.compared == 1 && st.mismatches == 0);
+    unsigned produced = 0;
+    cache.fill(Key{0}, out.data(), quarter, [&] { ++produced; });
+    CHECK(produced == 1); // key 0 really was evicted (miss + verify-mode insert)
+    return 0;
+}
+
+int ribosome_like_grid_churn_has_no_cap_bypass()
+{
+    // 30 iterations; the working grid (308 keys/follower) changes most iterations and
+    // grows to ~67 MB, mimicking EXP-I47. Two full grids must fit across a change.
+    Store cache;
+    const size_t keys = 308;
+    std::vector<unsigned char> out;
+    unsigned grid = 0;
+    for (int iter = 0; iter < 30; ++iter)
+    {
+        if (iter < 4 || iter % 2 == 1) ++grid;              // frequent grid changes
+        const size_t bytes = std::min<size_t>(217600, 2048 + iter * 7600); // up to ~67 MB per grid
+        out.assign(bytes, 0);
+        for (int pass = 0; pass < 3; ++pass)                 // several particles share a key
+            for (size_t k = 0; k < keys; ++k)
+                cache.fill(Key{grid, k, bytes}, out.data(), bytes, [&] { out[0] = uint8_t(k); });
+        cache.end_expectation();
+    }
+    const auto &st = cache.stats();
+    CHECK(st.byte_cap == 0 && st.key_cap == 0 && st.allocation == 0);
+    CHECK(st.hits == 2 * st.inserted && st.evicted > 0);
+    CHECK(cache.payload_bytes() <= max_payload_bytes);
     return 0;
 }
 
@@ -171,8 +310,9 @@ int job_is_opt_in_and_releases_all_entries()
 int main()
 {
     const int keys = keeps_existing_keys_at_capacity();
-    const int bytes = payload_at_limit_falls_back_without_evicting();
+    const int bytes = payload_at_limit_falls_back_without_evicting_current_generation();
     return copies_immutable_bytes_and_keys_are_exact() || keys || bytes || concurrent_misses_both_run_without_producer_lock() ||
         allocation_failure_leaves_fresh_bytes_and_can_retry() ||
-        job_is_opt_in_and_releases_all_entries();
+        job_is_opt_in_and_releases_all_entries() || evicts_stale_generations_oldest_first_and_keeps_used_entries() ||
+        key_cap_evicts_stale_entries() || readers_survive_concurrent_eviction() || hit_reference_outlives_eviction_of_its_entry() || ribosome_like_grid_churn_has_no_cap_bypass();
 }

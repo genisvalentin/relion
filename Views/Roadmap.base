@@ -1,0 +1,60 @@
+{
+  "filters": {
+    "and": [
+      "file.inFolder(\"Issues\")",
+      "file.ext == \"md\"",
+      "note.type == \"issue\""
+    ]
+  },
+  "views": [
+    {
+      "type": "table",
+      "name": "Milestones",
+      "order": [
+        "file.name",
+        "note.title",
+        "note.state",
+        "note.decision",
+        "note.priority",
+        "note.milestone",
+        "note.blocked_by",
+        "note.owner"
+      ],
+      "filters": "note.state != \"closed\"",
+      "groupBy": {
+        "property": "note.milestone",
+        "direction": "ASC"
+      }
+    },
+    {
+      "type": "table",
+      "name": "Now",
+      "order": [
+        "file.name",
+        "note.title",
+        "note.state",
+        "note.decision",
+        "note.priority",
+        "note.milestone",
+        "note.blocked_by",
+        "note.owner"
+      ],
+      "filters": "note.milestone == \"now\" and note.state != \"closed\""
+    },
+    {
+      "type": "table",
+      "name": "Next",
+      "order": [
+        "file.name",
+        "note.title",
+        "note.state",
+        "note.decision",
+        "note.priority",
+        "note.milestone",
+        "note.blocked_by",
+        "note.owner"
+      ],
+      "filters": "note.milestone == \"next\" and note.state != \"closed\""
+    }
+  ]
+}

@@ -1,0 +1,85 @@
+{
+  "filters": {
+    "and": [
+      "file.inFolder(\"Issues\")",
+      "file.ext == \"md\"",
+      "note.type == \"issue\""
+    ]
+  },
+  "views": [
+    {
+      "type": "table",
+      "name": "All issues",
+      "order": [
+        "file.name",
+        "note.title",
+        "note.state",
+        "note.decision",
+        "note.priority",
+        "note.milestone",
+        "note.blocked_by",
+        "note.owner"
+      ]
+    },
+    {
+      "type": "table",
+      "name": "Ready",
+      "order": [
+        "file.name",
+        "note.title",
+        "note.state",
+        "note.decision",
+        "note.priority",
+        "note.milestone",
+        "note.blocked_by",
+        "note.owner"
+      ],
+      "filters": "note.state == \"ready\" and note.blocked_by.isEmpty()"
+    },
+    {
+      "type": "table",
+      "name": "Active",
+      "order": [
+        "file.name",
+        "note.title",
+        "note.state",
+        "note.decision",
+        "note.priority",
+        "note.milestone",
+        "note.blocked_by",
+        "note.owner"
+      ],
+      "filters": "note.state == \"active\" or note.state == \"review\""
+    },
+    {
+      "type": "table",
+      "name": "Dependency review",
+      "order": [
+        "file.name",
+        "note.title",
+        "note.state",
+        "note.decision",
+        "note.priority",
+        "note.milestone",
+        "note.blocked_by",
+        "note.owner"
+      ],
+      "filters": "note.state != \"closed\" and !note.blocked_by.isEmpty()"
+    },
+    {
+      "type": "table",
+      "name": "Decisions",
+      "order": [
+        "file.name",
+        "note.title",
+        "note.state",
+        "note.decision",
+        "note.priority",
+        "note.milestone",
+        "note.blocked_by",
+        "note.owner"
+      ],
+      "filters": "note.state == \"closed\""
+    }
+  ]
+}

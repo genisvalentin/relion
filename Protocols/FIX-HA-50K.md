@@ -1,0 +1,3 @@
+# FIX-HA-50K — EMPIAR-10097 frozen HA subset
+
+Accepted 50,000-particle internal fixture. Testbed-relative `runs/EMPIAR-10097/baseline-50k-r1/` contains frozen command, inputs/outputs and postprocess references. Keep the original half-set assignment, mask, reference and fresh 30 Å start. The saved run reached 0.9375°; acceptance of the fixture does not show an angular cap engaged. For a new experiment build a fresh matched control from the saved command, pin resolved files and postprocessing, and do not use beta-gal hard-coded postprocessing. See [[EXP-FIXTURES]], [[05-Test-Environment]], [[POL-GATES]].

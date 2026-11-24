@@ -113,6 +113,12 @@ Opt-in diagnostic `8736155e`, native sm_89 MPI, pinned beta-gal L3. The producer
 
 Corrected masked FSC **3.0097 / 3.4938 Å**, deltas **+0.00106 / −0.00134 Å** versus pinned baseline. Both 0.10 Å limits and the historical strict check passed. No production cache or performance claim. Raw: `runs/Q6-ctf-parity/qualification.0JUlS0/`.
 
+## Q6 — bounded cache warm screen (I40)
+
+Same native sm_89 binary, opt-in bounded exact-key cache (implementation `dd645d20`), pinned beta-gal MPI. Both-follower diagnostic verified **152 cache-hit payloads byte-for-byte** against fresh calculation. All **200** no-CTF smoke calls bypassed the cache; the byte-parity audit forced recomputation when both switches were set. Padded bypass verified on host only.
+
+One unscored warm pair completed with all four half-maps. Wall **234.5 → 227.0 s (−3.2%)**; summed expectation **190.7 → 184.2 s**. Cache-on vs same-binary off: corrected masked FSC Δ **+0.00017 / −0.00012 Å**; both 0.10 Å limits and strict gate passed, also versus pinned baseline. Three alternating scored pairs pending; no repeatable wall improvement or default change claimed. Raw: `runs/Q6-ctf-cache/qualification.kO3T42/`.
+
 ## Q6 — 2D CTF cache checkpoint screen
 
 `runs/Q6-ctf-screen/{screen.py,C1.json}` replayed the model-size remap and exact-grid keys over **90,020** serialized C1 checkpoint particle records. The six input CTF metadata fields were unchanged at STAR precision. One retained grid per particle yielded **25%** modeled hits and **722 MiB** peak combined RFLOAT array payload; retaining every visited key yielded **45%** and **3,741 MiB**. Cache metadata and transient storage are excluded. These are offline checkpoint estimates, not actual L3 hit rate or time saved; the screen omits the unnumbered final pass and does not validate CTF equivalence or runtime input bits. Measure live result grids and CTF time before allocating a general cache.

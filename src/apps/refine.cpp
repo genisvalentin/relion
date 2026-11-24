@@ -19,6 +19,7 @@
  ***************************************************************************/
 
 #include <src/ml_optimiser.h>
+#include "src/acc/acc_ctf_cache_job.h"
 
 /**************************************************************************
 		Main
@@ -36,7 +37,9 @@ int main(int argc, char **argv)
 		optimiser.initialise();
 
 		// Do the real work
+		acc_ctf_cache::Job cache(0);
 		optimiser.iterate();
+		cache.flush();
 	}
 	catch (RelionError XE)
 	{

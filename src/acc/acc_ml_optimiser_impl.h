@@ -2,6 +2,8 @@
 #include "src/acc/cuda/cuda_kernels/diff2_coarse_tiled.cuh"
 #endif
 #include "src/acc/acc_stage_timer.h"
+#include "src/acc/acc_ctf_cache_job.h"
+#include "src/acc/acc_ctf_cache_key.h"
 static omp_lock_t global_mutex;
 
 #ifdef _SYCL_ENABLED
@@ -556,14 +558,14 @@ void getFourierTransformsAndCtfs(long int part_id,
             baseMLO->particle_diameter / (2. * my_pixel_size);
 
         // ------------------------------------------------------------------------------------------
-        
+
         // We are now done with the unmasked image used for reconstruction.
         // Now make the masked image used for alignment and classification.
 
         if (is_helical_segment)
         {
             CTIC(accMLO->timer,"applyHelicalMask");
-            
+
             // download img...
             d_img.cpToHost();
             d_img.streamSync();
@@ -781,6 +783,21 @@ void getFourierTransformsAndCtfs(long int part_id,
 		CTOC(accMLO->timer,"powerClass");
 
 		Fctf.resize(Fimg);
+
+		auto *cache = acc_ctf_cache::active();
+		if (cache)
+		{
+			const auto &obs = baseMLO->mydata.obsModel;
+			using acc_ctf_cache_key::Scope;
+			const auto reason = acc_ctf_cache_key::scope(baseMLO->do_ctf_correction, accMLO->dataIs3D,
+				op.is_tomo, sp.nr_images == 1, baseMLO->do_ctf_padding, ctf_premultiplied,
+				obs.hasEvenZernike, obs.hasMagMatrices, ZSIZE(Fctf) == 1 && NSIZE(Fctf) == 1 &&
+				XSIZE(Fctf) > 0 && YSIZE(Fctf) > 0);
+			if (reason != Scope::eligible)
+			{
+				cache = nullptr;
+			}
+		}
 		// Now calculate the actual CTF
 		if (baseMLO->do_ctf_correction)
 		{
@@ -844,8 +861,30 @@ void getFourierTransformsAndCtfs(long int part_id,
                         DIRECT_A2D_ELEM(baseMLO->exp_metadata, op.metadata_offset, METADATA_CTF_PHASE_SHIFT),
                         -1.);
 
-				ctf.getFftwImage(Fctf, baseMLO->image_full_size[optics_group], baseMLO->image_full_size[optics_group], my_pixel_size,
-                                                 baseMLO->ctf_phase_flipped, baseMLO->only_flip_phases, baseMLO->intact_ctf_first_peak, true, baseMLO->do_ctf_padding);
+				auto produce = [&] {
+					ctf.getFftwImage(Fctf, baseMLO->image_full_size[optics_group], baseMLO->image_full_size[optics_group], my_pixel_size,
+						baseMLO->ctf_phase_flipped, baseMLO->only_flip_phases, baseMLO->intact_ctf_first_peak, true, baseMLO->do_ctf_padding);
+				};
+
+				if (cache)
+				{
+					const auto box = uint64_t(baseMLO->image_full_size[optics_group]);
+					const auto flags = DAMPING |
+						(baseMLO->ctf_phase_flipped ? PHASE_FLIPPED : 0u) |
+						(baseMLO->only_flip_phases ? ONLY_FLIP_PHASES : 0u) |
+						(baseMLO->intact_ctf_first_peak ? INTACT_FIRST_PEAK : 0u);
+					// Use the CTF object's actual inputs, including resolved optics values.
+					const acc_ctf_cache_key::Key key{
+						box, box, uint64_t(XSIZE(Fctf)), uint64_t(YSIZE(Fctf)), uint64_t(ZSIZE(Fctf)), uint64_t(NSIZE(Fctf)),
+						uint64_t(optics_group), uint64_t(group_id), flags, acc_ctf_cache_key::value_bits(my_pixel_size),
+						acc_ctf_cache_key::value_bits(ctf.DeltafU), acc_ctf_cache_key::value_bits(ctf.DeltafV), acc_ctf_cache_key::value_bits(ctf.azimuthal_angle),
+						acc_ctf_cache_key::value_bits(ctf.Bfac), acc_ctf_cache_key::value_bits(ctf.scale), acc_ctf_cache_key::value_bits(ctf.phase_shift),
+						acc_ctf_cache_key::value_bits(ctf.kV), acc_ctf_cache_key::value_bits(ctf.Cs), acc_ctf_cache_key::value_bits(ctf.Q0), acc_ctf_cache_key::value_bits(ctf.dose)};
+					const size_t bytes = size_t(NZYXSIZE(Fctf)) * sizeof(RFLOAT);
+					if (cache) cache->fill(key, MULTIDIM_ARRAY(Fctf), bytes, produce);
+					else produce();
+				}
+				else produce();
 
                                 // SHWS 13feb2020: when using CTF-premultiplied, from now on use the normal kernels, but replace ctf by ctf^2
 				if (ctf_premultiplied)
@@ -856,7 +895,8 @@ void getFourierTransformsAndCtfs(long int part_id,
 					}
 				}
 
-                                CTOC(accMLO->timer,"CTFRead2D");
+
+				CTOC(accMLO->timer,"CTFRead2D");
 			}
 		}
 		else

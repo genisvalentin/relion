@@ -1,0 +1,76 @@
+#ifndef ACC_CTF_CACHE_JOB_H_
+#define ACC_CTF_CACHE_JOB_H_
+
+#include "src/acc/acc_ctf_cache.h"
+
+namespace acc_ctf_cache {
+
+// Published before iterate(); read by workers; reset only after they join.
+inline Store *&active() { static Store *store = nullptr; return store; }
+
+class Job
+{
+    const unsigned rank;
+    const char *dir = nullptr;
+    std::optional<Store> store;
+
+public:
+    explicit Job(unsigned rank, bool worker = true) : rank(rank)
+    {
+        if (!worker || acc_ctf_byte_parity::active()) return;
+        const char *trace = std::getenv("RELION_CTF_TRACE_DIR");
+        if (trace && *trace) return; // Preserve real producer timing in the existing trace.
+        const char *enabled = std::getenv("RELION_CTF_CACHE");
+        if (!enabled || std::strcmp(enabled, "1") != 0) return;
+        dir = std::getenv("RELION_CTF_CACHE_DIAGNOSTICS_DIR");
+        try { store.emplace(dir && *dir); }
+        catch (const std::bad_alloc &) { return; }
+        active() = &*store;
+    }
+    Job(const Job &) = delete;
+    Job &operator=(const Job &) = delete;
+    ~Job() { if (store) active() = nullptr; }
+
+    void flush() const
+    {
+        if (!store || !dir || !*dir) return;
+        char path[4096];
+        const int len = std::snprintf(path, sizeof(path), "%s/cache-rank%u.txt", dir, rank);
+        if (len < 0 || size_t(len) >= sizeof(path))
+        {
+            std::fprintf(stderr, "Q6 CTF cache: output path too long\n");
+            return;
+        }
+        FILE *out = std::fopen(path, "wx");
+        if (!out) { std::perror(path); return; }
+        auto put = [out](const char *name, uint64_t n) {
+            std::fprintf(out, "%s %llu\n", name, static_cast<unsigned long long>(n));
+        };
+        const auto &s = store->stats();
+        const char *const scopes[] = {"eligible", "no_ctf", "volume", "tomo", "multiple_images",
+                                      "padded", "premultiplied", "even_zernike", "magnification", "shape"};
+        static_assert(sizeof(scopes)/sizeof(*scopes) == size_t(Scope::count), "scope labels");
+        put("version", 1);
+        put("rank", rank);
+        for (size_t i = 0; i < s.calls.size(); ++i) put(scopes[i], s.calls[i]);
+        put("payload_bytes", store->payload_bytes());
+        put("hits", s.hits);
+        put("inserted", s.inserted);
+        put("raced", s.raced);
+        put("key_cap", s.key_cap);
+        put("byte_cap", s.byte_cap);
+        put("allocation", s.allocation);
+        put("different_size", s.different_size);
+        put("compared", s.compared);
+        put("mismatches", s.mismatches);
+        put("complete", 1);
+        const bool ok = !std::ferror(out);
+        if (std::fclose(out) != 0 || !ok)
+            std::fprintf(stderr, "Q6 CTF cache: write failed: %s\n", path);
+        if (s.mismatches)
+            std::fprintf(stderr, "Q6 CTF cache: byte mismatch on rank %u; see %s\n", rank, path);
+    }
+};
+
+} // namespace acc_ctf_cache
+#endif

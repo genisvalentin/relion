@@ -3,7 +3,7 @@
 #endif
 #include "src/acc/acc_stage_timer.h"
 #include "src/acc/acc_live_ctf_trace.h"
-#include "src/acc/acc_ctf_byte_parity.h"
+#include "src/acc/acc_ctf_cache_job.h"
 static omp_lock_t global_mutex;
 
 #ifdef _SYCL_ENABLED
@@ -784,7 +784,8 @@ void getFourierTransformsAndCtfs(long int part_id,
 
 		Fctf.resize(Fimg);
 		auto *parity = acc_ctf_byte_parity::active();
-		if (parity)
+		auto *cache = acc_ctf_cache::active();
+		if (parity || cache)
 		{
 			const auto &obs = baseMLO->mydata.obsModel;
 			using acc_ctf_byte_parity::Scope;
@@ -794,8 +795,10 @@ void getFourierTransformsAndCtfs(long int part_id,
 				XSIZE(Fctf) > 0 && YSIZE(Fctf) > 0);
 			if (reason != Scope::eligible)
 			{
-				parity->exclude(reason);
+				if (parity) parity->exclude(reason);
+				if (cache) cache->exclude(reason);
 				parity = nullptr;
+				cache = nullptr;
 			}
 		}
 		// Now calculate the actual CTF
@@ -863,11 +866,12 @@ void getFourierTransformsAndCtfs(long int part_id,
                         DIRECT_A2D_ELEM(baseMLO->exp_metadata, op.metadata_offset, METADATA_CTF_PHASE_SHIFT),
                         -1.);
 
-				ctf.getFftwImage(Fctf, baseMLO->image_full_size[optics_group], baseMLO->image_full_size[optics_group], my_pixel_size,
-                                                 baseMLO->ctf_phase_flipped, baseMLO->only_flip_phases, baseMLO->intact_ctf_first_peak, true, baseMLO->do_ctf_padding);
+				auto produce = [&] {
+					ctf.getFftwImage(Fctf, baseMLO->image_full_size[optics_group], baseMLO->image_full_size[optics_group], my_pixel_size,
+						baseMLO->ctf_phase_flipped, baseMLO->only_flip_phases, baseMLO->intact_ctf_first_peak, true, baseMLO->do_ctf_padding);
+				};
 
-				// Observe only the fully written ordinary 2D array, before any consumer.
-				if (parity)
+				if (parity || cache)
 				{
 					const auto box = uint64_t(baseMLO->image_full_size[optics_group]);
 					const auto flags = DAMPING |
@@ -881,8 +885,15 @@ void getFourierTransformsAndCtfs(long int part_id,
 						value_bits(ctf.DeltafU), value_bits(ctf.DeltafV), value_bits(ctf.azimuthal_angle),
 						value_bits(ctf.Bfac), value_bits(ctf.scale), value_bits(ctf.phase_shift),
 						value_bits(ctf.kV), value_bits(ctf.Cs), value_bits(ctf.Q0), value_bits(ctf.dose)};
-					parity->observe(key, part_id, baseMLO->iter, MULTIDIM_ARRAY(Fctf), size_t(NZYXSIZE(Fctf)) * sizeof(RFLOAT));
+					const size_t bytes = size_t(NZYXSIZE(Fctf)) * sizeof(RFLOAT);
+					if (cache) cache->fill(key, MULTIDIM_ARRAY(Fctf), bytes, produce);
+					else
+					{
+						produce();
+						parity->observe(key, part_id, baseMLO->iter, MULTIDIM_ARRAY(Fctf), bytes);
+					}
 				}
+				else produce();
 
                                 // SHWS 13feb2020: when using CTF-premultiplied, from now on use the normal kernels, but replace ctf by ctf^2
 				if (ctf_premultiplied)

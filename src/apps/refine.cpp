@@ -21,6 +21,7 @@
 #include <src/ml_optimiser.h>
 #include "src/acc/acc_live_ctf_trace.h"
 #include "src/acc/acc_ctf_byte_parity.h"
+#include "src/acc/acc_ctf_cache_job.h"
 
 /**************************************************************************
 		Main
@@ -40,7 +41,9 @@ int main(int argc, char **argv)
 		// Do the real work
 		acc_live_ctf_trace::start_process();
 		acc_ctf_byte_parity::Job parity(0);
+		acc_ctf_cache::Job cache(0);
 		optimiser.iterate();
+		cache.flush();
 		parity.flush();
 		acc_live_ctf_trace::flush(0);
 	}

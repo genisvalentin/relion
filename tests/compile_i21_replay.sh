@@ -22,3 +22,18 @@ cmd=['/opt/cuda/current/bin/nvcc','-std=c++17','-arch=sm_89','--default-stream',
 print('NVCC_CMD',' '.join(shlex.quote(x) for x in cmd),flush=True)
 subprocess.run(cmd,check=True)
 PY
+RECEIPT=$TB/runs/I21/build
+mkdir -p "$RECEIPT"
+git -C "$SRC" rev-parse HEAD > "$RECEIPT/source.sha"
+/opt/cuda/current/bin/cuobjdump --list-elf "$BUILD/bin/relion_refine_mpi" > "$RECEIPT/refine_mpi.cubins.txt"
+grep -q 'sm_89' "$RECEIPT/refine_mpi.cubins.txt"
+sha256sum "$BUILD/bin/relion_refine" "$BUILD/bin/relion_refine_mpi" "$BUILD/bin/i21_replay" > "$RECEIPT/binaries.sha256"
+printf 'native build and replay compile completed under shared lock\nsource=%s\n' "$(cat "$RECEIPT/source.sha")" > "$RECEIPT/build.receipt"
+
+RECEIPT=$TB/runs/I21/build
+mkdir -p "$RECEIPT"
+git -C "$SRC" rev-parse HEAD > "$RECEIPT/source.sha"
+/opt/cuda/current/bin/cuobjdump --list-elf "$BUILD/bin/relion_refine_mpi" > "$RECEIPT/refine_mpi.cubins.txt"
+grep -q sm_89 "$RECEIPT/refine_mpi.cubins.txt"
+sha256sum "$BUILD/bin/relion_refine" "$BUILD/bin/relion_refine_mpi" "$BUILD/bin/i21_replay" > "$RECEIPT/binaries.sha256"
+printf 'source=%s\n' "$(cat "$RECEIPT/source.sha")" > "$RECEIPT/build.receipt"

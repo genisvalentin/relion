@@ -16,11 +16,17 @@ Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely b
 
 **Parallel evidence:** [[I07]] → [[I50]] gates lower-precision promotion, not FP32 work; [[I07]] also supports [[E0]]. Shape and reuse telemetry can start during capture, without a scheduler rewrite.
 
+## Next research — fewer full map updates at matched quality
+
+Run [[D2]] schedule replay and [[D3]] frozen-reference probes alongside CUDA scoring work. Start with the **last-global checkpoint fork**: same particles and half-maps; compare repeating the grid, advancing the ordinary grid with global support, and resolving an extra angular level before reconstruction. D2 owns outer decisions; D3 owns deeper within-cycle alignment. Neither needs shell pruning or tensor cores. A replay identifies where policies diverge, not how the changed run ends.
+
+On 10k–50k fixtures, count map updates, equivalent full-data particle passes, and time including probes/catch-up. Freeze rules before specimen transfer; compare both corrected masked FSC crossings and directional or weak regional density. Keep [[D1]] parked unless a 50k-scale global bottleneck justifies a coverage-controlled subset successor. Do not reopen rejected defaults or target a fixed iteration count.
+
 ## Later — branch only where there is evidence and a decision
 
 Use the measured single-particle comparison and actual compatible reuse to decide [[A2]], then test [[A3]] forced shared-view global scoring. Only [[A2-HYBRID]] adds the two-queue selector, with host lookahead as a separate A/B. A correct but slower single-particle result may justify investigating reuse, never default enablement. Do not treat all [[Q5b]]/[[Q6]] work as prerequisites.
 
-[[A4]] can try local single-particle tiles before shared scheduling; [[A5]] needs fine capture; [[I51]] supplies weighted-sum/BP evidence to [[A6]] and optional [[A6-BIN]]. [[A7]] can specialize any qualified scoring path with measured hot shapes, independently of [[I22]] graphs or JIT. Separate reduced precision, pruning, binning and fallback decisions. Keep [[T1]], [[T2]], [[B0]], [[E2]], [[X1]] and [[D2]] as scoped options, not scheduled promises. The recorded S1/S2 defaults remain rejected for promotion; only a materially distinct design with applicable evidence is a new issue. Accepted transfer fixtures do not imply engagement for every new shortcut.
+[[A4]] can try local single-particle tiles before shared scheduling; [[A5]] needs fine capture; [[I51]] supplies weighted-sum/BP evidence to [[A6]] and optional [[A6-BIN]]. [[A7]] can specialize any qualified scoring path with measured hot shapes, independently of [[I22]] graphs or JIT. Separate reduced precision, pruning, binning and fallback decisions. Keep [[T1]], [[T2]], [[B0]], [[E2]] and [[X1]] as scoped options, not scheduled promises. The recorded S1/S2 defaults remain rejected for promotion; only a materially distinct design with applicable evidence is a new issue. Accepted transfer fixtures do not imply engagement for every new shortcut.
 
 ## Scoring portfolio — decision sequence against K1–K3
 

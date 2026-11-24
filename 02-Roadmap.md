@@ -69,7 +69,7 @@ tags: [relion, roadmap]
 4. **Q5b** (host latency still exposed at the baseline layout without MPS). The bounded Q5-9 coarse scratch slice is verified opt-in for G3/L5; I25 and I17 are combined at `857f12cf` on `wp/Q5-integration`, separate from `opt/int2`. Fixed-layout L3 passed with workspace off and on; no wall gain established, so workspace stays opt-in. Q5-6d fine-to-weighted-sums upload reuse is verified opt-in at L2 (I30), with no cross-particle caching or measurable timing gain; MPI L3 not tested. Keep pinned-host changes behind the I16 lifetime/synchronization check. S2 restart/override is verified on CUDA MPI; the S1/S2 sweep is separate.
 5. **ncu-guided kernel pass:**
    - K1 is at ≈34 % of FP32 peak, issue/latency bound (SM 58.6 %, L1 44.9 %);
-   - L5 `diff2_fine` counters verified (I38): eight-block launches have low occupancy and more long-scoreboard than barrier stalls. Attribute stalls to instructions before selecting a candidate; tiled BP/wavg captures provide geometry controls.
+   - L5 `diff2_fine` counters verified (I38): eight-block launches have low occupancy and more long-scoreboard than barrier stalls. Two SASS captures identify the hottest stall PC as a 3D texture consumer; investigate projection latency before a code change. Tiled BP/wavg captures provide geometry controls.
 6. **A1 coarse tracer verified, opt-in only:** keep `89060e49` as a numerical reference, not a speedup or default change. Before A2 implement its Q5b workspace/sync and Q6 input-cache prerequisites; reduced precision remains M2-gated.
 
 ## Work-package cards (open items)

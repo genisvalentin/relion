@@ -90,6 +90,10 @@ smoke() (
     mkdir -p "$out/parity"
     cd "$P"
     if [[ $case != off ]]; then export RELION_CTF_BYTE_PARITY_DIR="$out/parity"; fi
+    if [[ $case == smoke ]]; then
+        mkdir "$out/trace"
+        export RELION_CTF_TRACE_DIR="$out/trace"
+    fi
     mpirun --allow-run-as-root -n 3 "$EXE" --i "$T/fixtures/sub200.star" \
         --ref Refine3D/job019/run_class001.mrc --o "$out/run" --K 1 --iter 1 \
         --tau2_fudge 1 --norm --scale --particle_diameter 200 --zero_mask --flatten_solvent \

@@ -257,6 +257,7 @@ void MlOptimiserCuda::resetData()
 };
 
 void MlOptimiserCuda::doThreadExpectationSomeParticles(int thread_id)
+try
 {
 #ifdef TIMING
 	// Only time one thread
@@ -273,7 +274,13 @@ void MlOptimiserCuda::doThreadExpectationSomeParticles(int thread_id)
 		CRITICAL(ERR_GPUID);
 	}
 	else
-		DEBUG_HANDLE_ERROR(cudaSetDevice(device_id));
+		HANDLE_ERROR(cudaSetDevice(device_id));
+
+    using namespace q5_fourier_readback;
+    const auto mode = parseMode(std::getenv("RELION_Q5_FOURIER_READBACK"));
+    const bool reuse = mode != Mode::Transient;
+    const char *verify = reuse ? std::getenv("RELION_Q5_FOURIER_READBACK_VERIFY") : nullptr;
+    WorkerSlot fourierReadback(mode, reuse ? configuredCap() : 0, verify && std::strcmp(verify, "1") == 0);
 	//std::cerr << " calling on device " << device_id << std::endl;
 	//put mweight allocation here
 	size_t first_ipart = 0, last_ipart = 0;
@@ -290,7 +297,8 @@ void MlOptimiserCuda::doThreadExpectationSomeParticles(int thread_id)
 #endif
 
 			AccPtrFactory ptrFactory(allocator, cudaStreamPerThread);
-            accDoExpectationOneParticle<MlOptimiserCuda>(this, baseMLO->exp_my_first_part_id + ipart, thread_id, ptrFactory);
+            accDoExpectationOneParticle<MlOptimiserCuda>(this, baseMLO->exp_my_first_part_id + ipart, thread_id, ptrFactory,
+                reuse ? &fourierReadback : nullptr);
 
 		}
 		CTOC(timer,"oneTask");
@@ -305,4 +313,7 @@ void MlOptimiserCuda::doThreadExpectationSomeParticles(int thread_id)
 		baseMLO->timer.toc(baseMLO->TIMING_ESP_THR);
 #endif
 }
-
+catch (const q5_fourier_readback::Failure &error)
+{
+    REPORT_ERROR(error.what());
+}

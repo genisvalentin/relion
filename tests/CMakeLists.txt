@@ -19,7 +19,17 @@ if (OPENMP_FOUND)
 	set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${OpenMP_EXE_LINKER_FLAGS}")
 endif()
 
+add_executable(fourier_readback_host_test fourier_readback_host.cpp)
+add_test(NAME fourier_readback_host COMMAND fourier_readback_host_test)
+
 if (CUDA)
+    find_package(Threads REQUIRED)
+    add_executable(fourier_readback_cuda_test fourier_readback_cuda.cpp)
+    target_link_libraries(fourier_readback_cuda_test PRIVATE CUDA::cudart Threads::Threads)
+    add_test(NAME fourier_readback_config COMMAND fourier_readback_cuda_test --config-only)
+    add_test(NAME fourier_readback_cuda COMMAND fourier_readback_cuda_test)
+    set_tests_properties(fourier_readback_cuda PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
+
 	add_executable(coarse_diff2_workspace_test coarse_diff2_workspace.cu
 		${CMAKE_SOURCE_DIR}/src/error.cpp ${CMAKE_BINARY_DIR}/macros.cpp)
 	target_include_directories(coarse_diff2_workspace_test PRIVATE ${CMAKE_SOURCE_DIR})

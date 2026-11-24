@@ -9,6 +9,7 @@
 #include "src/acc/cuda/cuda_kernels/wavg.cuh"
 #include "src/acc/cuda/cuda_kernels/diff2.cuh"
 #include "src/acc/cuda/cuda_fft.h"
+#include "src/acc/cuda/fourier_readback.h"
 using deviceStream_t = cudaStream_t;
 #elif _HIP_ENABLED
 #include "src/acc/hip/hip_kernels/helper.h"
@@ -439,7 +440,11 @@ void normalizeAndTransformImage(	AccPtr<XFLOAT> &img_in,
 									MlClass *accMLO,
 									size_t xSize,
 									size_t ySize,
-									size_t zSize)
+									size_t zSize
+#ifdef _CUDA_ENABLED
+                                    , q5_fourier_readback::WorkerSlot *fourierReadback, const char *readbackSite
+#endif
+                                    )
 {
 			img_in.cpOnAcc(accMLO->transformer1.reals);
 			runCenterFFT(
@@ -459,7 +464,18 @@ void normalizeAndTransformImage(	AccPtr<XFLOAT> &img_in,
 			//LAUNCH_PRIVATE_ERROR(cudaGetLastError(),accMLO->errorStatus);
 
 			AccPtr<ACCCOMPLEX> d_Fimg = img_in.make<ACCCOMPLEX>(xSize * ySize * zSize);
+#ifdef _CUDA_ENABLED
+            using namespace q5_fourier_readback;
+            static_assert(pageableAlignment == MEM_ALIGN, "match transient AccPtr host alignment");
+            const bool cuda2D = d_Fimg.getAccType() == accCUDA && xSize > 0 &&
+                zSize == 1 && ySize > 1 && accMLO->transformer1.zSize == 1 && accMLO->transformer1.ySize > 1;
+            const size_t bytes = d_Fimg.getSize() * sizeof(ACCCOMPLEX);
+            d_Fimg.deviceAlloc();
+            auto *reused = cuda2D && fourierReadback ? static_cast<ACCCOMPLEX *>(fourierReadback->acquire(bytes)) : nullptr;
+            if (!reused) d_Fimg.hostAlloc();
+#else
 			d_Fimg.allAlloc();
+#endif
 			windowFourierTransform2(
 					accMLO->transformer1.fouriers,
 					d_Fimg,
@@ -467,13 +483,59 @@ void normalizeAndTransformImage(	AccPtr<XFLOAT> &img_in,
 					xSize, ySize, zSize  //Output dimensions
 					);
 
-			d_Fimg.cpToHost();
-			d_Fimg.streamSync();
+#ifdef _CUDA_ENABLED
+            if (cuda2D)
+            {
+                const auto stream = d_Fimg.getStream();
+#ifdef CUDA_PROFILING
+                CTIC(accMLO->timer, "Q5 Fourier D2H+wait");
+#endif
+                if (reused)
+                    fourierReadback->copyAndWait(d_Fimg.getDevicePtr(), bytes, stream);
+                else
+                {
+                    CudaOps::copy(d_Fimg.getHostPtr(), d_Fimg.getDevicePtr(), bytes, stream);
+                    CudaOps::wait(stream);
+                }
+#ifdef CUDA_PROFILING
+                CTOC(accMLO->timer, "Q5 Fourier D2H+wait");
+#endif
+                // Qualification only: compare the exact windowed production bytes
+                // against a fresh pageable destination, with the same device buffer.
+                if (fourierReadback && fourierReadback->verify)
+                {
+                    if (reused)
+                    {
+                        d_Fimg.hostAlloc();
+                        CudaOps::copy(d_Fimg.getHostPtr(), d_Fimg.getDevicePtr(), bytes, stream);
+                        CudaOps::wait(stream);
+                        if (std::memcmp(reused, d_Fimg.getHostPtr(), bytes) != 0)
+                            throw Failure(std::string("Q5 Fourier readback byte mismatch at ") + readbackSite);
+                    }
+                    const char *mode = fourierReadback->mode == Mode::Pinned ? "pinned" : "pageable";
+                    std::fprintf(stderr, "Q5_FOURIER_READBACK mode=%s site=%s path=%s bytes=%zu\n",
+                                 mode, readbackSite, reused ? "parity" : "fallback", bytes);
+                }
+            }
+            else
+#endif
+            {
+			    d_Fimg.cpToHost();
+			    d_Fimg.streamSync();
+            }
+#ifdef _CUDA_ENABLED
+            const auto *readback = reused ? reused : d_Fimg.getHostPtr();
+#endif
 			img_out.initZeros(zSize, ySize, xSize);
 			for (unsigned long i = 0; i < img_out.nzyxdim; i ++)
 			{
-				img_out.data[i].real = (RFLOAT) d_Fimg[i].x;
-				img_out.data[i].imag = (RFLOAT) d_Fimg[i].y;
+#ifdef _CUDA_ENABLED
+                const auto &pixel = readback[i];
+#else
+                const auto &pixel = d_Fimg[i];
+#endif
+				img_out.data[i].real = (RFLOAT) pixel.x;
+				img_out.data[i].imag = (RFLOAT) pixel.y;
 			}
 
 }

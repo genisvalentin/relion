@@ -20,6 +20,9 @@ void getFourierTransformsAndCtfs(long int part_id,
 		MlClass *accMLO,
 		AccPtrFactory ptrFactory,
 		int ibody = 0
+#ifdef _CUDA_ENABLED
+        , q5_fourier_readback::WorkerSlot *fourierReadback = nullptr
+#endif
 		)
 {
 		GTIC(accMLO->timer,"getFourierTransformsAndCtfs");
@@ -503,7 +506,11 @@ void getFourierTransformsAndCtfs(long int part_id,
                                                               accMLO,
                                                               current_size_x,
                                                               current_size_y,
-                                                              current_size_z);
+                                                              current_size_z
+#ifdef _CUDA_ENABLED
+                                                                 , fourierReadback, "reconstruct"
+#endif
+                                                                 );
 #ifdef _HIP_ENABLED
             LAUNCH_PRIVATE_ERROR(hipGetLastError(),accMLO->errorStatus);
             CTOC(hipMLO->timer,"normalizeAndTransform_recImg");
@@ -526,7 +533,11 @@ void getFourierTransformsAndCtfs(long int part_id,
                                                                  accMLO,
                                                                  current_size_x,
                                                                  current_size_y,
-                                                                 current_size_z);
+                                                                 current_size_z
+#ifdef _CUDA_ENABLED
+                                                                 , fourierReadback, "unmasked"
+#endif
+                                                                 );
 #ifdef _HIP_ENABLED
             LAUNCH_PRIVATE_ERROR(hipGetLastError(),accMLO->errorStatus);
             CTOC(hipMLO->timer,"normalizeAndTransform_recImg");
@@ -703,7 +714,11 @@ void getFourierTransformsAndCtfs(long int part_id,
                                                                  accMLO,
                                                                  current_size_x,
                                                                  current_size_y,
-                                                                 current_size_z);
+                                                                 current_size_z
+#ifdef _CUDA_ENABLED
+                                                                 , fourierReadback, "masked"
+#endif
+                                                                 );
 #ifdef _HIP_ENABLED
         LAUNCH_PRIVATE_ERROR(hipGetLastError(),accMLO->errorStatus);
         CTOC(hipMLO->timer,"normalizeAndTransform");
@@ -3711,7 +3726,11 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 // -------------------- accDoExpectationOneParticle ---------------------------
 // ----------------------------------------------------------------------------
 template <class MlClass>
-void accDoExpectationOneParticle(MlClass *myInstance, unsigned long part_id_sorted, int thread_id, AccPtrFactory ptrFactory)
+void accDoExpectationOneParticle(MlClass *myInstance, unsigned long part_id_sorted, int thread_id, AccPtrFactory ptrFactory
+#ifdef _CUDA_ENABLED
+                                 , q5_fourier_readback::WorkerSlot *fourierReadback = nullptr
+#endif
+                                 )
 {
 	acc_stage_timer::Scope _acc_stage_total(acc_stage_timer::ONE_PARTICLE);
 	SamplingParameters sp;
@@ -3787,7 +3806,11 @@ if (thread_id == 0)
 baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_A);
 #endif
 		CTIC(timer,"getFourierTransformsAndCtfs");
+#ifdef _CUDA_ENABLED
+        ACC_STAGE(FT_CTF, getFourierTransformsAndCtfs<MlClass>(part_id, op, sp, baseMLO, myInstance, ptrFactory, ibody, fourierReadback));
+#else
 		ACC_STAGE(FT_CTF, getFourierTransformsAndCtfs<MlClass>(part_id, op, sp, baseMLO, myInstance, ptrFactory, ibody));
+#endif
 		CTOC(timer,"getFourierTransformsAndCtfs");
 
 		// To deal with skipped alignments/rotations

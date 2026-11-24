@@ -596,6 +596,7 @@ void getFourierTransformsAndCtfs(long int part_id,
                 RandomImage.hostAlloc();
                 RandomImage.cpToHost();
                 Mnoise.resize(img());
+                RandomImage.streamSync();
                 RandomImage.getHost(Mnoise);
                 softMaskOutsideMapForHelix(img(), mypsi_deg, mytilt_deg, my_mask_radius,
                                            (baseMLO->helical_tube_outer_diameter / (2. * my_pixel_size)),

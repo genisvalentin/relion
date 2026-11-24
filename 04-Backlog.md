@@ -17,7 +17,7 @@ Work packages (Q/K/H/T/A/…) are tracked in [[02-Roadmap]]; measured results ar
 | I27 | Rank-1 accuracy estimation overhead | T1 in [[02-Roadmap]], `runs/T1-accuracy-repeat/` | Three matched pairs completed on `9ac12356`; exact same-input probes and all paired/pinned FSC gates pass. Accuracy median 12.074 → 7.460 s; wall median 236.930 → 236.015 s with mixed paired deltas. Keep opt-in; no wall-speedup credit or default change. Wider-input coverage remains unverified. |
 | I32 | EMPIAR-13510 transfer-fixture attempt | `testbed/runs/EMPIAR-13510/` | Aborted at user direction; no accepted baseline. |
 | I38 | Reduce CUDA fine-scoring projection stalls | Packed-texture candidate screened at `7c036996`, [[03-Results]] | Bitwise same-input scores, fallback, CUDA memcheck and six L2 pairs pass. Wall deltas mixed in both G3/L5; no repeatable gain, no L3 or promotion. Keep the candidate opt-in; isolated kernel timing remains unmeasured. |
-| I40 | Pilot bounded exact-key CTF reuse (Q6) | `wp/Q6-ctf-cache`, [[F16-Particle-FT-Cache]] | Opt-in only; follower/job-local immutable coefficients, byte/key caps and uncached fallback. Implemented at `dd645d20` (qualification HEAD `390fb6c6`). Native MPI smoke verified 152 byte-identical hits and no-CTF/audit bypass. Warm L3 passed both FSC checks and ran 234.5 → 227.0 s; three alternating scored pairs are pending. No credited speedup. |
+| I41 | Screen Q6 cache transfer on the frozen EMPIAR-10028 30k fixture | `runs/Q6-ctf-transfer/` | Prepare matched same-binary cache-off/on pair, unchanged scientific flags/layout, both corrected masked FSC limits against cache-off and historical fixture reference. One pair is a transfer screen, not a promotion gate. |
 
 ## Fixed / mitigated
 | code | issue | resolution | verified by |
@@ -49,6 +49,7 @@ Work packages (Q/K/H/T/A/…) are tracked in [[02-Roadmap]]; measured results ar
 | I16 | Missing host-read completion wait in helical noise masking | Fixed on `wp/I16-helical-noise` (`224d5577`); not integrated | Native CUDA serial/MPI builds, pinned-copy RED/GREEN, and all three CUDA 2D branch smokes pass. Initial smoke verifier failed on scalar STAR label syntax; corrected and recovered existing run. No full helical-map FSC comparison or speedup claim. |
 | I14 | Uninitialized accelerated significance cutoff | Fixed at `86dedc1c` on `wp/I14-significance`; not integrated | Production-path sentinel audit and native CUDA pad-1 G3/L5 plus CC/single controls passed. Combined Q5b integration and matched final-map FSC remain open; no speedup claim. |
 | I39 | Validate exact CTF keys against actual coefficient bytes before caching | Completed diagnostics on `wp/Q6-ctf-parity` (`8736155e`) | 93,945 exact comparisons, 40,077 across both particle and iteration, no mismatches or drops; both beta-gal L3 FSC gates pass. Scope limited to ordinary CTF, excluding even aberration and magnification matrices. Production cache unimplemented. |
+| I40 | Pilot bounded exact-key CTF reuse | Qualified opt-in on beta-gal L3 (`dd645d20`; qualification HEAD `390fb6c6`) | All three scored pairs faster (median paired wall −3.16%) and pass both FSC limits and historical strict checks. No default change; transfer tracked as I41. |
 
 ## Information (no action)
 | code | note |

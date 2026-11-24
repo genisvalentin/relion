@@ -117,7 +117,9 @@ Corrected masked FSC **3.0097 / 3.4938 Å**, deltas **+0.00106 / −0.00134 Å**
 
 Same native sm_89 binary, opt-in bounded exact-key cache (implementation `dd645d20`), pinned beta-gal MPI. Both-follower diagnostic verified **152 cache-hit payloads byte-for-byte** against fresh calculation. All **200** no-CTF smoke calls bypassed the cache; the byte-parity audit forced recomputation when both switches were set. Padded bypass verified on host only.
 
-One unscored warm pair completed with all four half-maps. Wall **234.5 → 227.0 s (−3.2%)**; summed expectation **190.7 → 184.2 s**. Cache-on vs same-binary off: corrected masked FSC Δ **+0.00017 / −0.00012 Å**; both 0.10 Å limits and strict gate passed, also versus pinned baseline. Three alternating scored pairs pending; no repeatable wall improvement or default change claimed. Raw: `runs/Q6-ctf-cache/qualification.kO3T42/`.
+One unscored warm pair completed with all four half-maps. Wall **234.5 → 227.0 s (−3.2%)**; summed expectation **190.7 → 184.2 s**. Cache-on vs same-binary off: corrected masked FSC Δ **+0.00017 / −0.00012 Å**; both 0.10 Å limits and strict gate passed, also versus pinned baseline. Warm-up is excluded from the scored verdict below. Raw: `runs/Q6-ctf-cache/qualification.kO3T42/`.
+
+**Scored L3 verdict:** Three alternating same-binary pairs, cache-off **234.3 / 234.0 / 234.7 s**, cache-on **226.9 / 227.4 / 227.2 s**. Median paired wall reduction **3.16%**, range **2.82–3.20%**; median paired reduction in summed expectation time **3.35%**. All six native CUDA refinements completed the pinned schedule with both half-maps. All paired and pinned-reference comparisons passed both **0.10 Å** corrected masked FSC limits and the strict check. Maximum absolute paired crossing deltas **0.00187 Å (0.143)** and **0.00084 Å (0.5)**. This establishes a code-only opt-in gain on beta-gal, not a default change or cross-dataset result. Raw: `qualification.kO3T42/{l3-timing.txt,L3-pair*-fsc*.txt}`.
 
 ## Q6 — 2D CTF cache checkpoint screen
 

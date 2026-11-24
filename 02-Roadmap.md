@@ -6,11 +6,11 @@ Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely b
 
 ## Now — decide whether bounded CTF reuse transfers usefully
 
-[[Q6]]: keep the replicated beta-gal opt-in result distinct from the neutral single ribosome pair. [[I47]] tests the specific live key-cap diagnosis at unchanged caps. Stop on missing engagement or quality failure; no credit for a diagnostic or the mere presence of a cache. This is the next documented handoff, not a queued GPU job.
+[[Q6]]: keep the replicated beta-gal opt-in result distinct from the neutral single ribosome pair. [[I47]] removed the key-cap failure (hits 11% → 82%) but failed its byte-cap engagement gate at unchanged caps ([[EXP-I47]]). A further step needs a new decision: stale-entry eviction under pressure, or a cap/resource change. Stop on missing engagement or quality failure; no credit for a diagnostic or the mere presence of a cache. This is the next documented handoff, not a queued GPU job.
 
 ## Next — review measured wins and prove the single-particle scorer
 
-Review [[I27]] and [[I40]] for scoped integration under [[POL-INTEGRATION]]. Keep their recorded wall/transfer verdicts unchanged; these are merge reviews, not release claims.
+[[I27]] (scoped default) and [[I40]] (opt-in) are merged on `opt/int3` @ `78a07e2c` and qualified together in [[EXP-INT3]] (no release tag yet). Any release decision is a separate integrator step.
 
 **Scoring critical path:** [[I21]] → [[I23]] → [[A3-SINGLE]]. Capture the real K1 production path, qualify the FP32 score and downstream decisions, then compare a one-particle/all-shifts scorer under the existing worker. Preserve the selector and fine consumer. Charge projection, packing, norm, remap and live bytes before claiming a win. This does not wait for [[A2]].
 

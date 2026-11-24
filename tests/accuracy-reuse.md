@@ -10,22 +10,8 @@ reads its input and writes a separate output (including the zero-shift copy).
 The shifted projection uses the raw nominal grid **before** CTF multiplication.
 The SNR and orientability histogram use the weighted grids when CTF is enabled.
 
-## End-to-end
+## Validation
 
-Build `refine_mpi` in a dedicated Benchmarking build (`CUDA_ARCH=89`,
-`CMAKE_CUDA_COMPILER=/opt/cuda/current/bin/nvcc`,
-`CUDAToolkit_ROOT=/opt/cuda/current`, `GUI=OFF`). Require a successful build
-and `cuobjdump --list-elf` evidence of sm_89 cubins. Keep the executable pinned
-by SHA-256. In the testbed hold `/tmp/relion-opt-build-or-bench.lock` for the
-build and each timed job; nest `gpu_lock.sh` for GPU work.
+The repository host checks cover the guarded implementation with source review; no diagnostic runtime audit is retained. For end-to-end qualification, build `refine_mpi` in a dedicated Benchmarking build (`CUDA_ARCH=89`, `CMAKE_CUDA_COMPILER=/opt/cuda/current/bin/nvcc`, `CUDAToolkit_ROOT=/opt/cuda/current`, `GUI=OFF`), require sm_89 cubins, and pin the executable by SHA-256. Hold `/tmp/relion-opt-build-or-bench.lock` for builds and timed jobs; use `gpu_lock.sh` for GPU runs.
 
-Run `run_fixed_stage_profile.py` with `RELION_T1_ACCURACY_REUSE=0` and the default-on path
-on that executable, each in a fresh `--output`. They read the exact flags from
-the pinned C1 optimizer STAR, changing only the output prefix, and use a private
-nonexistent MPS pipe with three ranks and four threads. Require `EXIT_CODE 0`
-and the final class map, both final unfiltered half-maps and final data STAR.
-Summarize `accuracy_compute` using `report_fixed_stage_profile.py`. Postprocess
-both maps with testbed `tools/postproc.sh` (same mask and options), then use
-`tools/fsc_metrics.py --gate CONTROL REUSE` to check both corrected masked FSC
-crossings. One A/B pair is a qualification and timing screen, not a repeatable
-end-to-end speed estimate.
+Run the same qualified MPI fixture once with `RELION_T1_ACCURACY_REUSE=0` and once with the variable unset (default-on), using fresh output directories and otherwise identical flags. Require successful completion and final outputs, then compare both corrected masked FSC crossings with identical postprocessing. This branch task does not authorize GPU runs; combined qualification remains outstanding.

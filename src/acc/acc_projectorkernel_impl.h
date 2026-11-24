@@ -156,6 +156,11 @@ public:
 		}
 	}
 
+#if defined _CUDA_ENABLED && !defined PROJECTOR_NO_TEXTURES
+	// I38 only changes fetch packing in the 2D slice overload. Keep fine
+	// coordinate/radius arithmetic and the original conjugation branches.
+	template<bool Packed = false>
+#endif
 #if defined _CUDA_ENABLED || defined _HIP_ENABLED
 	__device__ __forceinline__
 #else
@@ -213,16 +218,38 @@ public:
 				yp -= mdlInitY;
 				zp -= mdlInitZ;
 
-				real =    tex3D<XFLOAT>(mdlReal, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
-				imag =  - tex3D<XFLOAT>(mdlImag, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+#if defined _CUDA_ENABLED
+				if constexpr (Packed)
+				{
+					const float2 v = tex3D<float2>(mdlCplx, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+					real = v.x;
+					imag = -v.y;
+				}
+				else
+#endif
+				{
+					real =    tex3D<XFLOAT>(mdlReal, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+					imag =  - tex3D<XFLOAT>(mdlImag, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+				}
 			}
 			else
 			{
 				yp -= mdlInitY;
 				zp -= mdlInitZ;
 
-				real =   tex3D<XFLOAT>(mdlReal, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
-				imag =   tex3D<XFLOAT>(mdlImag, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+#if defined _CUDA_ENABLED
+				if constexpr (Packed)
+				{
+					const float2 v = tex3D<float2>(mdlCplx, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+					real = v.x;
+					imag = v.y;
+				}
+				else
+#endif
+				{
+					real =   tex3D<XFLOAT>(mdlReal, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+					imag =   tex3D<XFLOAT>(mdlImag, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+				}
 			}
 #endif
 		}

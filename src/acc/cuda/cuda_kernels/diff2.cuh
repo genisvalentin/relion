@@ -189,7 +189,7 @@ __global__ void cuda_kernel_diff2_coarse(
 }
 
 
-template<bool REF3D, bool DATA3D, int block_sz, int chunk_sz>
+template<bool REF3D, bool DATA3D, int block_sz, int chunk_sz, bool Packed = false>
 __global__ void cuda_kernel_diff2_fine(
 		XFLOAT *g_eulers,
 		XFLOAT *g_imgs_real,
@@ -211,6 +211,10 @@ __global__ void cuda_kernel_diff2_fine(
 		unsigned long *d_job_num
 		)
 {
+	static_assert(!Packed || (REF3D && !DATA3D), "packed fine projection requires 2D data and a 3D reference");
+#if defined PROJECTOR_NO_TEXTURES || defined ACC_DOUBLE_PRECISION
+	static_assert(!Packed, "packed fine projection requires FP32 textures");
+#endif
 	unsigned long bid = blockIdx.x;
 	unsigned long tid = threadIdx.x;
 
@@ -281,7 +285,11 @@ __global__ void cuda_kernel_diff2_fine(
 						__ldg(&g_eulers[ix*9+6]), __ldg(&g_eulers[ix*9+7]), __ldg(&g_eulers[ix*9+8]),
 						ref_real, ref_imag);
 				else if(REF3D)
+#ifndef PROJECTOR_NO_TEXTURES
+					projector.project3Dmodel<Packed>(
+#else
 					projector.project3Dmodel(
+#endif
 						x,y,
 						__ldg(&g_eulers[ix*9  ]), __ldg(&g_eulers[ix*9+1]),
 						__ldg(&g_eulers[ix*9+3]), __ldg(&g_eulers[ix*9+4]),

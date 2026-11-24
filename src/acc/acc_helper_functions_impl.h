@@ -1961,7 +1961,7 @@ void runDiff2KernelFine(
 					trans_idx,
 					job_idx,
 					job_num,
-					stream);
+					stream, significant_num);
 			else
 				AccUtilities::diff2_fine<false,false,D2F_BLOCK_SIZE_2D,D2F_CHUNK_2D>(
 					block_dim,

@@ -5,6 +5,10 @@
 #include "src/acc/data_types.h"
 #include "src/error.h"
 #ifdef _CUDA_ENABLED
+#include <atomic>
+#include <cstdlib>
+#include <cstring>
+#include <type_traits>
 #include "src/acc/cuda/cuda_kernels/helper.cuh"
 #include "src/acc/cuda/cuda_kernels/wavg.cuh"
 #include "src/acc/cuda/cuda_kernels/diff2.cuh"
@@ -1328,12 +1332,14 @@ void diff2_fine(
 		unsigned long *d_trans_idx,
 		unsigned long *d_job_idx,
 		unsigned long *d_job_num,
-		deviceStream_t stream
+		deviceStream_t stream,
+		unsigned long score_count = 0
 		)
 {
 #ifdef _CUDA_ENABLED
 	dim3 block_dim = grid_size;
-	cuda_kernel_diff2_fine<REF3D,DATA3D, block_sz, chunk_sz>
+	auto launch = [&](auto packed, XFLOAT *output) {
+		cuda_kernel_diff2_fine<REF3D,DATA3D, block_sz, chunk_sz, decltype(packed)::value>
 				<<<block_dim,block_size,0,stream>>>(
 					g_eulers,
 					g_imgs_real,
@@ -1343,7 +1349,7 @@ void diff2_fine(
 					trans_z,
 					projector,
 					g_corr_img,    // in these non-CC kernels this is effectively an adjusted MinvSigma2
-					g_diff2s,
+					output,
 					image_size,
 					sum_init,
 					orientation_num,
@@ -1353,6 +1359,71 @@ void diff2_fine(
 					d_trans_idx,
 					d_job_idx,
 					d_job_num);
+	};
+#if !defined PROJECTOR_NO_TEXTURES && !defined ACC_DOUBLE_PRECISION
+	if constexpr (REF3D && !DATA3D && block_sz == D2F_BLOCK_SIZE_REF3D && chunk_sz == D2F_CHUNK_REF3D)
+	{
+		// Reuse only the texture K1 has already created. No additional model upload.
+		static const bool use_packed = [] {
+			const char *value = std::getenv("RELION_I38_FINE_TEX2");
+			return value && std::strcmp(value, "1") == 0;
+		}();
+		static const bool check_packed = [] {
+			const char *value = std::getenv("RELION_I38_FINE_TEX2_CHECK");
+			return value && std::strcmp(value, "1") == 0;
+		}();
+		if (projector.mdlCplx && projector.mdlZ != 0)
+		{
+			// Untimed diagnostic: first 32 eligible class/image launches per process.
+			// g_diff2s is class-local. Clone the entire old score slice on the same
+			// stream before either kernel can write it (also covers multi-image +=).
+			if (check_packed && score_count > 0 && score_count <= (1UL << 20))
+			{
+				static std::atomic<unsigned> checks{0};
+				const unsigned slot = checks.fetch_add(1, std::memory_order_relaxed);
+				if (slot < 32)
+				{
+					const size_t bytes = score_count * sizeof(XFLOAT);
+					std::vector<XFLOAT> separate(score_count), packed(score_count);
+					XFLOAT *scratch = nullptr;
+					HANDLE_ERROR(cudaMalloc(&scratch, bytes));
+					HANDLE_ERROR(cudaMemcpyAsync(scratch, g_diff2s, bytes, cudaMemcpyDeviceToDevice, stream));
+					XFLOAT *separate_out = use_packed ? scratch : g_diff2s;
+					XFLOAT *packed_out = use_packed ? g_diff2s : scratch;
+					launch(std::false_type{}, separate_out);
+					HANDLE_ERROR(cudaGetLastError());
+					launch(std::true_type{}, packed_out);
+					HANDLE_ERROR(cudaGetLastError());
+					HANDLE_ERROR(cudaMemcpyAsync(separate.data(), separate_out, bytes, cudaMemcpyDeviceToHost, stream));
+					HANDLE_ERROR(cudaMemcpyAsync(packed.data(), packed_out, bytes, cudaMemcpyDeviceToHost, stream));
+					HANDLE_ERROR(cudaStreamSynchronize(stream));
+					HANDLE_ERROR(cudaFree(scratch));
+					size_t mismatches = 0;
+					if (std::memcmp(separate.data(), packed.data(), bytes) != 0)
+						for (size_t i = 0; i < score_count; ++i)
+							mismatches += std::memcmp(&separate[i], &packed[i], sizeof(XFLOAT)) != 0;
+					fprintf(stderr, "I38_FINE_TEX2_CHECK slot=%u selected=%s pixels=%lu jobs=%lu scores=%lu bit_mismatch=%zu\n",
+						slot, use_packed ? "packed" : "separate", image_size, grid_size, score_count, mismatches);
+					if (mismatches)
+						REPORT_ERROR("I38 fine packed texture score parity failed");
+					return;
+				}
+			}
+			if (use_packed)
+			{
+				launch(std::true_type{}, g_diff2s);
+				return;
+			}
+		}
+		else if (check_packed && use_packed)
+		{
+			static std::atomic_flag reported = ATOMIC_FLAG_INIT;
+			if (!reported.test_and_set(std::memory_order_relaxed))
+				fprintf(stderr, "I38_FINE_TEX2_CHECK fallback=no_packed_texture\n");
+		}
+	}
+#endif
+	launch(std::false_type{}, g_diff2s);
 #elif _HIP_ENABLED
 	dim3 block_dim = grid_size;
 	int dynamic_mem_size = chunk_sz * ((block_sz+warpSize-1)/warpSize) * sizeof(XFLOAT);

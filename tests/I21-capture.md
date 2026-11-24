@@ -43,13 +43,22 @@ counted by reason in `rank<r>-summary.txt` (`cc`, `data3d`, `ref2d`, `no_scratch
 
 ## Replay contract (`tests/i21_replay.cu`)
 
-Rebuilds the textures with AccProjector's descriptors, runs the worktree's
-`d2c_tiled::run` `repeats` times from the seed, and passes when: launch geometry
-identical; all values finite; argmin identical in every repeat; max relative error
-and max relative score-minus-minimum error ≤ 1e-5. Bitwise equality and
-repeat-vs-repeat agreement are reported, not required (split-K atomics).
+Rebuilds the textures with AccProjector's descriptors and runs the worktree's
+`d2c_tiled::run` `repeats` times from the seed. A replay passes when:
+
+* the launch geometry (cfg, grid, threads, chunks per split) is identical to the capture;
+* every value is finite and the argmin is identical in every repeat;
+* every value, and every score-minus-minimum, is within the split-K reassociation
+  bound `|Δ| ≤ ksplit · 2⁻²⁴ · |value|` (plus the same bound on the minimum for shifted scores).
+
+Bitwise equality, max relative error and repeat-vs-repeat agreement are reported,
+not required. Split-K partial sums are added with `atomicAdd`, so the kernel is not
+bitwise reproducible against itself whenever `ksplit > 1`. The first contract
+(1e-5 relative on scores and score-minus-minimum) was tighter than that intrinsic
+reproducibility: L5 run-to-run differences reach 4e-5 on score-minus-minimum.
 
 ## Commands
 
     tests/i21_build.sh                                   # locked native build + receipts (runs/I21/build)
     tests/i21_capture_qualify.sh runs/I21/<campaign>     # locked GPU qualification (G3 serial, L5 MPI)
+    tests/i21_replay_all.sh runs/I21/<campaign>          # re-score existing captures with the current replay

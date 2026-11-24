@@ -54,13 +54,7 @@ for spec in 'G3|relion_refine|' 'L5|relion_refine_mpi|mpirun --allow-run-as-root
     arm "$regime" "$exe" "$launcher" off2
     compare "$regime" off off2   # run-to-run floor (split-K atomics)
     compare "$regime" off on     # capture must not change results beyond that floor
-    shopt -s nullglob
-    caps=("$R/$regime-on/capture"/rank*-call*.bin)
-    shopt -u nullglob
-    (( ${#caps[@]} > 0 )) || { echo "$regime: no captures" >&2; exit 1; }
-    for c in "${caps[@]}"; do
-        "$B/bin/i21_replay" "$c" "${c%.bin}.receipt.json" 3 | tee -a "$R/$regime-replay.log"
-    done
+    ls "$R/$regime-on/capture"/rank*-call*.bin > /dev/null || { echo "$regime: no captures" >&2; exit 1; }
 done
 
-python3 -B "$S/tests/i21_receipt.py" "$R" "$SHA" "$B" | tee "$R/receipt.summary.json"
+bash "$S/tests/i21_replay_all.sh" "$R" --locked

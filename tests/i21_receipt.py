@@ -31,6 +31,8 @@ for regime in ('G3', 'L5'):
         'geometry_identical': sum(r['geometry_identical'] for r in receipts),
         'bitwise_all_values': sum(r['first_vs_golden']['bitwise_equal'] == r['first_vs_golden']['n'] for r in receipts),
         'max_rel': max((r['worst_vs_golden']['max_rel'] for r in receipts), default=None),
+        'worst_error_over_bound': max((r['worst_vs_golden']['worst_error_over_bound'] for r in receipts), default=None),
+        'argmin_identical': sum(r['first_vs_golden']['argmin'] == r['first_vs_golden']['argmin_ref'] for r in receipts),
         'cfgs': sorted({r['cfg'] for r in receipts}), 'shapes': sorted({(r['O'], r['T'], r['P']) for r in receipts}),
         'rank_summaries': sums,
         'files': {p.name: h(p) for p in sorted(cap.iterdir()) if p.suffix in ('.bin', '.json')},

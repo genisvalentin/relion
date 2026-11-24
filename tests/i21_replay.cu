@@ -66,14 +66,18 @@ template <class T> void need(const Container &c, const char *name, size_t n, std
 
 struct Score
 {
-	size_t n = 0, bitwise = 0, nonfinite = 0;
+	size_t n = 0, bitwise = 0, nonfinite = 0, over_bound = 0, over_bound_shifted = 0;
+	double worst_bound_ratio = 0;
 	double max_abs = 0, max_rel = 0, max_rel_shifted = 0;
 	size_t argmin_ref = 0, argmin_new = 0;
 	double min_ref = 0, min_new = 0;
 };
 
-Score compare(const std::vector<XFLOAT> &ref, const std::vector<XFLOAT> &got)
+// Split-K adds ksplit partial sums per value with atomicAdd in arbitrary order; FP32
+// reassociation of k terms bounds the difference by about k * 2^-24 * |value|.
+Score compare(const std::vector<XFLOAT> &ref, const std::vector<XFLOAT> &got, long long ksplit)
 {
+	const double eps = std::ldexp(1.0, -24), k = double(std::max(1LL, ksplit));
 	Score s;
 	s.n = ref.size();
 	s.argmin_ref = std::min_element(ref.begin(), ref.end()) - ref.begin();
@@ -91,6 +95,11 @@ Score compare(const std::vector<XFLOAT> &ref, const std::vector<XFLOAT> &got)
 		const double shifted_ref = double(ref[i]) - s.min_ref, shifted_new = double(got[i]) - s.min_new;
 		s.max_rel_shifted = std::max(s.max_rel_shifted,
 				std::fabs(shifted_new - shifted_ref) / std::max(1.0, std::fabs(shifted_ref)));
+		const double bound = k * eps * std::fabs(double(ref[i]));
+		const double bound_shifted = bound + k * eps * std::fabs(s.min_ref);
+		if (d > bound) ++s.over_bound;
+		if (std::fabs(shifted_new - shifted_ref) > bound_shifted) ++s.over_bound_shifted;
+		if (bound > 0) s.worst_bound_ratio = std::max(s.worst_bound_ratio, d / bound);
 	}
 	return s;
 }
@@ -98,9 +107,10 @@ Score compare(const std::vector<XFLOAT> &ref, const std::vector<XFLOAT> &got)
 void json(FILE *f, const char *key, const Score &s, bool last)
 {
 	std::fprintf(f, "  \"%s\": {\"n\": %zu, \"bitwise_equal\": %zu, \"nonfinite\": %zu, \"max_abs\": %.9g, "
-			"\"max_rel\": %.9g, \"max_rel_score_minus_min\": %.9g, \"argmin_ref\": %zu, \"argmin\": %zu, "
+			"\"max_rel\": %.9g, \"max_rel_score_minus_min\": %.9g, \"over_bound\": %zu, \"over_bound_score_minus_min\": %zu, "
+			"\"worst_error_over_bound\": %.4g, \"argmin_ref\": %zu, \"argmin\": %zu, "
 			"\"min_ref\": %.9g, \"min\": %.9g}%s\n", key, s.n, s.bitwise, s.nonfinite, s.max_abs, s.max_rel,
-			s.max_rel_shifted, s.argmin_ref, s.argmin_new, s.min_ref, s.min_new, last ? "" : ",");
+			s.max_rel_shifted, s.over_bound, s.over_bound_shifted, s.worst_bound_ratio, s.argmin_ref, s.argmin_new, s.min_ref, s.min_new, last ? "" : ",");
 }
 
 } // namespace
@@ -179,16 +189,18 @@ int main(int argc, char **argv)
 			ck(cudaMemcpy(got.data(), d_out, OT * sizeof(XFLOAT), cudaMemcpyDeviceToHost), "readback");
 			runs.push_back(std::move(got));
 		}
-		const Score first = compare(golden, runs[0]);
+		const Score first = compare(golden, runs[0], m.ksplit);
 		Score worst = first, repeat;
 		bool argmin_same = first.argmin_new == first.argmin_ref, finite = first.nonfinite == 0;
+		bool within = first.over_bound == 0 && first.over_bound_shifted == 0;
 		for (size_t r = 1; r < runs.size(); ++r)
 		{
-			const Score s = compare(golden, runs[r]);
+			const Score s = compare(golden, runs[r], m.ksplit);
 			argmin_same = argmin_same && s.argmin_new == s.argmin_ref;
 			finite = finite && s.nonfinite == 0;
-			if (std::max(s.max_rel, s.max_rel_shifted) > std::max(worst.max_rel, worst.max_rel_shifted)) worst = s;
-			const Score rr = compare(runs[0], runs[r]);
+			within = within && s.over_bound == 0 && s.over_bound_shifted == 0;
+			if (s.worst_bound_ratio > worst.worst_bound_ratio) worst = s;
+			const Score rr = compare(runs[0], runs[r], m.ksplit);
 			if (r == 1 || rr.bitwise < repeat.bitwise) repeat = rr;
 		}
 		// Map the argmin through the captured class/orientation table (what mapAllWeightsToMweights writes).
@@ -201,11 +213,10 @@ int main(int argc, char **argv)
 		cudaGetDevice(&dev);
 		cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
 
-		// Contract: identical dispatch geometry, finite values, same argmin, relative error within
-		// FP32 split-K reassociation (atomicAdd order) bounds.
-		const double rel_limit = 1e-5;
-		const bool pass = geometry_ok && finite && argmin_same &&
-			worst.max_rel <= rel_limit && worst.max_rel_shifted <= rel_limit;
+		// Contract: identical dispatch geometry, finite values, same argmin in every repeat, and every
+		// value and score-minus-minimum within the split-K reassociation bound ksplit * 2^-24 * |value|.
+		const double rel_limit = double(std::max(1LL, (long long)m.ksplit)) * std::ldexp(1.0, -24);
+		const bool pass = geometry_ok && finite && argmin_same && within;
 
 		FILE *f = std::fopen(receipt.c_str(), "w");
 		if (!f) throw Fail{"cannot write receipt"};
@@ -214,7 +225,7 @@ int main(int argc, char **argv)
 				"  \"captured_grid\": [%lld, %lld, %lld], \"replay_grid\": [%d, %d, %d], \"threads\": %d,\n"
 				"  \"captured_num_sms\": %lld, \"replay_num_sms\": %d, \"geometry_identical\": %s,\n"
 				"  \"O\": %zu, \"T\": %zu, \"P\": %zu, \"iter\": %lld, \"part_id\": %lld, \"iclass\": %lld, \"rank\": %lld,\n"
-				"  \"repeats\": %d, \"rel_limit\": %g,\n  \"argmin_mapped_ref\": %lld, \"argmin_mapped\": %lld,\n",
+				"  \"repeats\": %d, \"rel_bound_per_value\": %g,\n  \"argmin_mapped_ref\": %lld, \"argmin_mapped\": %lld,\n",
 				cap_path.c_str(), mname, (long long)m.impl, (long long)m.cfg, (long long)m.ksplit, (long long)m.cps,
 				(long long)m.grid_x, (long long)m.grid_y, (long long)m.grid_z, rec.grid_x, rec.grid_y, rec.grid_z,
 				rec.threads, (long long)m.num_sms, sms, geometry_ok ? "true" : "false", O, T, P, (long long)m.iter,

@@ -8,10 +8,24 @@ namespace acc_ctf_cache {
 // Published before iterate(); read by workers; reset only after they join.
 inline Store *&active() { static Store *store = nullptr; return store; }
 
-// Called by iterate() on the controlling thread, not by particle workers.
-inline void drain_grid_stats(int iteration)
+// Called by iterate() on the controlling thread after expectation() has
+// joined its particle workers: drains grid stats and applies retention.
+inline void end_expectation(int iteration)
 {
-    if (auto *store = active()) store->drain_grid_stats(iteration);
+    if (auto *store = active()) store->end_expectation(iteration);
+}
+inline void drain_grid_stats(int iteration) { end_expectation(iteration); }
+
+// RELION_CTF_CACHE_RETENTION: unset/empty/"all" keeps every admitted entry
+// for the job; "active" retires entries unused in the finished expectation.
+// Anything else is reported and keeps the original policy.
+inline Retention retention_from_env()
+{
+    const char *value = std::getenv("RELION_CTF_CACHE_RETENTION");
+    if (!value || !*value || std::strcmp(value, "all") == 0) return Retention::all;
+    if (std::strcmp(value, "active") == 0) return Retention::active;
+    std::fprintf(stderr, "Q6 CTF cache: unknown RELION_CTF_CACHE_RETENTION=%s; keeping all entries\n", value);
+    return Retention::all;
 }
 
 class Job
@@ -49,7 +63,7 @@ public:
             }
             else std::perror(path);
         }
-        try { store.emplace(dir && *dir, grid.get()); }
+        try { store.emplace(dir && *dir, grid.get(), retention_from_env()); }
         catch (const std::bad_alloc &) { return; }
         active() = &*store;
     }
@@ -90,6 +104,9 @@ public:
         put("different_size", s.different_size);
         put("compared", s.compared);
         put("mismatches", s.mismatches);
+        put("retention_active", store->retention_mode() == Retention::active);
+        put("retired_keys", s.retired_keys);
+        put("retired_bytes", s.retired_bytes);
         put("complete", 1);
         const bool ok = !std::ferror(out);
         if (std::fclose(out) != 0 || !ok)

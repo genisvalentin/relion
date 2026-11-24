@@ -3399,7 +3399,7 @@ void MlOptimiser::iterate()
         //	std::cerr << "DEBUG: doing pseudo gold standard" << std::endl;
 
         expectation();
-        acc_ctf_cache::drain_grid_stats(iter);
+        acc_ctf_cache::end_expectation(iter);
 
 
         // Sjors & Shaoda Apr 2015

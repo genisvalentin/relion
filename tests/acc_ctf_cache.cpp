@@ -287,13 +287,139 @@ int grid_reports_cap_precedence_races_and_bounded_overflow(const char *dir)
     return 0;
 }
 
+// I47: simulate one working grid per expectation, as in the ribosome run, with
+// more distinct keys across grids than the key cap.
+static uint64_t simulate_grid_churn(Retention retention, uint64_t &produced_out)
+{
+    Store cache(false, nullptr, retention);
+    unsigned char out = 0;
+    uint64_t produced = 0, hits = 0;
+    const size_t per_grid = 400, grids = 6, repeats = 3;
+    for (size_t g = 0; g < grids; ++g)
+    {
+        for (size_t r = 0; r < repeats; ++r)
+            for (size_t i = 0; i < per_grid; ++i)
+            {
+                bool fresh = false;
+                cache.fill(Key{256, 256, 19 + g, 36 + g, 1, 1, 0, 0, i}, &out, 1, [&] { fresh = true; out = uint8_t(g); });
+                fresh ? ++produced : ++hits;
+                if (out != uint8_t(g)) return ~uint64_t(0);
+            }
+        cache.end_expectation(int(g + 1));
+        if (cache.keys() > max_keys) return ~uint64_t(0);
+    }
+    produced_out = produced;
+    return hits;
+}
+
+int active_retention_keeps_working_grid_within_caps()
+{
+    uint64_t all_produced = 0, active_produced = 0;
+    const uint64_t all_hits = simulate_grid_churn(Retention::all, all_produced);
+    const uint64_t active_hits = simulate_grid_churn(Retention::active, active_produced);
+    // all: grids 1-2 fully cached (800 keys); grid 3 admits 224 of 400 keys; grids 4-6 never cached.
+    CHECK(all_produced == 2 * 400 + 400 + 2 * 176 + 3 * 3 * 400);
+    CHECK(all_hits == 6 * 3 * 400 - all_produced);
+    // active: every grid is admitted once, then hits for the other repeats.
+    CHECK(active_produced == 6 * 400 && active_hits == 6 * 2 * 400);
+    return 0;
+}
+
+int active_retention_retires_only_unused_entries_between_expectations()
+{
+    Store cache(true, nullptr, Retention::active);
+    unsigned char out = 0;
+    cache.fill(Key{1}, &out, 1, [&] { out = 1; });
+    cache.fill(Key{2}, &out, 2 - 1, [&] { out = 2; });
+    cache.end_expectation(1); // both inserted in generation 0: kept
+    CHECK(cache.keys() == 2 && cache.payload_bytes() == 2 && cache.stats().retired_keys == 0);
+    cache.fill(Key{1}, &out, 1, [&] { out = 1; }); // hit marks key 1 as active
+    CHECK(cache.stats().hits == 1 && cache.stats().mismatches == 0);
+    cache.end_expectation(2); // key 2 unused in generation 1: retired
+    CHECK(cache.keys() == 1 && cache.payload_bytes() == 1);
+    CHECK(cache.stats().retired_keys == 1 && cache.stats().retired_bytes == 1);
+    unsigned produced = 0;
+    cache.fill(Key{2}, &out, 1, [&] { ++produced; out = 2; }); // re-admitted after retirement
+    CHECK(produced == 1 && out == 2 && cache.keys() == 2 && cache.stats().inserted == 3);
+    cache.end_expectation(3); // key 1 unused in generation 2: retired
+    out = 0;
+    cache.fill(Key{2}, &out, 1, [&] { out = 2; });
+    CHECK(out == 2 && cache.keys() == 1 && cache.stats().retired_keys == 2);
+
+    Store all(true, nullptr, Retention::all);
+    all.fill(Key{1}, &out, 1, [&] { out = 1; });
+    all.end_expectation(1);
+    all.end_expectation(2);
+    CHECK(all.keys() == 1 && all.stats().retired_keys == 0);
+    return 0;
+}
+
+int retention_env_is_explicit_and_reported(const char *dir)
+{
+    unsetenv("RELION_CTF_CACHE_GRID_STATS_DIR");
+    unsetenv("RELION_CTF_BYTE_PARITY_DIR");
+    unsetenv("RELION_CTF_TRACE_DIR");
+    setenv("RELION_CTF_CACHE", "1", 1);
+    unsetenv("RELION_CTF_CACHE_RETENTION");
+    CHECK(retention_from_env() == Retention::all);
+    setenv("RELION_CTF_CACHE_RETENTION", "all", 1);
+    CHECK(retention_from_env() == Retention::all);
+    setenv("RELION_CTF_CACHE_RETENTION", "Active", 1);
+    CHECK(retention_from_env() == Retention::all);
+    setenv("RELION_CTF_CACHE_RETENTION", "active", 1);
+    CHECK(retention_from_env() == Retention::active);
+    setenv("RELION_CTF_CACHE_DIAGNOSTICS_DIR", dir, 1);
+    unsigned char out = 0;
+    {
+        Job follower(3);
+        CHECK(active() && active()->retention_mode() == Retention::active);
+        active()->fill(Key{9}, &out, 1, [&] { out = 9; });
+        end_expectation(1);
+        end_expectation(2);
+        CHECK(active()->keys() == 0);
+        follower.flush();
+    }
+    std::ifstream report(std::string(dir) + "/cache-rank3.txt");
+    const std::string text((std::istreambuf_iterator<char>(report)), {});
+    CHECK(text.find("retention_active 1\nretired_keys 1\nretired_bytes 1\ncomplete 1\n") != std::string::npos);
+    unsetenv("RELION_CTF_CACHE_DIAGNOSTICS_DIR");
+    unsetenv("RELION_CTF_CACHE_RETENTION");
+    unsetenv("RELION_CTF_CACHE");
+    return 0;
+}
+
+int grid_reports_retirement_rows(const char *dir)
+{
+    const std::string path = std::string(dir) + "/grid-retired-test.tsv";
+    {
+        FILE *file = std::fopen(path.c_str(), "wx");
+        CHECK(file);
+        GridStats grid(file, 1);
+        Store cache(false, &grid, Retention::active);
+        unsigned char out = 0;
+        for (uint64_t i = 0; i < 3; ++i) cache.fill(Key{256, 256, 19, 36, 1, 1, 0, 0, i}, &out, 4 - 3, [&] { out = 1; });
+        cache.end_expectation(1);
+        cache.fill(Key{256, 256, 54, 106, 1, 1}, &out, 1, [&] { out = 2; });
+        cache.end_expectation(2);
+        grid.finish();
+    }
+    std::ifstream report(path);
+    const std::string text((std::istreambuf_iterator<char>(report)), {});
+    CHECK(text.find("retired\t1\t0\t0\t3\t3\n") != std::string::npos);
+    CHECK(text.find("iteration\t2\t4\t4\t1\t1\t0\t1\t0\t0\t0\t0\t0\n") != std::string::npos);
+    CHECK(text.find("retired\t2\t3\t3\t1\t1\n") != std::string::npos);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2) return grid_reports_live_outcomes_and_retains_entries_across_iterations(argv[1]) ||
-        grid_reports_cap_precedence_races_and_bounded_overflow(argv[1]);
+        grid_reports_cap_precedence_races_and_bounded_overflow(argv[1]) ||
+        grid_reports_retirement_rows(argv[1]) || retention_env_is_explicit_and_reported(argv[1]);
     const int keys = keeps_existing_keys_at_capacity();
     const int bytes = payload_at_limit_falls_back_without_evicting();
     return copies_immutable_bytes_and_keys_are_exact() || keys || bytes || concurrent_misses_both_run_without_producer_lock() ||
         allocation_failure_leaves_fresh_bytes_and_can_retry() || diagnostic_recomputes_and_prefers_fresh_on_mismatch() ||
-        job_is_opt_in_and_releases_all_entries();
+        job_is_opt_in_and_releases_all_entries() || active_retention_keeps_working_grid_within_caps() ||
+        active_retention_retires_only_unused_entries_between_expectations();
 }

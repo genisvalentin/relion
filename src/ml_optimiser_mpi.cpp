@@ -3933,7 +3933,7 @@ void MlOptimiserMpi::iterate()
 		}
 
 		expectation();
-		acc_ctf_cache::drain_grid_stats(iter);
+		acc_ctf_cache::end_expectation(iter);
 #ifdef DEBUG
 		std::cerr << " finished expectation..." << std::endl;
 #endif

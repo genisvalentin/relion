@@ -12,6 +12,10 @@ Each producer rank writes one `cache-grid-rank<N>.tsv` (`N=0` only in non-MPI). 
 
 At most 32 geometries are tracked per rank/iteration; extra geometries contribute to `grid_overflow`, not dropped calls. `iteration` rows combine grid rows, overflow, and exclusions and include end-of-expectation retained keys and payload bytes. Counters are drained once each expectation finishes; the cache is never reset by the drain. Prior completed iterations may be read while a run is active. The `complete` footer marks normal iterate completion; without it, the last expectation may be missing or incomplete. The cache policy and existing hit-verification report are unchanged.
 
+## I47 active-grid retention (opt-in)
+
+`RELION_CTF_CACHE_RETENTION=active` (with `RELION_CTF_CACHE=1`) retires, after each expectation, every entry that no eligible call looked up or inserted during that expectation. Unset, empty or `all` keeps the original job-lifetime retention; any other value is reported on stderr and keeps it. Keys, eligibility, the 1,024-key and 64 MiB caps, hit copies and the uncached fallback are unchanged. Retirement runs from `iterate()` on the controlling thread after `expectation()` has joined all particle workers, so no worker can hold a hit pointer; nothing is evicted during an expectation. Diagnostic reports add `retention_active`, `retired_keys` and `retired_bytes`; grid-stats files add one `retired` row per expectation (retired keys/bytes, then retained keys/bytes after retirement) following its `iteration` row, whose retained counts are from before retirement.
+
 ## Tests
 
 ```sh

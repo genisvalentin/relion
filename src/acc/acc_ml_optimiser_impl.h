@@ -2028,7 +2028,9 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
 	if (exp_ipass==0)
 		op.Mcoarse_significant.resizeNoCp(1,1,1, XSIZE(op.Mweight));
 
-	XFLOAT my_significant_weight;
+	// Non-CC coarse selection is carried by Mcoarse_significant, not this scalar.
+	// The fine pass computes its own cutoff before weighted sums.
+	XFLOAT my_significant_weight = 0.;
 	op.significant_weight = 0.;
 
     RFLOAT my_pixel_size = baseMLO->mydata.getImagePixelSize(op.part_id);

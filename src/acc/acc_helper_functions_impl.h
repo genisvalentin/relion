@@ -14,6 +14,7 @@
 */
 #ifdef _CUDA_ENABLED
 #include "src/acc/cuda/cuda_kernels/diff2_coarse_tiled.cuh"
+#include "src/acc/acc_d2c_capture.h"
 	using deviceStream_t = cudaStream_t;
 #elif _HIP_ENABLED
 	using deviceStream_t = hipStream_t;
@@ -1212,9 +1213,11 @@ void runDiff2KernelCoarse(
 			runDiff2KernelCoarse(projector, trans_x, trans_y, trans_z, corr_img, Fimg_real, Fimg_imag, d_eulers,
 					d_check, local_sqrtXi2, orientation_num, translation_num, image_size, stream, do_CC, data_is_3D, nullptr);
 		}
+        const int capture_id = relion_d2c_capture::before(projector, trans_x, trans_y, trans_z, corr_img, Fimg_real, Fimg_imag, d_eulers, diff2s, orientation_num, translation_num, image_size, stream, d2c_tiled::forcedCfg());
 		if (d2c_tiled::run(d2c_scratch, projector, trans_x, trans_y, corr_img, Fimg_real, Fimg_imag, d_eulers, diff2s,
 				orientation_num, translation_num, image_size, stream))
 		{
+            relion_d2c_capture::after(capture_id, projector, diff2s, ncheck, stream);
 			LAUNCH_HANDLE_ERROR(cudaGetLastError());
 			if (d_check)
 			{

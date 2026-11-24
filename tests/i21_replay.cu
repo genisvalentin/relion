@@ -1,30 +1,238 @@
+// I21: offline replay of a captured integrated K1 tiled coarse diff2 call.
+// Launches the worktree's actual d2c_tiled::run (prep kernel + v3 tiled kernel)
+// with the captured inputs, tile config and split-K, and scores it against the
+// same-call golden written by the production capture.
+//
+// Usage: i21_replay <capture.bin> <receipt.json> [repeats=3]
+// Exit: 0 = replay ran and met the contract, 1 = contract failed, 2 = invalid input/CUDA error.
 #include <cuda_runtime.h>
 #include <algorithm>
 #include <cmath>
-#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
-#include <fstream>
-#include <iostream>
-#include <iterator>
 #include <string>
 #include <vector>
-#ifndef _CUDA_ENABLED
-#define _CUDA_ENABLED
-#endif
-#include "src/acc/cuda/cuda_settings.h"
 #include "src/acc/cuda/cuda_kernels/diff2_coarse_tiled.cuh"
-#include "src/acc/i21_capture_format.h"
-#define CK(x) do{cudaError_t e=(x);if(e!=cudaSuccess){std::cerr<<#x<<": "<<cudaGetErrorString(e)<<"\n";return 2;}}while(0)
-struct Meta{uint32_t o,t,p;int impl,cfg;int mdlX,mdlY,mdlZ,imgX,imgY,imgZ,maxR,initY,initZ;float pad;int hasCplx;};
-struct Reader{const std::vector<uint8_t>&b;size_t at=0;template<class T> T take(){if(at+sizeof(T)>b.size())throw std::runtime_error("short payload");T v;memcpy(&v,b.data()+at,sizeof v);at+=sizeof v;return v;}template<class T>std::vector<T> vec(size_t n){if(n>(b.size()-at)/sizeof(T))throw std::runtime_error("short array");std::vector<T>v(n);memcpy(v.data(),b.data()+at,n*sizeof(T));at+=n*sizeof(T);return v;}};
-static cudaArray_t array(const void*src,int x,int y,int z,cudaChannelFormatDesc cd,size_t elem){cudaArray_t a=nullptr;cudaExtent ex=make_cudaExtent(x,y,z);cudaMalloc3DArray(&a,&cd,ex);cudaMemcpy3DParms cp{};cp.srcPtr=make_cudaPitchedPtr((void*)src,x*elem,x,y);cp.dstArray=a;cp.extent=ex;cp.kind=cudaMemcpyHostToDevice;cudaMemcpy3D(&cp);return a;}
-static cudaTextureObject_t tex(cudaArray_t a){cudaResourceDesc r{};r.resType=cudaResourceTypeArray;r.res.array.array=a;cudaTextureDesc t{};t.addressMode[0]=t.addressMode[1]=t.addressMode[2]=cudaAddressModeClamp;t.filterMode=cudaFilterModeLinear;t.readMode=cudaReadModeElementType;t.normalizedCoords=0;cudaTextureObject_t o=0;cudaCreateTextureObject(&o,&r,&t,nullptr);return o;}
-template<class T>static T* upload(const std::vector<T>&v){T*d=nullptr;cudaMalloc(&d,v.size()*sizeof(T));cudaMemcpy(d,v.data(),v.size()*sizeof(T),cudaMemcpyHostToDevice);return d;}
-int main(int argc,char**argv){if(argc!=2){std::cerr<<"usage: i21_replay capture.bin\n";return 2;}try{
- auto b=i21::read(argv[1]);Reader r{b};Meta m=r.take<Meta>();auto tx=r.vec<XFLOAT>(m.t),ty=r.vec<XFLOAT>(m.t),tz=r.vec<XFLOAT>(m.t),corr=r.vec<XFLOAT>(m.p),re=r.vec<XFLOAT>(m.p),im=r.vec<XFLOAT>(m.p),eu=r.vec<XFLOAT>((size_t)m.o*9),seed=r.vec<XFLOAT>((size_t)m.o*m.t);size_t mn=(size_t)m.mdlX*m.mdlY*m.mdlZ;auto mr=r.vec<XFLOAT>(mn),mi=r.vec<XFLOAT>(mn);std::vector<float2> mc;if(m.hasCplx)mc=r.vec<float2>(mn);auto gold=r.vec<XFLOAT>((size_t)m.o*m.t);if(r.at!=b.size())throw std::runtime_error("trailing payload");
- auto ar=array(mr.data(),m.mdlX,m.mdlY,m.mdlZ,cudaCreateChannelDesc<XFLOAT>(),sizeof(XFLOAT));auto ai=array(mi.data(),m.mdlX,m.mdlY,m.mdlZ,cudaCreateChannelDesc<XFLOAT>(),sizeof(XFLOAT));auto tr=tex(ar),ti=tex(ai);AccProjectorKernel pk(m.mdlX,m.mdlY,m.mdlZ,m.imgX,m.imgY,m.imgZ,m.initY,m.initZ,m.pad,m.maxR,tr,ti);
-#if !defined(PROJECTOR_NO_TEXTURES)
- if(m.hasCplx){auto ac=array(mc.data(),m.mdlX,m.mdlY,m.mdlZ,cudaCreateChannelDesc(32,32,0,0,cudaChannelFormatKindFloat),sizeof(float2));pk.mdlCplx=tex(ac);}
-#endif
- auto dx=upload(tx),dy=upload(ty),dc=upload(corr),dr=upload(re),di=upload(im),de=upload(eu),dseed=upload(seed);size_t no=(size_t)m.o*m.t;XFLOAT *out=nullptr,*scratch=nullptr;cudaMalloc(&out,no*sizeof(XFLOAT));cudaMemcpy(out,dseed,no*sizeof(XFLOAT),cudaMemcpyDeviceToDevice);cudaMalloc(&scratch,d2c_tiled::scratchFloats(m.t,m.p)*sizeof(XFLOAT));d2c_tiled::prepare(scratch,dx,dy,dr,di,dc,m.t,m.p,pk,0,m.impl==2);if(m.impl==2)d2c_tiled::launchAll<true>(m.cfg,de,reinterpret_cast<float2*>(scratch),scratch+2*(size_t)m.t*m.p,scratch+2*(size_t)m.t*m.p+m.p,scratch+2*(size_t)m.t*m.p+2*(size_t)m.p,pk,out,m.o,m.t,m.p,0);else d2c_tiled::launchAll<false>(m.cfg,de,reinterpret_cast<float2*>(scratch),scratch+2*(size_t)m.t*m.p,scratch+2*(size_t)m.t*m.p+m.p,scratch+2*(size_t)m.t*m.p+2*(size_t)m.p,pk,out,m.o,m.t,m.p,0);CK(cudaDeviceSynchronize());std::vector<XFLOAT>got(no);CK(cudaMemcpy(got.data(),out,no*sizeof(XFLOAT),cudaMemcpyDeviceToHost));size_t exact=0;double ma=0,mrerr=0;for(size_t i=0;i<no;i++){exact+=memcmp(&got[i],&gold[i],sizeof(XFLOAT))==0;double d=fabs((double)got[i]-gold[i]);ma=std::max(ma,d);mrerr=std::max(mrerr,d/std::max(1e-30,fabs((double)gold[i])));}std::string receipt=std::string(argv[1])+".receipt.json";std::ofstream f(receipt);f<<"{\"format_version\":1,\"entry_point\":\"d2c_tiled::prepare + launchAll\",\"impl\":"<<m.impl<<",\"cfg\":"<<m.cfg<<",\"outputs\":"<<no<<",\"bitwise_equal\":"<<exact<<",\"max_abs\":"<<ma<<",\"max_rel\":"<<mrerr<<",\"captured_gold\":\"same-call\"}\n";std::cout<<f.tellp()<<" receipt bytes; equal="<<exact<<"/"<<no<<" max_abs="<<ma<<" max_rel="<<mrerr<<"\n";return 0;
- }catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 2;}}
+#include "src/acc/acc_d2c_capture_format.h"
+
+namespace {
+
+using d2c_capture_fmt::Container;
+using d2c_capture_fmt::Meta;
+
+struct Fail { std::string what; };
+void ck(cudaError_t e, const char *what) { if (e != cudaSuccess) throw Fail{std::string(what) + ": " + cudaGetErrorString(e)}; }
+
+template <class T> cudaTextureObject_t texture3D(const std::vector<T> &host, int x, int y, int z, cudaArray_t &arr)
+{
+	cudaChannelFormatDesc desc = cudaCreateChannelDesc<T>();
+	cudaExtent ext = make_cudaExtent(x, y, z);
+	ck(cudaMalloc3DArray(&arr, &desc, ext), "cudaMalloc3DArray");
+	cudaMemcpy3DParms p = {};
+	p.srcPtr = make_cudaPitchedPtr((void *)host.data(), x * sizeof(T), x, y);
+	p.dstArray = arr;
+	p.extent = ext;
+	p.kind = cudaMemcpyHostToDevice;
+	ck(cudaMemcpy3D(&p), "model upload");
+	// Same descriptors as AccProjector::setMdlDim / initMdl.
+	cudaResourceDesc rd;
+	std::memset(&rd, 0, sizeof(rd));
+	rd.resType = cudaResourceTypeArray;
+	rd.res.array.array = arr;
+	cudaTextureDesc td;
+	std::memset(&td, 0, sizeof(td));
+	td.filterMode = cudaFilterModeLinear;
+	td.readMode = cudaReadModeElementType;
+	td.normalizedCoords = false;
+	for (int n = 0; n < 3; n++) td.addressMode[n] = cudaAddressModeClamp;
+	cudaTextureObject_t t = 0;
+	ck(cudaCreateTextureObject(&t, &rd, &td, nullptr), "cudaCreateTextureObject");
+	return t;
+}
+
+template <class T> T *upload(const std::vector<T> &v)
+{
+	T *d = nullptr;
+	ck(cudaMalloc(&d, std::max<size_t>(1, v.size()) * sizeof(T)), "cudaMalloc");
+	if (!v.empty()) ck(cudaMemcpy(d, v.data(), v.size() * sizeof(T), cudaMemcpyHostToDevice), "upload");
+	return d;
+}
+
+template <class T> void need(const Container &c, const char *name, size_t n, std::vector<T> &out)
+{
+	if (!c.get(name, n, out)) throw Fail{std::string("missing or mis-sized section ") + name};
+}
+
+struct Score
+{
+	size_t n = 0, bitwise = 0, nonfinite = 0;
+	double max_abs = 0, max_rel = 0, max_rel_shifted = 0;
+	size_t argmin_ref = 0, argmin_new = 0;
+	double min_ref = 0, min_new = 0;
+};
+
+Score compare(const std::vector<XFLOAT> &ref, const std::vector<XFLOAT> &got)
+{
+	Score s;
+	s.n = ref.size();
+	s.argmin_ref = std::min_element(ref.begin(), ref.end()) - ref.begin();
+	s.argmin_new = std::min_element(got.begin(), got.end()) - got.begin();
+	s.min_ref = ref[s.argmin_ref];
+	s.min_new = got[s.argmin_new];
+	for (size_t i = 0; i < s.n; ++i)
+	{
+		if (std::memcmp(&ref[i], &got[i], sizeof(XFLOAT)) == 0) ++s.bitwise;
+		if (!std::isfinite(got[i]) || !std::isfinite(ref[i])) { ++s.nonfinite; continue; }
+		const double d = std::fabs(double(got[i]) - ref[i]);
+		s.max_abs = std::max(s.max_abs, d);
+		s.max_rel = std::max(s.max_rel, d / std::max(1e-30, std::fabs(double(ref[i]))));
+		// Score-minus-minimum is what the significance/weight consumers use.
+		const double shifted_ref = double(ref[i]) - s.min_ref, shifted_new = double(got[i]) - s.min_new;
+		s.max_rel_shifted = std::max(s.max_rel_shifted,
+				std::fabs(shifted_new - shifted_ref) / std::max(1.0, std::fabs(shifted_ref)));
+	}
+	return s;
+}
+
+void json(FILE *f, const char *key, const Score &s, bool last)
+{
+	std::fprintf(f, "  \"%s\": {\"n\": %zu, \"bitwise_equal\": %zu, \"nonfinite\": %zu, \"max_abs\": %.9g, "
+			"\"max_rel\": %.9g, \"max_rel_score_minus_min\": %.9g, \"argmin_ref\": %zu, \"argmin\": %zu, "
+			"\"min_ref\": %.9g, \"min\": %.9g}%s\n", key, s.n, s.bitwise, s.nonfinite, s.max_abs, s.max_rel,
+			s.max_rel_shifted, s.argmin_ref, s.argmin_new, s.min_ref, s.min_new, last ? "" : ",");
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+	if (argc < 3 || argc > 4)
+	{
+		std::fprintf(stderr, "usage: %s <capture.bin> <receipt.json> [repeats=3]\n", argv[0]);
+		return 2;
+	}
+	const std::string cap_path = argv[1], receipt = argv[2];
+	const int repeats = argc == 4 ? std::max(1, std::atoi(argv[3])) : 3;
+	try
+	{
+		Container cap, model;
+		std::string err;
+		const uint64_t cap_bytes = 8ull << 30;
+		if (!d2c_capture_fmt::read(cap_path, cap, cap_bytes, err)) throw Fail{"capture: " + err};
+		const auto *ms = cap.find("meta");
+		if (!ms || ms->data.size() != sizeof(Meta)) throw Fail{"missing meta"};
+		Meta m;
+		std::memcpy(&m, ms->data.data(), sizeof(m));
+		if (m.xfloat_bytes != sizeof(XFLOAT)) throw Fail{"XFLOAT width differs from capture"};
+		const std::string dir = cap_path.substr(0, cap_path.find_last_of('/') + 1);
+		char mname[40];
+		std::snprintf(mname, sizeof(mname), "model-%016llx.bin", (unsigned long long)m.model_hash);
+		if (!d2c_capture_fmt::read(dir + mname, model, cap_bytes, err)) throw Fail{std::string(mname) + ": " + err};
+		if (model.combined_hash() != m.model_hash) throw Fail{"model hash mismatch"};
+
+		const size_t O = m.O, T = m.T, P = m.P, OT = O * T, V = size_t(m.mdlX) * m.mdlY * m.mdlZ;
+		std::vector<XFLOAT> tx, ty, tz, corr, re, im, eul, seed, golden, mre, mim;
+		need(cap, "trans_x", T, tx); need(cap, "trans_y", T, ty); need(cap, "trans_z", T, tz);
+		need(cap, "corr", P, corr); need(cap, "fimg_real", P, re); need(cap, "fimg_imag", P, im);
+		need(cap, "eulers", O * 9, eul); need(cap, "seed", OT, seed); need(cap, "golden", OT, golden);
+		need(model, "mdl_real", V, mre); need(model, "mdl_imag", V, mim);
+		std::vector<float2> mcplx;
+		if (m.has_cplx) need(model, "mdl_cplx", V, mcplx);
+
+		// Reproduce the production dispatch exactly: same impl, resolved config and split-K.
+		// d2c_tiled caches these on first use, so set them before any d2c_tiled call.
+		char buf[32];
+		std::snprintf(buf, sizeof(buf), "%lld", (long long)m.impl); setenv("RELION_D2C_IMPL", buf, 1);
+		std::snprintf(buf, sizeof(buf), "%lld", (long long)m.cfg); setenv("RELION_D2C_CFG", buf, 1);
+		std::snprintf(buf, sizeof(buf), "%lld", (long long)m.ksplit); setenv("RELION_D2C_KSPLIT", buf, 1);
+		unsetenv("RELION_D2C_DBG"); unsetenv("RELION_D2C_CHECK"); unsetenv("RELION_D2C_CARVEOUT");
+
+		cudaArray_t a_re = nullptr, a_im = nullptr, a_cp = nullptr;
+		const cudaTextureObject_t t_re = texture3D(mre, m.mdlX, m.mdlY, m.mdlZ, a_re);
+		const cudaTextureObject_t t_im = texture3D(mim, m.mdlX, m.mdlY, m.mdlZ, a_im);
+		AccProjectorKernel pk(m.mdlX, m.mdlY, m.mdlZ, m.imgX, m.imgY, m.imgZ, m.mdlInitY, m.mdlInitZ,
+				(XFLOAT)m.padding_factor, m.maxR, t_re, t_im);
+		if (m.has_cplx) pk.mdlCplx = texture3D(mcplx, m.mdlX, m.mdlY, m.mdlZ, a_cp);
+
+		XFLOAT *d_tx = upload(tx), *d_ty = upload(ty), *d_corr = upload(corr), *d_re = upload(re),
+			*d_im = upload(im), *d_eul = upload(eul), *d_out = upload(seed);
+		std::vector<XFLOAT> scratch_init(d2c_tiled::scratchFloats(T, P), XFLOAT(0));
+		XFLOAT *d_scratch = upload(scratch_init);
+		cudaStream_t stream;
+		ck(cudaStreamCreate(&stream), "cudaStreamCreate");
+
+		std::vector<std::vector<XFLOAT>> runs;
+		bool geometry_ok = true;
+		d2c_tiled::LaunchRecord rec;
+		for (int r = 0; r < repeats; ++r)
+		{
+			ck(cudaMemcpy(d_out, seed.data(), OT * sizeof(XFLOAT), cudaMemcpyHostToDevice), "seed");
+			if (!d2c_tiled::run(d_scratch, pk, d_tx, d_ty, d_corr, d_re, d_im, d_eul, d_out, O, T, P, stream))
+				throw Fail{"d2c_tiled::run declined the call"};
+			ck(cudaGetLastError(), "launch");
+			ck(cudaStreamSynchronize(stream), "sync");
+			rec = d2c_tiled::lastLaunch();
+			geometry_ok = geometry_ok && rec.cfg == m.cfg && rec.grid_x == m.grid_x && rec.grid_y == m.grid_y &&
+				rec.grid_z == m.grid_z && rec.threads == m.threads && rec.cps == m.cps;
+			std::vector<XFLOAT> got(OT);
+			ck(cudaMemcpy(got.data(), d_out, OT * sizeof(XFLOAT), cudaMemcpyDeviceToHost), "readback");
+			runs.push_back(std::move(got));
+		}
+		const Score first = compare(golden, runs[0]);
+		Score worst = first, repeat;
+		bool argmin_same = first.argmin_new == first.argmin_ref, finite = first.nonfinite == 0;
+		for (size_t r = 1; r < runs.size(); ++r)
+		{
+			const Score s = compare(golden, runs[r]);
+			argmin_same = argmin_same && s.argmin_new == s.argmin_ref;
+			finite = finite && s.nonfinite == 0;
+			if (std::max(s.max_rel, s.max_rel_shifted) > std::max(worst.max_rel, worst.max_rel_shifted)) worst = s;
+			const Score rr = compare(runs[0], runs[r]);
+			if (r == 1 || rr.bitwise < repeat.bitwise) repeat = rr;
+		}
+		// Map the argmin through the captured class/orientation table (what mapAllWeightsToMweights writes).
+		std::vector<unsigned long> map;
+		const bool have_map = cap.get("iorientclasses", O, map);
+		auto mapped = [&](size_t idx) {
+			return have_map ? (long long)(map[idx / T] * T + idx % T) : -1LL;
+		};
+		int sms = 0, dev = 0;
+		cudaGetDevice(&dev);
+		cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
+
+		// Contract: identical dispatch geometry, finite values, same argmin, relative error within
+		// FP32 split-K reassociation (atomicAdd order) bounds.
+		const double rel_limit = 1e-5;
+		const bool pass = geometry_ok && finite && argmin_same &&
+			worst.max_rel <= rel_limit && worst.max_rel_shifted <= rel_limit;
+
+		FILE *f = std::fopen(receipt.c_str(), "w");
+		if (!f) throw Fail{"cannot write receipt"};
+		std::fprintf(f, "{\n  \"capture\": \"%s\",\n  \"model\": \"%s\",\n  \"entry_point\": \"d2c_tiled::run\",\n"
+				"  \"impl\": %lld, \"cfg\": %lld, \"ksplit\": %lld, \"cps\": %lld,\n"
+				"  \"captured_grid\": [%lld, %lld, %lld], \"replay_grid\": [%d, %d, %d], \"threads\": %d,\n"
+				"  \"captured_num_sms\": %lld, \"replay_num_sms\": %d, \"geometry_identical\": %s,\n"
+				"  \"O\": %zu, \"T\": %zu, \"P\": %zu, \"iter\": %lld, \"part_id\": %lld, \"iclass\": %lld, \"rank\": %lld,\n"
+				"  \"repeats\": %d, \"rel_limit\": %g,\n  \"argmin_mapped_ref\": %lld, \"argmin_mapped\": %lld,\n",
+				cap_path.c_str(), mname, (long long)m.impl, (long long)m.cfg, (long long)m.ksplit, (long long)m.cps,
+				(long long)m.grid_x, (long long)m.grid_y, (long long)m.grid_z, rec.grid_x, rec.grid_y, rec.grid_z,
+				rec.threads, (long long)m.num_sms, sms, geometry_ok ? "true" : "false", O, T, P, (long long)m.iter,
+				(long long)m.part_id, (long long)m.iclass, (long long)m.rank, repeats, rel_limit,
+				mapped(first.argmin_ref), mapped(first.argmin_new));
+		json(f, "first_vs_golden", first, false);
+		json(f, "worst_vs_golden", worst, false);
+		if (runs.size() > 1) json(f, "repeat_vs_first", repeat, false);
+		std::fprintf(f, "  \"pass\": %s\n}\n", pass ? "true" : "false");
+		std::fclose(f);
+		std::printf("%s: %s bitwise %zu/%zu max_rel %.3g argmin %s geometry %s\n", cap_path.c_str(),
+				pass ? "PASS" : "FAIL", first.bitwise, first.n, worst.max_rel,
+				argmin_same ? "same" : "DIFFERENT", geometry_ok ? "same" : "DIFFERENT");
+		return pass ? 0 : 1;
+	}
+	catch (const Fail &e)
+	{
+		std::fprintf(stderr, "i21_replay: %s\n", e.what.c_str());
+		return 2;
+	}
+}

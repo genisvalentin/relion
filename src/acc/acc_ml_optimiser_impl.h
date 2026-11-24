@@ -1,5 +1,6 @@
 #ifdef _CUDA_ENABLED
 #include "src/acc/cuda/cuda_kernels/diff2_coarse_tiled.cuh"
+#include "src/acc/acc_d2c_capture.h"
 #endif
 #include "src/acc/acc_stage_timer.h"
 static omp_lock_t global_mutex;
@@ -1347,6 +1348,13 @@ void getAllSquaredDifferencesCoarse(
 						op.local_Minvsigma2.zdim,
 						op.local_Minvsigma2.xdim-1);
 
+#ifdef _CUDA_ENABLED
+				// I21: provenance for the opt-in coarse capture (no-op unless RELION_D2C_CAPTURE_DIR is set).
+				d2c_capture::ContextScope capture_context(
+						~projectorPlans[iclass*sp.nr_images + img_id].iorientclasses,
+						baseMLO->iter, op.part_id, iclass, img_id, ibody, sp.nr_images,
+						baseMLO->mymodel.nr_bodies, sp.iclass_max - sp.iclass_min + 1);
+#endif
                 runDiff2KernelCoarse(
 						projKernel,
 						&(~trans_xyz)[trans_x_offset], //~trans_x,

@@ -266,6 +266,10 @@ Three interleaved unprofiled pairs per regime (sub1000, j4) gave median paired w
 
 Reanalyzed existing `runs/Q5-translation-reuse/{G3,L5}/trace/off/trace.sqlite` (sub200, j4, pad 1). The CUDA D2H size buckets consistent with the `d_Fimg` half-grid shape contained **400 pageable copies per regime** (two per image), **23,712 B** in G3 and **108,896 B** in L5. Each DMA record joined to `cudaMemcpyAsync` by correlation ID, followed by `cudaStreamSynchronize` as the next CUDA API on the same thread. Median host **copy-call plus following wait** was **95.531 µs G3 / 79.500 µs L5**; median DMA duration was **2.976 / 17.217 µs**. The intervals measure different things: the host call can wait for earlier GPU work and worker intervals can overlap. Size and API sequence identify candidate transfers, not instrumented call-site ground truth. Use this as a baseline for the three-mode readback pilot, not as staging or achievable wall savings.
 
+### Q5-3 production readback parity
+
+Native CUDA `dd600ae2`: G3/L5 sub200 masked and unmasked readback bytes matched the original in reused pageable and pinned modes; forced cap fallback was observed at both sites. The CUDA unit passed Compute Sanitizer memcheck (zero errors). The matched-image reconstruction fixture exercised the third production branch: each mode passed **189,042** readback comparisons, including **4,501** reconstruction readbacks, with no fallback on these parity runs. This is a byte-parity diagnostic, not a standard L3 FSC or timing result. Interleaved unprofiled G3/L5 timing queued. Raw: `runs/Q5-fourier-readback/{smoke.qQcFH7,reconstruct.SBUlS3,timing-launch.log}`.
+
 ## Setup experiments (track O, out of scope; information only)
 CUDA MPS let 2 follower processes overlap on the GPU (−25 %). 4 followers + MPS reached 137 s with code + S1 + S2, which shows the GPU still has idle capacity at the baseline layout. Not counted.
 

@@ -9574,6 +9574,19 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
                             A1 = mydata.obsModel.applyAnisoMag(A1, optics_group);
                             A1 = mydata.obsModel.applyScaleDifference(A1, optics_group, mymodel.ori_size, mymodel.pixel_size);
                             (mymodel.PPref[iclass]).get2DFourierTransform(raw_F1, A1);
+                        }
+
+                        // Apply the angular or shift error
+                        RFLOAT rot2 = rot1;
+                        RFLOAT tilt2 = tilt1;
+                        RFLOAT psi2 = psi1;
+                        RFLOAT xshift = xoff1;
+                        RFLOAT yshift = yoff1;
+                        RFLOAT zshift = zoff1;
+
+                        // Perturb psi or xoff , depending on the mode
+                        if (imode == 0)
+                        {
                             if (mymodel.ref_dim == 3)
                             {
                                 // Randomly change rot, tilt or psi
@@ -9701,6 +9714,25 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
             } // end for imode
 
         } // end for part_id
+        for (long int h1_ip = 0; h1_ip < nr_particles; h1_ip++)
+        {
+            acc_rot_class += acc_rot_p[h1_ip];
+            acc_trans_class += acc_trans_p[h1_ip];
+            mymodel.orientability_contrib[iclass] += orient_p[h1_ip];
+        }
+        progress_bar(nr_particles*(iclass+1));
+
+        mymodel.acc_rot[iclass]   = acc_rot_class / (RFLOAT)nr_particles;
+        mymodel.acc_trans[iclass] = acc_trans_class / (RFLOAT)nr_particles;
+
+        // Store normalised spectral contributions to orientability
+        if (mymodel.orientability_contrib[iclass].sum() > 0.)
+            mymodel.orientability_contrib[iclass]   /= mymodel.orientability_contrib[iclass].sum();
+
+        // Keep the orientational accuracy of the best class for the auto-sampling approach
+        acc_rot     = XMIPP_MIN(mymodel.acc_rot[iclass], acc_rot);
+        acc_trans   = XMIPP_MIN(mymodel.acc_trans[iclass], acc_trans);
+
 
 
         // Richard's formula with Greg's constant

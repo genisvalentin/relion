@@ -99,6 +99,10 @@ Opt-in `RELION_Q5_TRANSLATION_REUSE=1`, `wp/Q5-translation-reuse` (`0116d71e`). 
 
 `224d5577` adds a stream wait before the host read only on the helical noise-mask path. Native `sm_89` serial and MPI builds verified. The isolated GPU pinned-copy probe returned **1,024/1,024** stale values without a wait and the exact payload with the wait. All CUDA 2D smoke modes passed (helical noise, helical zero, nonhelical noise), including output identity and mode checks on 200 beta-gal particles. The first verifier failed because STAR scalar labels retain their leading underscores, not because RELION failed; the corrected verifier rechecked the existing result before running the controls. This exercises branch conditions, not scientific helical quality. No full helical FSC or performance result. Raw: `runs/I16-helical-noise/{pinned-check.log,smoke-resume.log,smoke/}`.
 
+## Q5 correctness — combined I14/I16 qualification (I42)
+
+`d85bcfdf` contains only those two fixes over `857f12cf`. Native CUDA serial/MPI and hashed controls verified. Fresh workspace-off beta-gal L3 used unchanged n3/j4 pad-1 flags and the pinned input and mask; both runs exited 0 with both half-maps. Fixed corrected masked FSC **3.0097 / 3.4936 Å**; deltas **+0.00015 / +0.00049 Å** versus matched Q5 control and **+0.00101 / −0.00156 Å** versus pinned baseline. Both 0.10 Å and strict checks pass. All three combined CUDA 2D branch smokes passed on the same 200 images: helical noise, helical zero, and nonhelical noise. This is not full helical-map FSC qualification. No default branch change or speedup claim. Raw: `runs/Q5-correctness/{qualification.log,fsc-paired.txt,fsc-pinned.txt,helical-smoke.log}`.
+
 ## Q6 — live 2D CTF profile (I37)
 
 Native Ada MPI, pinned beta-gal L3 (n3/j4, pad 1, no MPS). Enabled smoke captured both followers; no-CTF and opt-out emitted nothing. Full refinement exited 0 with both final half-maps. Corrected masked FSC **3.0108 / 3.4939 Å** (Δ **+0.00214 / −0.00118 Å**; mean FSC Δ **−0.00027**): both 0.10 Å limits and the historical strict gate passed.

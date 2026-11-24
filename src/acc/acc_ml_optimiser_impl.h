@@ -2,6 +2,7 @@
 #include "src/acc/cuda/cuda_kernels/diff2_coarse_tiled.cuh"
 #endif
 #include "src/acc/acc_stage_timer.h"
+#include "src/acc/acc_live_ctf_trace.h"
 static omp_lock_t global_mutex;
 
 #ifdef _SYCL_ENABLED
@@ -821,6 +822,8 @@ void getFourierTransformsAndCtfs(long int part_id,
 			else
 			{
 				CTIC(accMLO->timer,"CTFRead2D");
+				using namespace acc_live_ctf_trace;
+				Sample trace(!op.is_tomo && sp.nr_images == 1);
 				CTF ctf;
 
                 if (op.is_tomo)
@@ -856,7 +859,26 @@ void getFourierTransformsAndCtfs(long int part_id,
 					}
 				}
 
-                                CTOC(accMLO->timer,"CTFRead2D");
+				if (trace)
+				{
+					trace.stop();
+					const auto box = baseMLO->image_full_size[optics_group];
+					const auto flags = DAMPING |
+						(baseMLO->ctf_phase_flipped ? PHASE_FLIPPED : 0u) |
+						(baseMLO->only_flip_phases ? ONLY_FLIP_PHASES : 0u) |
+						(baseMLO->intact_ctf_first_peak ? INTACT_FIRST_PEAK : 0u) |
+						(baseMLO->do_ctf_padding ? PADDING : 0u) |
+						(ctf_premultiplied ? PREMULTIPLIED : 0u);
+					trace.finish(part_id, baseMLO->iter, box, box,
+						XSIZE(Fctf), YSIZE(Fctf), ZSIZE(Fctf), NSIZE(Fctf), optics_group, group_id, flags, my_pixel_size,
+						DIRECT_A2D_ELEM(baseMLO->exp_metadata, op.metadata_offset, METADATA_CTF_DEFOCUS_U),
+						DIRECT_A2D_ELEM(baseMLO->exp_metadata, op.metadata_offset, METADATA_CTF_DEFOCUS_V),
+						DIRECT_A2D_ELEM(baseMLO->exp_metadata, op.metadata_offset, METADATA_CTF_DEFOCUS_ANGLE),
+						DIRECT_A2D_ELEM(baseMLO->exp_metadata, op.metadata_offset, METADATA_CTF_BFACTOR),
+						DIRECT_A2D_ELEM(baseMLO->exp_metadata, op.metadata_offset, METADATA_CTF_KFACTOR),
+						DIRECT_A2D_ELEM(baseMLO->exp_metadata, op.metadata_offset, METADATA_CTF_PHASE_SHIFT));
+				}
+				CTOC(accMLO->timer,"CTFRead2D");
 			}
 		}
 		else

@@ -19,6 +19,7 @@
  ***************************************************************************/
 
 #include <src/ml_optimiser_mpi.h>
+#include "src/acc/acc_live_ctf_trace.h"
 
 int main(int argc, char **argv)
 {
@@ -32,8 +33,10 @@ int main(int argc, char **argv)
 		// Set things up
 		optimiser.initialise();
 
-		// Iterate
-    		optimiser.iterate();
+			// Iterate
+		acc_live_ctf_trace::start_process();
+		optimiser.iterate();
+		acc_live_ctf_trace::flush(optimiser.node->rank);
 	}
 	catch (RelionError XE)
 	{

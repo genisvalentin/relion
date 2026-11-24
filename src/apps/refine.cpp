@@ -19,6 +19,7 @@
  ***************************************************************************/
 
 #include <src/ml_optimiser.h>
+#include "src/acc/acc_live_ctf_trace.h"
 
 /**************************************************************************
 		Main
@@ -36,7 +37,9 @@ int main(int argc, char **argv)
 		optimiser.initialise();
 
 		// Do the real work
+		acc_live_ctf_trace::start_process();
 		optimiser.iterate();
+		acc_live_ctf_trace::flush(0);
 	}
 	catch (RelionError XE)
 	{

@@ -3661,7 +3661,9 @@ void MlOptimiserMpi::calculateExpectedAngularErrors(long int my_first_part_id, l
 			exp_fn_ctf = rec_buf2;
 			free(rec_buf2);
 		}
-		MlOptimiser::calculateExpectedAngularErrors(my_first_part_id, my_last_part_id);
+		const char *reuse = getenv("RELION_T1_ACCURACY_REUSE");
+		const bool reuse_nominal = !reuse || strcmp(reuse, "0") != 0;
+		MlOptimiser::calculateExpectedAngularErrors(my_first_part_id, my_last_part_id, reuse_nominal);
 	}
 
 	// The reconstructing follower Bcast acc_rottilt, acc_psi, acc_trans to all other nodes!

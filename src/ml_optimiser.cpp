@@ -36,6 +36,7 @@
 #include <time.h>
 #include <math.h>
 #include <ctime>
+#include <cstdint>
 #include <iostream>
 #include <string>
 #include <fstream>
@@ -9310,7 +9311,8 @@ void MlOptimiser::updateOverallChangesInHiddenVariables()
 }
 
 
-void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long int my_last_part_id)
+void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long int my_last_part_id,
+                                                bool reuse_nominal)
 {
 
      // Separate angular error estimate for each of the classes
@@ -9352,6 +9354,7 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
         // testbed H1: particles are processed in parallel; per-particle results are reduced afterwards in particle order (deterministic)
         std::vector<RFLOAT> acc_rot_p(nr_particles, 0.), acc_trans_p(nr_particles, 0.);
         std::vector<MultidimArray<RFLOAT> > orient_p(nr_particles);
+        const bool reuse_class = reuse_nominal && !mydata.is_tomo && mymodel.data_dim == 2 && mymodel.ref_dim == 3;
         const int h1_threads = (getenv("RELION_ACC_SERIAL") != NULL) ? 1 : XMIPP_MAX(1, nr_threads);
         #pragma omp parallel for num_threads(h1_threads) schedule(dynamic, 1)
         for (long int h1_ip = 0; h1_ip < nr_particles; h1_ip++)
@@ -9367,6 +9370,12 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
 
             std::vector<MultidimArray<RFLOAT> > Fctfs;
             long int part_id = mydata.sorted_idx[part_id_sorted];
+
+            const bool reuse_particle = reuse_class && mydata.numberOfImagesInParticle(part_id) == 1;
+            // Thread-private, particle/class/body-local. Leave both grids unallocated until
+            // the first valid probe. The shift reads raw F1, not its CTF-weighted version.
+            MultidimArray<Complex> nominal_raw, nominal_weighted;
+            bool have_nominal = false;
 
             int group_id = mydata.getGroupId(part_id);
             RFLOAT my_pixel_size = mydata.getImagePixelSize(part_id);
@@ -9544,35 +9553,27 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
                     RFLOAT yoff1 = 0.;
                     RFLOAT zoff1 = 0.;
 
+                    auto &raw_F1 = reuse_particle ? nominal_raw : F1;
+                    const auto &scored_F1 = reuse_particle ? (do_ctf_correction ? nominal_weighted : nominal_raw) : F1;
+
                     // sum my_snr over all img_id
                     my_snr = 0.;
                     for (int img_id = 0; img_id < mydata.numberOfImagesInParticle(part_id); img_id++)
                     {
 
-                        if (mymodel.data_dim == 2)
-                            F1.initZeros(current_image_size, current_image_size/ 2 + 1);
-                        else
-                            F1.initZeros(current_image_size, current_image_size, current_image_size/ 2 + 1);
-
-                        // Get the FT of the first image
-                        Euler_angles2matrix(rot1, tilt1, psi1, A1, false);
-
-                        if (mydata.is_tomo) A1 = mydata.getRotationMatrix(part_id, img_id) * A1;
-                        A1 = mydata.obsModel.applyAnisoMag(A1, optics_group);
-                        A1 = mydata.obsModel.applyScaleDifference(A1, optics_group, mymodel.ori_size, mymodel.pixel_size);
-                        (mymodel.PPref[iclass]).get2DFourierTransform(F1, A1);
-
-                        // Apply the angular or shift error
-                        RFLOAT rot2 = rot1;
-                        RFLOAT tilt2 = tilt1;
-                        RFLOAT psi2 = psi1;
-                        RFLOAT xshift = xoff1;
-                        RFLOAT yshift = yoff1;
-                        RFLOAT zshift = zoff1;
-
-                        // Perturb psi or xoff , depending on the mode
-                        if (imode == 0)
+                        if (!have_nominal)
                         {
+                            if (mymodel.data_dim == 2)
+                                raw_F1.initZeros(current_image_size, current_image_size/ 2 + 1);
+                            else
+                                raw_F1.initZeros(current_image_size, current_image_size, current_image_size/ 2 + 1);
+
+                            // Projector::project reads the projector and matrix, writing only the output grid.
+                            Euler_angles2matrix(rot1, tilt1, psi1, A1, false);
+                            if (mydata.is_tomo) A1 = mydata.getRotationMatrix(part_id, img_id) * A1;
+                            A1 = mydata.obsModel.applyAnisoMag(A1, optics_group);
+                            A1 = mydata.obsModel.applyScaleDifference(A1, optics_group, mymodel.ori_size, mymodel.pixel_size);
+                            (mymodel.PPref[iclass]).get2DFourierTransform(raw_F1, A1);
                             if (mymodel.ref_dim == 3)
                             {
                                 // Randomly change rot, tilt or psi
@@ -9632,44 +9633,63 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
                                 mydata.getTranslationInTiltSeries(part_id, img_id, xshift, yshift, zshift, xshift, yshift, zshift);
                             }
 
-                            // Get shifted version
-                            shiftImageInFourierTransform(F1, F2, (RFLOAT)image_full_size[optics_group], -xshift, -yshift, -zshift);
+                            // The shift reads raw F1 and writes only the distinct F2 grid.
+                            shiftImageInFourierTransform(raw_F1, F2, (RFLOAT)image_full_size[optics_group], -xshift, -yshift, -zshift);
                         }
 
-                        // Apply CTF to F1 and F2 if necessary
+
+                        // Fctfs already contains CTF^2 for premultiplied data.
                         if (do_ctf_correction)
                         {
-                            // JO 5Mar2020: For both 2D and 3D data, CTF^2 will be provided if ctf_premultiplied!
-                            // JO 5Mar2020: For both 2D and 3D data, CTF^2 will be provided if ctf_premultiplied!
-                            FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(F1)
+                            if (reuse_particle)
                             {
-                                DIRECT_MULTIDIM_ELEM(F1, n) *= DIRECT_MULTIDIM_ELEM(Fctfs[img_id], n);
-                                DIRECT_MULTIDIM_ELEM(F2, n) *= DIRECT_MULTIDIM_ELEM(Fctfs[img_id], n);
+                                if (!have_nominal)
+                                {
+                                    nominal_weighted.resize(nominal_raw);
+                                    FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(nominal_raw)
+                                    {
+                                        DIRECT_MULTIDIM_ELEM(nominal_weighted, n) = DIRECT_MULTIDIM_ELEM(nominal_raw, n);
+                                        DIRECT_MULTIDIM_ELEM(nominal_weighted, n) *= DIRECT_MULTIDIM_ELEM(Fctfs[img_id], n);
+                                    }
+                                }
+                                FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(F2)
+                                    DIRECT_MULTIDIM_ELEM(F2, n) *= DIRECT_MULTIDIM_ELEM(Fctfs[img_id], n);
+                            }
+                            else
+                            {
+                                FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(F1)
+                                {
+                                    DIRECT_MULTIDIM_ELEM(F1, n) *= DIRECT_MULTIDIM_ELEM(Fctfs[img_id], n);
+                                    DIRECT_MULTIDIM_ELEM(F2, n) *= DIRECT_MULTIDIM_ELEM(Fctfs[img_id], n);
+                                }
                             }
                         }
+                        have_nominal = reuse_particle;
 
-                        FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(F1)
+
+                        FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(scored_F1)
                         {
                             int ires = DIRECT_MULTIDIM_ELEM(*myMresol, n);
                             int ires_remapped = ROUND(remap_image_sizes * ires);
                             if (ires > 0 && ires_remapped < XSIZE(mymodel.sigma2_noise[optics_group]))
                             {
-                                my_snr += norm(DIRECT_MULTIDIM_ELEM(F1, n) - DIRECT_MULTIDIM_ELEM(F2, n)) / (2 * sigma2_fudge * mymodel.sigma2_noise[optics_group](ires_remapped) );
+                                my_snr += norm(DIRECT_MULTIDIM_ELEM(scored_F1, n) - DIRECT_MULTIDIM_ELEM(F2, n)) / (2 * sigma2_fudge * mymodel.sigma2_noise[optics_group](ires_remapped) );
                             }
                         }
 
                     } // end for img_id
 
+
                     // Only for the psi-angle and the translations, and only when my_prob < 0.01 calculate a histogram of the contributions at each resolution shell
                     if (my_snr > pvalue && imode == 0)
                     {
-                        FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(F1)
+                        FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(scored_F1)
                         {
                             int ires = DIRECT_MULTIDIM_ELEM(*myMresol, n);
                             int ires_remapped = ROUND(remap_image_sizes * ires);
                             if (ires > 0 && ires_remapped < XSIZE(mymodel.sigma2_noise[optics_group]))
                                 my_orient(ires_remapped) +=
-                                        norm(DIRECT_MULTIDIM_ELEM(F1, n) - DIRECT_MULTIDIM_ELEM(F2, n)) / ( (2 * sigma2_fudge * mymodel.sigma2_noise[optics_group](ires_remapped) ) );
+                                        norm(DIRECT_MULTIDIM_ELEM(scored_F1, n) - DIRECT_MULTIDIM_ELEM(F2, n)) / ( (2 * sigma2_fudge * mymodel.sigma2_noise[optics_group](ires_remapped) ) );
                         }
                     }
 
@@ -9681,24 +9701,6 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
             } // end for imode
 
         } // end for part_id
-        for (long int h1_ip = 0; h1_ip < nr_particles; h1_ip++)
-        {
-            acc_rot_class += acc_rot_p[h1_ip];
-            acc_trans_class += acc_trans_p[h1_ip];
-            mymodel.orientability_contrib[iclass] += orient_p[h1_ip];
-        }
-        progress_bar(nr_particles*(iclass+1));
-
-        mymodel.acc_rot[iclass]   = acc_rot_class / (RFLOAT)nr_particles;
-        mymodel.acc_trans[iclass] = acc_trans_class / (RFLOAT)nr_particles;
-
-        // Store normalised spectral contributions to orientability
-        if (mymodel.orientability_contrib[iclass].sum() > 0.)
-            mymodel.orientability_contrib[iclass]   /= mymodel.orientability_contrib[iclass].sum();
-
-        // Keep the orientational accuracy of the best class for the auto-sampling approach
-        acc_rot     = XMIPP_MIN(mymodel.acc_rot[iclass], acc_rot);
-        acc_trans   = XMIPP_MIN(mymodel.acc_trans[iclass], acc_trans);
 
 
         // Richard's formula with Greg's constant
@@ -9711,6 +9713,7 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
 
     } // end loop iclass
     progress_bar(nr_particles * mymodel.nr_classes * mymodel.nr_bodies);
+
 
 
     std::cout << " Auto-refine: Estimated accuracy angles= " << acc_rot<< " degrees; offsets= " << acc_trans << " Angstroms" << std::endl;

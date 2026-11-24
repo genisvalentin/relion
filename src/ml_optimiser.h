@@ -1201,7 +1201,8 @@ public:
 
 	// Calculate expected error in orientational assignments
 	// Based on comparing projections of the model and see how many degrees apart gives rise to difference of power > 3*sigma^ of the noise
-	void calculateExpectedAngularErrors(long int my_first_part_id, long int my_last_part_id);
+	void calculateExpectedAngularErrors(long int my_first_part_id, long int my_last_part_id,
+			bool reuse_nominal = false);
 
 	// Adjust angular sampling based on the expected angular accuracies for auto-refine procedure
 	void updateAngularSampling(bool verb = true);

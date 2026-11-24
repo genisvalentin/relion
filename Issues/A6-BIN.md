@@ -11,7 +11,7 @@ priority: 3
 owner: "unassigned"
 parent: "[[A6]]"
 discovered_in: null
-blocked_by: ["[[I21]]"]
+blocked_by: ["[[I51]]"]
 work_packages: ["M5"]
 test_environment: "[[05-Test-Environment]]"
 test_ids: []
@@ -23,11 +23,11 @@ test_ids: []
 
 ### Summary
 
-Within one iteration all particles share the same perturbed orientation grid, and backprojection is linear. For particles in a batch that share a significant (orientation, class), their CTF- and translation-weighted 2D images can be summed first and backprojected once per distinct orientation. This is exact by linearity and divides the 3D scatter work by the sharing factor s. Experiment [[POL-GATES#M5 — Orientation sharing|M5]] measures s; after [[K2]] made backprojection cheap on the current kernels, the idea matters mainly inside the batched E-step ([[A6]]).
+The global perturbation may be common, but effective per-particle transforms and eligible views need not match. Backprojection is linear for contributions with the same effective projection and destination. For particles in a batch that share a significant (orientation, class), their CTF- and translation-weighted 2D images can be summed first and backprojected once per distinct orientation. This is exact by linearity and divides the 3D scatter work by the sharing factor s. Experiment [[POL-GATES#M5 — Orientation sharing|M5]] measures s; after [[K2]] made backprojection cheap on the current kernels, the idea matters mainly inside the batched E-step ([[A6]]).
 
 ### Evidence
 
-- The grid perturbation is drawn once per iteration in `expectationSetup` (`ml_optimiser.cpp:4014`), so all particles of an iteration use identical orientations.
+- The grid perturbation is drawn once per iteration in `expectationSetup` (`ml_optimiser.cpp:4014`), but per-particle plans can change the effective views. Count sharing only after matching actual transforms and destination backprojectors.
 - Backprojection touches only pass-1 significant samples (`acc_ml_optimiser_impl.h:2539, 2784, 3410`) and is never a GEMM: it remains a 3D trilinear scatter after [[A0]].
 - Measured ([[K2]], per particle): BP 29 µs at [[05-Test-Environment#Available tests|L5]], 17 µs at [[05-Test-Environment#Available tests|L4]], 20 µs at [[05-Test-Environment#Available tests|G3]] ([[K2]]). Before [[K2]], BP was 25 % of [[05-Test-Environment#Available tests|L3]] kernel time; after [[K2]] it is a small share.
 - Iteration 2 (after the CC first iteration) has very broad posteriors: median 237 significant samples, max 6653, vs ≤20 later; s is largest there and in global iterations.
@@ -53,12 +53,8 @@ Model: BP scatter operations ÷ s, with s = #(particle, orientation) pairs / #di
 
 ## Work package
 
-- **Parent:** [[A6]]
-- **Prerequisites:** [[I21]]. Read each issue decision and check the required scope; closure alone does not clear a block.
-- **Test environment:** [[05-Test-Environment]].
-- **Owned work packages:** `M5`.
-
-Requires a new [[05-Test-Environment#Available tests|L1]] BP replay test, not yet registered. Requires an appropriate BP capture, not legacy coarse replay; [[I21]] must explicitly cover or spawn the BP scope before use. [[A6]] can evaluate non-binned variants separately.
+- **Prerequisite:** [[I51]] supplies the stage-matched BP capture and identity map. A coarse replay or matching orientation labels alone cannot clear it.
+- **Test environment:** [[05-Test-Environment]] · [[FIX-BG-L2]]. Count exactly shared effective transformations and destinations, and report validity and sharing as well as cost. Only attempt binning if the M5 result justifies it under the tested geometry. [[A6]] can evaluate non-binned work independently.
 
 ## Evidence and decision
 

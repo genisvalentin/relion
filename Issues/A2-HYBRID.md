@@ -1,0 +1,39 @@
+---
+type: "issue"
+id: "A2-HYBRID"
+title: "Evaluate hybrid coarse dispatch and host lookahead"
+aliases: []
+area: "runtime"
+state: "backlog"
+decision: "pending"
+milestone: "later"
+priority: 3
+owner: "unassigned"
+parent: "[[A2]]"
+discovered_in: null
+blocked_by: ["[[A3-SINGLE]]", "[[A3]]"]
+work_packages: ["A2-HYBRID"]
+test_environment: "[[05-Test-Environment]]"
+test_ids: ["L2-G3", "L2-L5", "L3-BG"]
+fixture_id: "FIX-BG-L2"
+---
+
+# A2-HYBRID — Evaluate hybrid coarse dispatch and host lookahead
+
+## Rationale
+
+When both forced paths are useful in different measured scopes, an online selector may preserve throughput without waiting for a batch. A ready-queue policy is not justified by the existence of two kernels alone.
+
+## Designs
+
+Use the two ready lanes and single-owner descriptor contract in [[A2]]. First eligible ready work can launch; if both lanes are ready, compare expected useful cost and bound the age of sparse groups. Use local slot credits and never wait for a full group if useful single-particle work can launch. Prepare immutable host descriptors for the next batch while the current submission runs. Do not put live particle state on two streams or cross an expectation/assignment lifetime without a proven retirement contract.
+
+## Work package
+
+- **Prerequisites:** [[A3-SINGLE]] and [[A3]] supply same-mode forced comparisons and qualified paths, plus [[A2]]'s grouping/lifetime interface through the shared scorer. If there is no evidence that dynamic selection or overlap can add value, close or park this issue instead of wiring a hybrid by default.
+- **Test environment:** [[05-Test-Environment]] · [[FIX-BG-L2]] · [[FIX-BG-L3]] for combined/default qualification. Compare original, forced single, forced shared, hybrid without lookahead, and hybrid with bounded immutable lookahead. Run local or otherwise ineligible fallbacks as controls.
+- Verify exact-once assignment retirement, no cross-generation reuse, and unchanged scientific selection. Test short assignments, sparse/incompatible groups, resource limits and multiple workers. Report useful scores, fill and age, idle gaps, projection/packing/transfers, live bytes and scoped time. Apply [[POL-INTEGRATION]] without converting a stage result to a wall-time claim.
+
+## Evidence and decision
+
+Pending; no existing result establishes a benefit from hybrid dispatch or lookahead.

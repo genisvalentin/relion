@@ -1,0 +1,41 @@
+---
+type: "issue"
+id: "A3-SINGLE"
+title: "Evaluate one-particle all-shifts coarse scoring"
+aliases: []
+area: "kernels"
+state: "backlog"
+decision: "pending"
+milestone: "next"
+priority: 2
+owner: "unassigned"
+parent: "[[A0]]"
+discovered_in: null
+blocked_by: ["[[I23]]"]
+work_packages: ["A3-SINGLE"]
+test_environment: "[[05-Test-Environment]]"
+test_ids: ["L2-G3", "L2-L5"]
+fixture_id: "FIX-BG-L2"
+base_sha: "ac37b9d83430d4f4ade8265adea1c06aa3f90c16"
+---
+
+# A3-SINGLE — Evaluate one-particle all-shifts coarse scoring
+
+## Rationale
+
+A single particle still exposes a matrix of shifts against views. Test that narrow scoring change in the existing per-particle CUDA path before building [[A2]]. [[K1]] already tiles views and shifts and pipelines texture fetches; a matrix multiply must beat that implementation after preparation and score handling, not an untiled baseline. [[A1]] is a historically slower FP32 numerical reference, not a tensor-core performance result.
+
+## Designs
+
+Keep the current worker, coarse score mapping and weight/fine consumers. Compare the real contraction `Yr·Pr + Yi·Pi` as two real products or one real product packed along the reduction dimension; do not compute the unused imaginary result. Preserve the production CTF cutoff/scale rules, per-shift image norm, weighted reference norm, high-frequency score seed, absolute minimum and texture coordinate semantics. Retain full-FP32 operands in the parity control (TF32 is not that control). Compare bounded materialized view panels with streamed projection where practical; treat a qualified [[K3]] library arm as a separate reuse control, not as a prerequisite or precision fallback. Do not write a whole output plane for each streamed pixel panel just to make the GEMM fit.
+
+## Work package
+
+- **Test environment:** [[05-Test-Environment]] · [[FIX-BG-L2]] · [[05-Test-Environment#Available tests]]. `L2-G3` is the initial global target and `L2-L5` is a local/fallback control. Use the integrated replay published by [[I21]] and accepted by [[I23]]; the legacy replay is not a substitute.
+- **Historical control anchor:** `ac37b9d83430d4f4ade8265adea1c06aa3f90c16`; pin the actual integrated capture/control and exact candidate when dispatching. Initial scope: CUDA non-CC coarse, ordinary 2D image / 3D reference, one image, one body, one active class. Keep the existing CUDA path for unsupported shapes, CC and resource-limit failure. Qualify [[I25]] or use a sound non-tiled control before widening to risky odd-stride multiclass cases.
+- **Sequence:** [[K1]] direct → [[A1]] expanded → packed-real FP32 (same inputs and existing consumers). Verify full absolute scores and score offsets, significant identities, minima, fine counts and likelihood. Exercise signed CTF cutoff/scale edges, near ties, zero oversampling, view/pixel tails and one-shift fallback, plus real translation-tile boundaries where relevant. Keep capture and timing modes separate. A tensor-core arm with FP16/TF32 operands is separately gated by [[I50]] before promotion.
+- **Decision:** compare repeated scoped scoring time including projection, packing, norm, reductions, remap, output traffic and peak live bytes. Stop if the packed scorer fails parity, or if preparation consumes the observed kernel gain. Record the result either way. A qualified scoped win can justify guarded integration under [[POL-INTEGRATION]]; use [[FIX-BG-L3]] and [[POL-GATES]] before enabling a combined/default path. A valid negative performance comparison may inform [[A2]], but does not authorize use of a scorer that failed correctness.
+
+## Evidence and decision
+
+Pending. [[EXP-A1]] and [[EXP-L1-LEGACY]] document what is known and are not acceptance evidence for this issue. The audit did not establish a speedup; new evidence must establish whether the slice pays.

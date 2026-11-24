@@ -26,7 +26,7 @@ These are evidence criteria, not executable tests. See [[05-Test-Environment#Ava
 [[B1]] owns the Cartesian-vs-polar coarse significant-set and pose comparison. The proposed initial criterion is recall ≥ 0.999 with a significant set no larger than 1.5× the comparator in global orders 2/3. Planned, not passed.
 
 ### M5 — Orientation sharing
-[[A6-BIN]] measures sharing in stage-matched backprojection replay, not legacy coarse replay.
+[[A6-BIN]] measures sharing in stage-matched backprojection replay supplied by [[I51]], not legacy coarse replay. Effective transforms and destination backprojectors must match; orientation labels alone do not establish sharing.
 
 ### M6 — Certified support reuse
 [[R1]] requires a defensible cross-iteration certificate that survives sampling changes; otherwise this avenue stays parked.

@@ -168,3 +168,6 @@ One canonical target per historical ID. Some umbrella IDs have additional succes
 | `T2` | [[T2]] |
 | `T3` | [[X1]] |
 | `X1` | [[X1]] |
+| `A3-SINGLE` | [[A3-SINGLE]] |
+| `I51` | [[I51]] |
+| `A2-HYBRID` | [[A2-HYBRID]] |

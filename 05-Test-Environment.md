@@ -19,6 +19,8 @@ Read this with the owning issue. Its work package selects fixture, recipe, base/
 
 **Lock order:** heavy builds and scored benchmarks take `/tmp/relion-opt-build-or-bench.lock` first (e.g. `flock /tmp/relion-opt-build-or-bench.lock …`); GPU work uses `gpu_lock.sh` inside that lock. Do not bypass busy detection or time concurrent builds/CPU-heavy jobs. Keep lock wait out of wall timing. Existing helpers may already acquire the GPU lock; do not acquire it twice. Use `cuobjdump`, Compute Sanitizer, Nsight Systems/Compute and `tools/README.md` as applicable; diagnostic/profile runs are not scored timing. Preserve separate refinement, postprocess and scorer exits; `L3.sh` and the L2 wrappers printing `EXIT_CODE` does not guarantee the shell’s exit is the child’s exit.
 
+**Capture gaps:** `L1-COARSE` is the legacy test ID. Integrated K1 capture/replay belongs to [[I21]] and is not yet a registered replacement; [[I23]] owns its consumer acceptance. Stage-matched fine capture belongs to [[A5]], and weighted-sum/BP capture to [[I51]]. Use their pinned recipes once available, not the legacy coarse entry.
+
 **Add a new test:** specify the missing coverage in the issue, and keep first-use diagnostics in the experiment. Add a stable test ID here only after recording the reusable launcher, fixture, expected artifacts, scorer and qualification; update the protocol version if semantics change. Do not rewrite an old receipt to point to a revised test. See [[Experiment-template]] and [[POL-GATES]].
 
 See [[POL-INTEGRATION]] when a measured local speedup does not change full-refinement wall time.

@@ -14,7 +14,7 @@ These are evidence criteria, not executable tests. See [[05-Test-Environment#Ava
 [[I07]] owns the per-particle posterior calibration prerequisite. Pose or median agreement alone is insufficient.
 
 ### M1 — Partial-shell bounds
-[[E0]] compares deterministic and probabilistic bounds; requires calibrated [[POL-GATES#M0 — Posterior calibration|M0]] output.
+For the sampled-pose arm of [[E0]] only, M1 compares deterministic and probabilistic partial-shell bounds; it does not qualify region pruning and requires calibrated [[POL-GATES#M0 — Posterior calibration|M0]] output.
 
 ### M2 — Precision and significance margin
 [[I50]] owns reduced-precision significance-margin calibration, using calibrated [[POL-GATES#M0 — Posterior calibration|M0]] output. This gate does not block FP32-only work.

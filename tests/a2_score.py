@@ -2,7 +2,7 @@
 """Score A2 parity: for each regime compare <ref arm> vs <cand arm> (rep1) with tools/compare_runs.py and the
 fixtures/thresholds_pad1.json exact_thresholds. Also reports whether run_it001_data.star is byte-identical.
 Usage: a2_score.py CAMPAIGN REF_ARM CAND_ARM REGIME... (writes CAMPAIGN/<R>/compare_<ref>_vs_<cand>.json)"""
-import json, subprocess, sys, filecmp
+import json, os, subprocess, sys, filecmp
 from pathlib import Path
 T = Path('/opt/relion-opt-tools/testbed')
 C = Path(sys.argv[1]); ref, cand = sys.argv[2], sys.argv[3]; regs = sys.argv[4:]
@@ -20,7 +20,7 @@ for R in regs:
         cmd += ['--mapA', str(a / 'run_it001_class001.mrc'), '--mapB', str(b / 'run_it001_class001.mrc')]
     subprocess.run(cmd, check=True, stdout=open(C / R / f'compare_{ref}_vs_{cand}.txt', 'w'))
     same = filecmp.cmp(a / 'run_it001_data.star', b / 'run_it001_data.star', shallow=False)
-    d = json.load(open(out)); ab = d['A_vs_B']; th = TH[R]['exact_thresholds']
+    d = json.load(open(out)); ab = d['A_vs_B']; th = TH[os.environ.get('A2_TH_REGIME', R)]['exact_thresholds']
     am = lambda k: max(abs(ab[k]['max']), abs(ab[k]['min']))
     fsc = None
     for v in d.values():

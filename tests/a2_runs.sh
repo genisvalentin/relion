@@ -32,6 +32,7 @@ for R in $REG; do
       export RELION_BIN=$T/$build/bin
       IFS=',' read -ra kv <<< "$envs"; for e in "${kv[@]}"; do [[ -n $e ]] && export "$e"; done
       if [[ ${MPI:-} == 1 ]]; then export RELION_EXE=relion_refine_mpi LAUNCH="mpirun --allow-run-as-root -n 3"; fi
+      if [[ ${RELION_A2_SANITIZE:-} == 1 ]]; then export LAUNCH="/opt/cuda/current/bin/compute-sanitizer --tool memcheck --leak-check no --print-limit 20 --error-exitcode 99"; fi
       RS=$T/fixtures/regimes/$R.sh; RN=$R
       if [[ $R == */* ]]; then RS=$R; RN=$(basename "$R" .sh); fi   # regime given as a script path (e.g. tests/regimes/G3ref.sh)
       d=$C/$RN/$label/rep$k; mkdir -p "$d/tmp"

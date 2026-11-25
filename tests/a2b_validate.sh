@@ -37,6 +37,23 @@ mem)
     b8kf16@builds/A2b:RELION_A2_BATCH=8,RELION_A2_VERBOSE=1,RELION_A2_KEEP_FREE_MB=16 \
     b8kf16s@builds/A2b:RELION_A2_BATCH=8,RELION_A2_VERBOSE=1,RELION_A2_KEEP_FREE_MB=16,RELION_A2_STAGE_KEEP_FREE_MB=${A2B_STAGE_MB:-300} \
     b8split@builds/A2b:RELION_A2_BATCH=8,RELION_A2_VERBOSE=1,RELION_A2_STAGE_KEEP_FREE_MB=100000 ;;
+sanitize)
+  # Compute Sanitizer memcheck on the batched path (sub200, G3 and G2; small projection chunks; tiny rescoring cap -> overflow path)
+  for R in G3 G2; do
+    SUBSET=sub200 bash $RUN $O/sanitize "$R" 1 \
+      b8@builds/A2b:RELION_A2_BATCH=8,RELION_A2_PROJ_CHUNK=1000,RELION_A2_SANITIZE=1 \
+      b8cap@builds/A2b:RELION_A2_BATCH=8,RELION_A2_RESCORE_CAP=1,RELION_A2_SANITIZE=1
+  done ;;
+diag)
+  # allocator diagnostics build (DEBUG_CUDA leak check after every expectation + CustomAllocMemGuards guard bytes)
+  bash $RUN $O/diag "G3" 1 b8@builds/A2b-diag:RELION_A2_BATCH=8,RELION_A2_VERBOSE=1 b0@builds/A2b-diag
+  MPI=1 bash $RUN $O/diag_mpi "G3" 1 b8@builds/A2b-diag:RELION_A2_BATCH=8 ;;
+off)
+  # A2 compiled out: RELION_A2_BATCH=8 must be inert (no A2_STATS, block size 1)
+  bash $RUN $O/off "G3" 1 b8@builds/A2b-off:RELION_A2_BATCH=8 ;;
+cc)
+  # firstiter_cc then --continue with --oversampling 0: every arm must reject iteration 2 like production
+  bash $RUN $O/cc "$W/regimes/G3cc_continue.sh" 1 head@builds/INT3 b8@builds/A2b:RELION_A2_BATCH=8 a2old@builds/A2:RELION_A2_BATCH=8 ;;
 timing)
   bash $RUN $O/timing "G3 RG3" 3 head@builds/INT3 b8@builds/A2b:RELION_A2_BATCH=8 b8nr@builds/A2b:RELION_A2_BATCH=8,RELION_A2_RESCORE=0 a2old@builds/A2:RELION_A2_BATCH=8 ;;
 *) echo "unknown phase $ph" >&2; exit 2 ;;

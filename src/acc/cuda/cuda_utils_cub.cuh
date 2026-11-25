@@ -203,8 +203,7 @@ static void sumToDevice(AccPtr<T> &ptr, T *d_out)
 		temp_storage_size=1;
 	CudaCustomAllocator::Alloc* alloc = ptr.getAllocator()->alloc(temp_storage_size);
 	DEBUG_HANDLE_ERROR(cub::DeviceReduce::Sum( alloc->getPtr(), temp_storage_size, ~ptr, d_out, ptr.getSize(), ptr.getStream()));
-	alloc->markReadyEvent(ptr.getStream());
-	alloc->doFreeWhenReady();
+	ptr.getAllocator()->deferFree(alloc, ptr.getStream());
 }
 
 template <typename T>
@@ -216,8 +215,7 @@ static void minToDevice(AccPtr<T> &ptr, T *d_out)
 		temp_storage_size=1;
 	CudaCustomAllocator::Alloc* alloc = ptr.getAllocator()->alloc(temp_storage_size);
 	DEBUG_HANDLE_ERROR(cub::DeviceReduce::Min( alloc->getPtr(), temp_storage_size, ~ptr, d_out, ptr.getSize(), ptr.getStream()));
-	alloc->markReadyEvent(ptr.getStream());
-	alloc->doFreeWhenReady();
+	ptr.getAllocator()->deferFree(alloc, ptr.getStream());
 }
 
 template <typename T>
@@ -229,8 +227,7 @@ static void maxToDevice(AccPtr<T> &ptr, T *d_out)
 		temp_storage_size=1;
 	CudaCustomAllocator::Alloc* alloc = ptr.getAllocator()->alloc(temp_storage_size);
 	DEBUG_HANDLE_ERROR(cub::DeviceReduce::Max( alloc->getPtr(), temp_storage_size, ~ptr, d_out, ptr.getSize(), ptr.getStream()));
-	alloc->markReadyEvent(ptr.getStream());
-	alloc->doFreeWhenReady();
+	ptr.getAllocator()->deferFree(alloc, ptr.getStream());
 }
 
 template <typename T>
@@ -257,8 +254,7 @@ if (in.getAllocator() == NULL)
 
 	DEBUG_HANDLE_ERROR(cub::DeviceRadixSort::SortKeys( alloc->getPtr(), temp_storage_size, ~in, ~out, in.getSize(), 0, sizeof(T) * 8, stream));
 
-	alloc->markReadyEvent(stream);
-	alloc->doFreeWhenReady();
+	in.getAllocator()->deferFree(alloc, stream);
 }
 
 template <typename T>
@@ -285,8 +281,7 @@ if (in.getAllocator() == NULL)
 
 	DEBUG_HANDLE_ERROR(cub::DeviceRadixSort::SortKeysDescending( alloc->getPtr(), temp_storage_size, ~in, ~out, in.getSize(), 0, sizeof(T) * 8, stream));
 
-	alloc->markReadyEvent(stream);
-	alloc->doFreeWhenReady();
+	in.getAllocator()->deferFree(alloc, stream);
 
 }
 
@@ -390,8 +385,7 @@ if (in.getAllocator() == NULL)
 
 	DEBUG_HANDLE_ERROR(cub::DeviceScan::InclusiveSum( alloc->getPtr(), temp_storage_size, ~in, ~out, in.getSize(), stream));
 
-	alloc->markReadyEvent(stream);
-	alloc->doFreeWhenReady();
+	in.getAllocator()->deferFree(alloc, stream);
 }
 
 } // namespace CudaKernels

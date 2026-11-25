@@ -3873,10 +3873,12 @@ void MlOptimiser::expectation()
         for (int i = 0; i < accDataBundles.size(); i ++)
         {
 
+            // A2: retire the shared projection matrices before the allocator is drained and leak-checked
+            ((MlDeviceBundle*)accDataBundles[i])->a2ReleaseCache();
             ((MlDeviceBundle*)accDataBundles[i])->allocator->syncReadyEvents();
             ((MlDeviceBundle*)accDataBundles[i])->allocator->freeReadyAllocs();
 
-#if defined DEBUG_CUDA || defined DEBUG_HIP
+#if defined DEBUG_CUDA || defined DEBUG_HIP || defined RELION_ALLOCATOR_LEAK_CHECK   // leak check alone: -DRELION_ALLOCATOR_LEAK_CHECK
             if (((MlDeviceBundle*) accDataBundles[i])->allocator->getNumberOfAllocs() != 0)
             {
                 printf("DEBUG_ERROR: Non-zero allocation count encountered in custom allocator between iterations.\n");
@@ -4300,7 +4302,25 @@ void MlOptimiser::expectationSomeParticles(long int my_first_part_id, long int m
     {
         // GPU and traditional CPU case - use RELION's built-in task manager to
         // process multiple particles at once
-        exp_ipart_ThreadTaskDistributor->resize(my_last_part_id - my_first_part_id + 1, 1);
+        // A2 (RELION_A2_BATCH=B, default 0 = off): hand out blocks of B particles per thread when this
+        // iteration can use the batched global coarse pass (the CUDA driver re-checks every condition).
+        // The block is clamped to the assignment (MPI followers get short final assignments; the task distributor
+        // rejects bSize > nTasks) and to ceil(n / nr_threads) so short assignments still use every thread.
+        const size_t a2_ntasks = my_last_part_id - my_first_part_id + 1;
+        size_t a2_block = 1;
+#if defined _CUDA_ENABLED && defined RELION_A2_BATCH_ENABLED && !defined ACC_DOUBLE_PRECISION
+        {
+            static const int a2_env = []() { const char *e = getenv("RELION_A2_BATCH"); return (e && *e) ? atoi(e) : 8; }();  // default-on (A2 slice 1c); RELION_A2_BATCH=0 restores the per-particle path
+            if (a2_env > 1 && do_gpu && mymodel.nr_bodies == 1 && mymodel.ref_dim == 3 && mymodel.data_dim == 2 &&
+                mymodel.orientational_prior_mode == NOPRIOR && !mydata.is_tomo && !do_helical_refine &&
+                !(iter == 1 && do_firstiter_cc) && !do_always_cc && !do_skip_align && !do_skip_rotate && !do_only_sample_tilt)
+            {
+                const size_t per_thread = (a2_ntasks + (size_t)nr_threads - 1) / (size_t)XMIPP_MAX(1, nr_threads);
+                a2_block = XMIPP_MAX((size_t)1, XMIPP_MIN((size_t)a2_env, XMIPP_MIN(per_thread, a2_ntasks)));
+            }
+        }
+#endif
+        exp_ipart_ThreadTaskDistributor->resize(a2_ntasks, a2_block);
         exp_ipart_ThreadTaskDistributor->reset();
         #pragma omp parallel for num_threads(nr_threads)
         for (int thread_id = 0; thread_id < nr_threads; thread_id++)

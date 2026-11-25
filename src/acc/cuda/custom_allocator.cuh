@@ -521,10 +521,12 @@ public:
 	}
 
 
-	Alloc* alloc(size_t requestedSize)
+	// Shared allocation path (caller holds the mutex). fatal = true: production behaviour (wait for deferred frees,
+	// CRITICAL on OOM). fatal = false (A2 tryAlloc): return NULL instead, and also when serving the request would
+	// leave less than keepFree bytes free. Both paths share the guard-byte (CUSTOM_ALLOCATOR_MEMGUARD) and
+	// activity-dump bookkeeping.
+	Alloc* _alloc(size_t requestedSize, bool fatal, size_t keepFree)
 	{
-		Lock ml(&mutex);
-
 		_freeReadyAllocs();
 
 //		printf("alloc: %u ", size);
@@ -547,7 +549,13 @@ public:
 		{
 			size = ((size + alignmentSize - 1) / alignmentSize) * alignmentSize; //To prevent miss-aligned memory (integer arithmetic: float rounding returned undersized allocations above 16 MB)
 
+			if (!fatal && (size == 0 || _getTotalFreeSpace() < size + keepFree))
+				return NULL;
+
 			Alloc *curAlloc = _getFirstSuitedFree(size);
+
+			if (curAlloc == NULL && !fatal)
+				return NULL;
 
 			//If out of memory
 			if (curAlloc == NULL)
@@ -615,6 +623,8 @@ public:
 		}
 		else
 		{
+			if (!fatal)
+				return NULL;   // tryAlloc only serves the cached pool
 			newAlloc = new Alloc();
 			newAlloc->size = size;
 			newAlloc->free = false;
@@ -636,6 +646,50 @@ public:
 
 		return newAlloc;
 	};
+
+	Alloc* alloc(size_t requestedSize)
+	{
+		Lock ml(&mutex);
+		return _alloc(requestedSize, true, 0);
+	}
+
+	// A2: non-fatal allocation for optional (opt-in) work. Returns NULL instead of aborting when the pool cannot
+	// serve `requestedSize` while keeping at least `keepFree` bytes free afterwards. Only for the cached pool.
+	Alloc* tryAlloc(size_t requestedSize, size_t keepFree)
+	{
+		Lock ml(&mutex);
+		return _alloc(requestedSize, false, keepFree);
+	}
+
+	// A2: admission check without allocating: true if `bytes` spread over `nAllocs` allocations (each rounded up to
+	// the alignment, plus guard bytes) could currently be served while keeping `keepFree` bytes free.
+	bool canServe(size_t bytes, size_t nAllocs, size_t keepFree)
+	{
+		Lock ml(&mutex);
+		if (!cache)
+			return true;
+		_freeReadyAllocs();
+		size_t need = bytes + nAllocs * alignmentSize;
+#ifdef CUSTOM_ALLOCATOR_MEMGUARD
+		need += nAllocs * alignmentSize * GUARD_SIZE;
+#endif
+		return _getTotalFreeSpace() >= need + keepFree && _getLargestContinuousFreeSpace() >= need;
+	}
+
+	// Deferred free published under the allocator mutex: records the ready event on `stream` (or keeps an already
+	// recorded one when keepRecorded) and marks the allocation for release once the event has completed.
+	// Replaces the unlocked a->markReadyEvent(); a->doFreeWhenReady() pair, whose writes raced with
+	// _freeReadyAllocs()/_syncReadyEvents() reading readyEvent/freeWhenReady on other threads.
+	void deferFree(Alloc* a, cudaStream_t stream, bool keepRecorded = false)
+	{
+		Lock ml(&mutex);
+		if (!keepRecorded || a->readyEvent == 0)
+			a->markReadyEvent(stream);
+		a->freeWhenReady = true;
+	}
+
+	size_t getTotalSize() { return totalSize; }
+	size_t getAlignmentSize() { return alignmentSize; }
 
 	~CudaCustomAllocator()
 	{

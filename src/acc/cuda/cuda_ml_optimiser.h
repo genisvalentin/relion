@@ -40,7 +40,12 @@ public:
 
 	bool haveWarnedRefinementMem;
 
+	// A2 (RELION_A2_BATCH): per-iteration shared projection matrices (a2::BundleCache); NULL unless batching ran
+	void *a2cache;
+	void a2ReleaseCache();
+
 	MlDeviceBundle(MlOptimiser *baseMLOptimiser):
+			a2cache(NULL),
 			baseMLO(baseMLOptimiser),
 			generateProjectionPlanOnTheFly(false),
 			rank_shared_count(1),
@@ -69,6 +74,8 @@ public:
 		projectors.clear();
 		backprojectors.clear();
 		coarseProjectionPlans.clear();
+		if (a2cache != NULL)
+			a2ReleaseCache();
 		//Delete this lastly
 		delete allocator;
 	}
@@ -99,6 +106,9 @@ public:
 	std::vector< cudaEvent_t > evJoin;
 	DevScalars *devScalars;
 	cudaError_t errorStatus;
+	// A2 (RELION_A2_BATCH): per-thread cuBLAS state (a2::ThreadState); NULL unless batching ran
+	void *a2thread;
+	void a2ReleaseThread();
 
 	CudaFFT transformer1;
 	CudaFFT transformer2;
@@ -140,7 +150,8 @@ public:
 			allocator(bundle->allocator),
 			generateProjectionPlanOnTheFly(bundle->generateProjectionPlanOnTheFly),
 			evFork(NULL),
-			devScalars(NULL)
+			devScalars(NULL),
+			a2thread(NULL)
 	{};
 
 	void resetData();
@@ -177,6 +188,8 @@ public:
 				HANDLE_ERROR(cudaEventDestroy(evJoin[i]));
 		if (devScalars != NULL)
 			HANDLE_ERROR(cudaFree(devScalars));
+		if (a2thread != NULL)
+			a2ReleaseThread();
 	}
 
 	CudaCustomAllocator *getAllocator()	

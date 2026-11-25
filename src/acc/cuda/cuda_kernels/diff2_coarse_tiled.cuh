@@ -55,7 +55,9 @@ inline int dbgMode() { static const int v = envInt("RELION_D2C_DBG", 0); return 
 // pxy follows img_t (2*T*P floats, always even) so it is 8-byte aligned for any P. A3: float coordinates remove the
 // per-projection int16 unpack + I2F (XU pipe) chain that the v3 kernel stalled on; x, y are small integers, so
 // float(x) is exact and every projection is bitwise identical.
-inline size_t scratchFloats(size_t T, size_t P) { return 2*T*P + 3*P + T + 8; }
+// Per-class scratch stride, rounded up to 4 floats (16 B): callers place one slice per active class back to back, and every
+// slice starts with float2 arrays (img_t, pxy). An odd stride (odd T with even P) misaligned the 2nd class's float2 slice (I57).
+inline size_t scratchFloats(size_t T, size_t P) { return (2*T*P + 3*P + T + 8 + 3) & ~(size_t)3; }
 
 /*
  * Preparation: img_t[p][t] = f_img(p) * translate(img_p, t)

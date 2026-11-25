@@ -1304,9 +1304,8 @@ public:
 	#endif
 			doFreeDevice = false;
 
-			if (alloc->getReadyEvent() == 0)
-				alloc->markReadyEvent(stream);
-			alloc->doFreeWhenReady();
+			// record (unless already recorded) + publish under the allocator mutex (A2 review: data race)
+			allocator->deferFree(alloc, stream, true);
 			alloc = NULL;
 
 //			DEBUG_HANDLE_ERROR(cudaFree(dPtr));

@@ -4300,7 +4300,19 @@ void MlOptimiser::expectationSomeParticles(long int my_first_part_id, long int m
     {
         // GPU and traditional CPU case - use RELION's built-in task manager to
         // process multiple particles at once
-        exp_ipart_ThreadTaskDistributor->resize(my_last_part_id - my_first_part_id + 1, 1);
+        // A2 (RELION_A2_BATCH=B, default 0 = off): hand out blocks of B particles per thread when this
+        // iteration can use the batched global coarse pass (the CUDA driver re-checks every condition)
+        size_t a2_block = 1;
+#if defined _CUDA_ENABLED
+        {
+            static const int a2_env = []() { const char *e = getenv("RELION_A2_BATCH"); return (e && *e) ? atoi(e) : 0; }();
+            if (a2_env > 1 && do_gpu && mymodel.nr_bodies == 1 && mymodel.ref_dim == 3 && mymodel.data_dim == 2 &&
+                mymodel.orientational_prior_mode == NOPRIOR && !mydata.is_tomo && !do_helical_refine &&
+                !(iter == 1 && do_firstiter_cc) && !do_always_cc && !do_skip_align && !do_skip_rotate && !do_only_sample_tilt)
+                a2_block = (size_t) a2_env;
+        }
+#endif
+        exp_ipart_ThreadTaskDistributor->resize(my_last_part_id - my_first_part_id + 1, a2_block);
         exp_ipart_ThreadTaskDistributor->reset();
         #pragma omp parallel for num_threads(nr_threads)
         for (int thread_id = 0; thread_id < nr_threads; thread_id++)

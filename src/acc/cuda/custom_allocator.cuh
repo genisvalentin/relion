@@ -637,6 +637,48 @@ public:
 		return newAlloc;
 	};
 
+	// A2: non-fatal allocation for optional (opt-in) work. Returns NULL instead of aborting when the pool cannot
+	// serve `requestedSize` while keeping at least `keepFree` bytes free afterwards. Only for the cached pool.
+	Alloc* tryAlloc(size_t requestedSize, size_t keepFree)
+	{
+		Lock ml(&mutex);
+		if (!cache)
+			return NULL;
+		_freeReadyAllocs();
+		size_t size = ((requestedSize + alignmentSize - 1) / alignmentSize) * alignmentSize;
+		if (size == 0 || _getTotalFreeSpace() < size + keepFree)
+			return NULL;
+		Alloc *curAlloc = _getFirstSuitedFree(size);
+		if (curAlloc == NULL)
+			return NULL;
+		Alloc *newAlloc(NULL);
+		if (curAlloc->size == size)
+		{
+			curAlloc->free = false;
+			newAlloc = curAlloc;
+		}
+		else
+		{
+			newAlloc = new Alloc();
+			newAlloc->next = curAlloc;
+			newAlloc->ptr = curAlloc->ptr;
+			newAlloc->size = size;
+			newAlloc->free = false;
+			curAlloc->ptr = &(curAlloc->ptr[size]);
+			curAlloc->size -= size;
+			if(curAlloc->prev == NULL)
+				first = newAlloc;
+			else
+				curAlloc->prev->next = newAlloc;
+			newAlloc->prev = curAlloc->prev;
+			newAlloc->next = curAlloc;
+			curAlloc->prev = newAlloc;
+		}
+		return newAlloc;
+	}
+
+	size_t getTotalSize() { return totalSize; }
+
 	~CudaCustomAllocator()
 	{
 		{

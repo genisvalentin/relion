@@ -43,6 +43,7 @@
 #include "src/acc/cuda/cuda_ml_optimiser.h"
 #include "src/acc/acc_helper_functions.h"
 #include "src/acc/acc_ml_optimiser_impl.h"
+#include "src/acc/cuda/a2_batch_driver.cuh"
 
 // -------------------------------  Some explicit template instantiations
 template __global__ void CudaKernels::cuda_kernel_translate2D<XFLOAT>(XFLOAT *,
@@ -281,6 +282,13 @@ void MlOptimiserCuda::doThreadExpectationSomeParticles(int thread_id)
 	while (baseMLO->exp_ipart_ThreadTaskDistributor->getTasks(first_ipart, last_ipart))
 	{
 		CTIC(timer,"oneTask");
+		// A2 (RELION_A2_BATCH=B > 1): staged block driver with a batched global coarse pass
+		if (a2::batchSize() > 1 && last_ipart > first_ipart)
+		{
+			a2::doBlock<MlOptimiserCuda>(this, first_ipart, last_ipart, thread_id);
+			CTOC(timer,"oneTask");
+			continue;
+		}
 		for (long unsigned ipart = first_ipart; ipart <= last_ipart; ipart++)
 		{
 #ifdef TIMING

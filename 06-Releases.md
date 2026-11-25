@@ -24,7 +24,11 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 Merged into `opt/int3` after v2, not yet tagged:
 
-- **Opt-in CPU tuning build option (default off, [[I55]]).** `-DRELION_NATIVE_ARCH=ON` compiles host code for a chosen CPU level (default `native`; `x86-64-v3` recommended for mixed modern Intel/AMD clusters). By default floating-point contraction stays off, so results match the portable build. Measured with `x86-64-v3` on beta-gal L3: **−1.8% wall time** on top of the −21.4% host-optimisation fix (3 pairs). The resulting binaries do not run on CPUs older than the chosen level ([[EXP-I55]]).
+- **CTF cache on by default ([[Q6]]).** Opt-out: `RELION_CTF_CACHE=0`. −2.8% on beta-gal L3 on the optimised head ([[EXP-Q6-O3]]).
+- **Fewer GPU→CPU round trips per particle ([[Q5b]] slices 1–2).** On by default.
+- **Combined default path vs the `-O3` head: −5.4% on beta-gal L3, bitwise-equivalent at L2** ([[EXP-DEF1]], `opt/int3` @ `d90621db`).
+
+- **CPU tuning for modern x86 (on by default, [[I55]]).** Host code is compiled for `x86-64-v3` (AVX2/FMA: Intel Haswell / AMD Zen or newer). Use `-DRELION_NATIVE_ARCH=OFF` for older CPUs, or `-DRELION_NATIVE_ARCH_VALUE=native` for a single machine type. By default floating-point contraction stays off, so results match the portable build. Measured with `x86-64-v3` on beta-gal L3: **−1.8% wall time** on top of the −21.4% host-optimisation fix (3 pairs). The resulting binaries do not run on CPUs older than the chosen level ([[EXP-I55]]).
 
 - **Optimised host code in GPU builds (build fix, [[I54]]).** RELION's CMake build passed no optimisation level to nvcc for host code, so the CPU side of the GPU expectation step was compiled unoptimised in every build type, including Release. It is now compiled with `-O3` (`-O2` for RelWithDebInfo). Measured on beta-gal L3: **−21.4% wall time** vs the previous head (3 alternating pairs, −19.5 to −21.5%), with identical results in the parity tests and FSC within strict limits. No runtime switch; it is a build-system change ([[EXP-I54]], commit `987c84d1`).
 

@@ -4,8 +4,8 @@ id: "Q5b"
 title: "Retire remaining per-particle CUDA transfers and workspace overhead"
 aliases: []
 area: "runtime"
-state: "active"
-decision: "pending"
+state: "closed"
+decision: "accept"
 milestone: "now"
 priority: 1
 owner: "architect"
@@ -72,7 +72,7 @@ Allocator alternative: keep pending deferred frees in their own list, recorded u
 No new decision in this migration. See linked reports, if any, for existing limitations.
 
 <!-- relopt:begin evidence-links -->
-Evidence: [[EXP-P1]] · [[EXP-Q5B-PROF]] · [[EXP-Q5B-S1]] · [[EXP-Q5B-S2]]
+Evidence: [[EXP-DEF1]] · [[EXP-P1]] · [[EXP-Q5B-PROF]] · [[EXP-Q5B-S1]] · [[EXP-Q5B-S2]]
 <!-- relopt:end evidence-links -->
 
 <!-- relopt:begin status -->
@@ -117,3 +117,9 @@ Re-profile the merged head before choosing.
 **Ceiling (MPI L5 profile `runs/Q5b/prof3-L5-mpi`):** under real 2-follower contention each particle has ~23 blocking calls totalling ~0.8 ms of ~31 ms thread time (traced). Waits are 35–87 µs per blocking point (vs ~9 µs serial); the gain comes from collapsing chains of dependent round trips, not from removing single points. The remaining copy/sync work is capped at a percent or two; host compute is the larger lever, leading to [[I54]].
 <!-- relopt:end slice2 -->
 
+### Final status (2026-11-25): closed
+
+- **Slice 1** (fused significance finalisation): qualified −3.3% vs v2 ([[EXP-Q5B-S1]]), merged.
+- **Slice 2** (`min_diff2` fold, device fine max): parity-exact; within spread on beta-gal. Merged **default-on** under the [[POL-INTEGRATION]] default-on rule, since it may pay on other datasets. Qualified inside the combined default path ([[EXP-DEF1]], −5.4% total). Opt-out: `RELION_SCALAR_BATCH=0`.
+- **Remaining** blocking-copy work is capped at ~1–2% (MPI profile). Q5b is closed; the next lever is the GPU-bound coarse scorer, [[A3-SINGLE]].
+- The [[FIX-HA-50K]] screen of slice 2 suggested by the user is now moot for the default decision. HA-50K remains the fallback fixture for A3.

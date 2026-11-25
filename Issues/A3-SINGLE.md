@@ -79,3 +79,8 @@ The old [[EXP-P1]] figures (GPU ~14% busy, coarse ~25% of kernels) were measured
 
 
 Pending. [[EXP-A1]] and [[EXP-L1-LEGACY]] document what is known and are not acceptance evidence for this issue. The audit did not establish a speedup; new evidence must establish whether the slice pays.
+
+<!-- relopt:begin evidence-links -->
+Evidence: [[EXP-A3-S1]]
+<!-- relopt:end evidence-links -->
+

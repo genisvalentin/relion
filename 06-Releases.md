@@ -11,10 +11,12 @@ One entry per release, newest first. Each entry records:
 - **Release notes:** what changed for a user, how to enable it, and the measured effect.
 - **Evidence and limitations.**
 
-Only changes actually shipped in the tagged commit belong in an entry. Integration branches that are not tagged (currently `opt/int3`) are not releases; see the unreleased section.
+Only changes actually shipped in the tagged commit belong in an entry. Integration branches that are not tagged are not releases; see the unreleased section.
 
 | Release | Tag | Commit | Date | Headline (code-only, beta-gal L3) |
 |---|---|---|---|---|
+| v4 | `relion-opt-v4` | `d90621db7fafae3d7846df66247318a158535a06` | 2026-11-25 | ~223 s → ~166 s vs v3 (−25%); build fixes + all qualified defaults, resolution matched |
+| v3 | `relion-opt-v3` | `0542a97aa8bf185379045ec909bc11cbcdeaed98` | 2026-11-25 | −3.3% vs v2 (≈223 s), resolution matched |
 | v2 | `relion-opt-v2` | `c1424c86df508d99f4d008b0228553b6aa442331` | 2026-11-25 | ~234 s default; ~227 s with the opt-in CTF cache (−4.5%), resolution matched |
 | v1 | `relion-opt-v1` | `ac37b9d83430d4f4ade8265adea1c06aa3f90c16` | 2026-11-22 | 601 s → 234 s (~2.57×), resolution matched |
 
@@ -22,17 +24,52 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 ## Unreleased
 
-Merged into `opt/int3` after v2, not yet tagged:
+In progress on top of v4 (not merged):
+- [[A3-SINGLE]] slice 1, coarse-kernel texture pipelining (`wp/A3-s1`). Bitwise-identical output; G3 coarse kernel −16.5%; L3 screen −1.0%; 3-pair qualification running ([[EXP-A3-S1]]).
 
-- **CTF cache on by default ([[Q6]]).** Opt-out: `RELION_CTF_CACHE=0`. −2.8% on beta-gal L3 on the optimised head ([[EXP-Q6-O3]]).
-- **Fewer GPU→CPU round trips per particle ([[Q5b]] slices 1–2).** On by default.
-- **Combined default path vs the `-O3` head: −5.4% on beta-gal L3, bitwise-equivalent at L2** ([[EXP-DEF1]], `opt/int3` @ `d90621db`).
+---
 
-- **CPU tuning for modern x86 (on by default, [[I55]]).** Host code is compiled for `x86-64-v3` (AVX2/FMA: Intel Haswell / AMD Zen or newer). Use `-DRELION_NATIVE_ARCH=OFF` for older CPUs, or `-DRELION_NATIVE_ARCH_VALUE=native` for a single machine type. By default floating-point contraction stays off, so results match the portable build. Measured with `x86-64-v3` on beta-gal L3: **−1.8% wall time** on top of the −21.4% host-optimisation fix (3 pairs). The resulting binaries do not run on CPUs older than the chosen level ([[EXP-I55]]).
+## v4 — relion-opt-v4
 
-- **Optimised host code in GPU builds (build fix, [[I54]]).** RELION's CMake build passed no optimisation level to nvcc for host code, so the CPU side of the GPU expectation step was compiled unoptimised in every build type, including Release. It is now compiled with `-O3` (`-O2` for RelWithDebInfo). Measured on beta-gal L3: **−21.4% wall time** vs the previous head (3 alternating pairs, −19.5 to −21.5%), with identical results in the parity tests and FSC within strict limits. No runtime switch; it is a build-system change ([[EXP-I54]], commit `987c84d1`).
+- **Tag:** `relion-opt-v4`, annotated (2026-11-25), at the user's direction. v4 adds the compiler/build fixes and every qualified default since v3; it is the base for [[A3-SINGLE]].
+- **Commit:** `d90621db7fafae3d7846df66247318a158535a06` (`opt/int3`).
+- **Build receipt:** `testbed/runs/DEF1/build` (`builds/DEF1`, Benchmarking, CUDA 13.2, sm_89, plain CMake defaults). Its source is the tagged commit.
+- **Build recipe change:** do not pass `-DRELION_NVCC_FLAGS_BENCHMARKING`; the CMake default now carries `-O3` ([[05-Test-Environment]]).
 
-- **Fused significance finalisation (default on, [[Q5b]] slice 1).** Each particle's coarse and fine significance scalars (sum of weights, threshold, significant weight, best orientation) are now computed on the GPU and read back once per pass, instead of through several separate blocking transfers. Measured on beta-gal L3: **−3.34% wall time vs v2** (3 alternating cross-binary pairs, −3.25 to −3.85%), with quality within the strict FSC limits. Disable with `RELION_SIGFINAL=0`. Evidence: [[EXP-Q5B-S1]]. Commit `0542a97a`.
+### Release notes
+
+relion-opt v4 makes GPU auto-refinement about **25% faster than v3** on beta-gal L3 (≈223 s → ≈166 s), without changing results beyond the project's quality limits.
+
+- **Optimised host code in GPU builds (build fix, [[I54]]).** RELION's CMake build passed no optimisation level to nvcc for host code, so the CPU side of the GPU expectation step was compiled unoptimised in every build type, including Release. It is now compiled with `-O3` (`-O2` for RelWithDebInfo). Measured on beta-gal L3: **−21.4% wall time** vs v3 (3 alternating pairs, −19.5 to −21.5%), identical results in the parity tests and FSC within strict limits. It is a build-system change with no runtime switch ([[EXP-I54]], commit `987c84d1`).
+- **CPU tuning for modern x86 (on by default, [[I55]]).** Host code is compiled for `x86-64-v3` (AVX2/FMA: Intel Haswell / AMD Zen or newer). Use `-DRELION_NATIVE_ARCH=OFF` for older CPUs, or `-DRELION_NATIVE_ARCH_VALUE=native` for a single machine type. Floating-point contraction stays off by default, so results match the portable build. Measured: **−1.8%** on top of I54 ([[EXP-I55]]). Binaries do not run on CPUs older than the chosen level.
+- **CTF cache on by default ([[Q6]]).** Opt-out: `RELION_CTF_CACHE=0`. **−2.8%** on the optimised build ([[EXP-Q6-O3]]).
+- **Fewer GPU→CPU round trips per particle ([[Q5b]] slice 2).** On by default; opt-out `RELION_SCALAR_BATCH=0`.
+- **Combined defaults** (I55 + Q6 + Q5b slice 2) vs the `-O3` build: **−5.4%**, bitwise-equivalent at L2 ([[EXP-DEF1]]).
+
+### Evidence
+
+[[EXP-I54]] · [[EXP-I55]] · [[EXP-Q6-O3]] · [[EXP-DEF1]]. Quality: strict FSC pass on every arm vs control and the pinned reference.
+
+---
+
+## v3 — relion-opt-v3
+
+- **Tag:** `relion-opt-v3`, annotated (2026-11-25), at the user's direction. It marks the last state before the compiler fixes.
+- **Commit:** `0542a97aa8bf185379045ec909bc11cbcdeaed98` (`opt/int3`).
+- **Build receipt:** `testbed/runs/Q5b/build` (`builds/Q5b`, source `8abcd77f`; `src/`, `cmake/` and `CMakeLists.txt` are identical to the tag). Built with the old nvcc flag string, i.e. with host code at `-O0`.
+
+### Release notes
+
+- **Fused significance finalisation (default on, [[Q5b]] slice 1).** Each particle's coarse and fine significance scalars (sum of weights, threshold, significant weight, best orientation) are computed on the GPU and read back once per pass, instead of through several separate blocking transfers. Measured on beta-gal L3: **−3.34% wall time vs v2** (3 alternating cross-binary pairs, −3.25 to −3.85%), quality within the strict FSC limits. Disable with `RELION_SIGFINAL=0`.
+- **CTF cache:** still opt-in, as in v2 (`RELION_CTF_CACHE=1`).
+
+### Evidence
+
+[[EXP-Q5B-S1]].
+
+### Limitation
+
+Q5b slice 2 and Q6 default-on were qualified only on the `-O3` build, after I54. They are therefore in v4, not v3: a v3 containing them would be an untested combination.
 
 ---
 

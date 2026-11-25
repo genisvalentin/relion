@@ -9867,7 +9867,17 @@ void MlOptimiser::updateAngularSampling(bool myverb)
 
         // testbed D1: with random subsets the per-iteration changes in hidden variables compare poses from different iterations, so ignore them in the (subset) global phase
         const bool d1_ignore_hidden = (auto_subset_frac > 0. && sampling.healpix_order < autosampling_hporder_local_searches - 1);
-        const bool do_proceed_hidden_variables = (auto_ignore_angle_changes || d1_ignore_hidden || nr_iter_wo_large_hidden_variable_changes >= MAX_NR_ITER_WO_LARGE_HIDDEN_VARIABLE_CHANGES);
+        // testbed D0 (diagnostic fork, not a product option): RELION_D0_FORCE_ADVANCE_ITER=k makes the native step-down
+        // fire at the end of iteration k (both gates treated as satisfied), so iteration k+1 uses the next grid with all
+        // native consequences (offset range/step, local-search entry rules). Iterations <= k are unchanged.
+        static const int d0_force_iter = [] { const char *e = getenv("RELION_D0_FORCE_ADVANCE_ITER"); return e ? atoi(e) : -1; }();
+        const bool d0_force = (d0_force_iter > 0 && iter == d0_force_iter);
+        if (d0_force)
+        {
+            do_proceed_resolution = true;
+            if (myverb) std::cout << " Auto-refine: D0 diagnostic: forcing sampling advance at iteration " << iter << std::endl;
+        }
+        const bool do_proceed_hidden_variables = (d0_force || auto_ignore_angle_changes || d1_ignore_hidden || nr_iter_wo_large_hidden_variable_changes >= MAX_NR_ITER_WO_LARGE_HIDDEN_VARIABLE_CHANGES);
 
         // Only use a finer angular sampling if the angular accuracy is still above 75% of the estimated accuracy
         // If it is already below, nothing will change and eventually nr_iter_wo_resol_gain or nr_iter_wo_large_hidden_variable_changes will go above MAX_NR_ITER_WO_RESOL_GAIN

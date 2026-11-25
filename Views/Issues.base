@@ -15,6 +15,9 @@ views:
       - milestone
       - blocked_by
       - owner
+    sort:
+      - property: state
+        direction: ASC
   - type: table
     name: Ready
     filters: note.state == "ready" and note.blocked_by.isEmpty()

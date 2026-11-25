@@ -76,6 +76,10 @@ CPU sampling (perf, `nsys --sample`) and CUDA call stacks (`nsys --cudabacktrace
 
    Installed: perf 6.12.118 at `/opt/relion-opt-tools/perf/bin/perf`. An older perf than the kernel is fine for user-space sampling.
 
+### After a container rebuild: restore the toolchain
+
+Packages installed outside `/opt` do not survive a sandbox rebuild. After the profiling reconfiguration, the new container lacked OpenMPI (`relion_refine_mpi`: `libmpi.so.40 => not found`) and CMake. Run `bash /opt/relion-opt-tools/testbed/tools/bootstrap-container.sh` first in any new container. It is idempotent, reinstalls the recorded versions (OpenMPI 5.0.7 from Debian, CMake 3.26 via pip), and fails if a saved build still has unresolved libraries. Then check the saved builds' executable hashes before using them.
+
 ### Preflight inside the sandbox (seconds; run before planning a profile)
 
 ```bash

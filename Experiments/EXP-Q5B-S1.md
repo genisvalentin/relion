@@ -13,7 +13,7 @@ performance_verdict: "pending"
 provenance: "measured"
 source_shas: ["8abcd77f813ddf14c3e6f3acd19bef328e96527d"]
 harness_shas: []
-artifact_paths: ["runs/Q5b/parity-1", "runs/Q5b/calls-1", "runs/Q5b/l3-screen-1"]
+artifact_paths: ["runs/Q5b/build", "runs/Q5b/parity-1", "runs/Q5b/calls-1", "runs/Q5b/l3-screen-1", "runs/Q5b/l3-qualify-1"]
 ---
 
 # Q5b slice 1: fused significance finalisation (parity, engagement, L3 screen)
@@ -46,7 +46,9 @@ Stop on parity failure, or if the screen is within the ~0.4% spread.
 
 **Gate 3 (engagement): PASS.** CUPTI copy records on L5 (1,000 particles): D2H 19,003 → 13,005 (−6.0 per particle), H2D 35,039 → 33,041 (−2.0 per particle), matching the design. The path engages; no silent fallback.
 
-**Gate 4 (L3 screen):** pending.
+**Gate 4 (L3 screen, 2 pairs): PASS on quality, faster in both pairs.** Wall −0.34% and −3.19% (matched E-step −0.96% and −3.86%); every arm passes the 0.10 Å gate against its control and the pinned reference, and is strict-pass.
+
+The size is uncertain. Pair 2's control (244.2 s) is ~8 s slower than the other three runs (235.3–236.4 s), and pair 1 alone is within the ~0.4% spread. Per the plan, a fresh 3-pair qualification (`runs/Q5b/l3-qualify-1`) follows before any claim. The screen table is below.
 
 <!-- relopt:begin parity -->
 | regime | ang p95 (°) | frac >1° | shift max (Å) | |Δpmax| max | |ΔLL| max | nr-sig ratio min/max | map FSC min | verdict |
@@ -58,4 +60,18 @@ Stop on parity failure, or if the screen is within the ~0.4% spread.
 
 Thresholds: `fixtures/thresholds_pad1.json` exact_thresholds per regime. Overall: **PASS**
 <!-- relopt:end parity -->
+
+<!-- relopt:begin screen -->
+Fixture `FIX-BG-L3`; control **off**, candidate **on**; pinned reference `/opt/relion-opt-tools/testbed/runs/L3/baseline_pad1`.
+
+| Pair | First | Control wall (s) | Candidate wall (s) | Δ wall | Expectations (ctl/cand) | Matched E-step Δ | FSC vs control (Δ0.143 / Δ0.5 Å) | 0.10 Å | strict |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | off | 236.1 | 235.3 | -0.34% | 21/21 | -0.96% (21 it) | +0.0011 / +0.0003 | PASS | PASS |
+| 2 | on | 244.2 | 236.4 | -3.19% | 21/21 | -3.86% (21 it) | -0.0021 / -0.0002 | PASS | PASS |
+
+- **Wall:** n = 2, median -1.77%, range -3.19% to -0.34%; same sign in all pairs: yes; order balanced: yes.
+- **Quality:** all pairs pass 0.10 Å: yes; strict: yes; max |Δ0.143| 0.0021 Å, max |Δ0.5| 0.0003 Å.
+- **Pinned reference:** every arm passes 0.10 Å vs pinned: yes.
+- POL-GATES: a full-refinement performance claim needs ≥ 3 scored pairs; this has 2.
+<!-- relopt:end screen -->
 

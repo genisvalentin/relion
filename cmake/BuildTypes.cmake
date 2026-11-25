@@ -4,6 +4,10 @@
 
 if(CUDA)
     set(RELION_NVCC_FLAGS "--default-stream per-thread -Xcompiler ${OpenMP_CXX_FLAGS} " CACHE STRING "" FORCE)
+    # NOTE (I54): nvcc forwards a host optimisation level to the host compiler only when given -O. These flags replace
+    # CMake's default CMAKE_CUDA_FLAGS_<CONFIG> (-O3 -DNDEBUG), so without -O here the host code of every .cu translation
+    # unit (including the whole accelerated E-step in acc_ml_optimiser_impl.h) was compiled at -O0. Device code is unaffected.
+
 elseif (HIP)
     if (${HIP_VERSION} VERSION_LESS "5.3" )
         set(EXTRA_HIPCC_FLAGS "-fgpu-default-stream=legacy -fno-gpu-rdc -munsafe-fp-atomics")
@@ -68,7 +72,7 @@ endif()
 set(RELION_FLAGS_RELWITHDEBINFO "-O2 -DDEBUG" CACHE STRING "")
 # -- Compiler flags -------------------------------------------------
 if(CUDA)
-    set(RELION_NVCC_FLAGS_RELWITHDEBINFO "${RELION_NVCC_FLAGS}" CACHE STRING "")
+    set(RELION_NVCC_FLAGS_RELWITHDEBINFO "${RELION_NVCC_FLAGS} -O2" CACHE STRING "")
 elseif(HIP)
     set(RELION_HIPCC_FLAGS_RELWITHDEBINFO "${RELION_HIPCC_FLAGS} -g -ggdb" CACHE STRING "Compiler flags for HIPCC with RELWITHDEBINFO configuration")
 endif()
@@ -116,7 +120,7 @@ endif()
 # -- Compiler flags -------------------------------------------------
 set(RELION_FLAGS_RELEASE " " CACHE STRING "")
 if(CUDA)
-    set(RELION_NVCC_FLAGS_RELEASE "${RELION_NVCC_FLAGS} --disable-warnings" CACHE STRING "")
+    set(RELION_NVCC_FLAGS_RELEASE "${RELION_NVCC_FLAGS} -O3 --disable-warnings" CACHE STRING "")
 elseif(HIP)
     set(RELION_HIPCC_FLAGS_RELEASE "${RELION_HIPCC_FLAGS} -w" CACHE STRING "Compiler flags for HIPCC with RELEASE configuration")
 endif()
@@ -158,7 +162,7 @@ if(CUDA)
     # -- Compiler flags -------------------------------------------------
     set(RELION_FLAGS_PROFILING "" CACHE STRING "")
     # CUDA_PROFILING must also reach nvcc, otherwise CTIC/CTOC NVTX ranges in the .cu/.h accelerated code are compiled out
-    set(RELION_NVCC_FLAGS_PROFILING "${RELION_NVCC_FLAGS} -lineinfo -DCUDA_PROFILING" CACHE STRING "")
+    set(RELION_NVCC_FLAGS_PROFILING "${RELION_NVCC_FLAGS} -O3 -lineinfo -DCUDA_PROFILING" CACHE STRING "")
     # -- Linker flags ---------------------------------------------------
     set(RELION_LINKER_FLAGS_PROFILING  "")
 
@@ -212,7 +216,7 @@ endif()
 set(RELION_FLAGS_BENCHMARKING "" CACHE STRING "")
 if(CUDA)
     # TIMING must be defined identically for nvcc and the C++ compiler: MlOptimiser has #ifdef TIMING members
-    set(RELION_NVCC_FLAGS_BENCHMARKING "${RELION_NVCC_FLAGS} -DTIMING -DCUDA_BENCHMARK" CACHE STRING "")
+    set(RELION_NVCC_FLAGS_BENCHMARKING "${RELION_NVCC_FLAGS} -O3 -DTIMING -DCUDA_BENCHMARK" CACHE STRING "")
 elseif(HIP)
     set(RELION_HIPCC_FLAGS_BENCHMARKING "${RELION_HIPCC_FLAGS} " CACHE STRING "Semicolon delimited flags for HIPCC with Benchmarking configuration")
 endif()

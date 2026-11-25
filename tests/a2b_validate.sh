@@ -38,12 +38,18 @@ mem)
     b8kf16s@builds/A2b:RELION_A2_BATCH=8,RELION_A2_VERBOSE=1,RELION_A2_KEEP_FREE_MB=16,RELION_A2_STAGE_KEEP_FREE_MB=${A2B_STAGE_MB:-300} \
     b8split@builds/A2b:RELION_A2_BATCH=8,RELION_A2_VERBOSE=1,RELION_A2_STAGE_KEEP_FREE_MB=100000 ;;
 sanitize)
-  # Compute Sanitizer memcheck on the batched path (sub200, G3 and G2; small projection chunks; tiny rescoring cap -> overflow path)
-  for R in G3 G2; do
-    SUBSET=sub200 bash $RUN $O/sanitize "$R" 1 \
-      b8@builds/A2b:RELION_A2_BATCH=8,RELION_A2_PROJ_CHUNK=1000,RELION_A2_SANITIZE=1 \
-      b8cap@builds/A2b:RELION_A2_BATCH=8,RELION_A2_RESCORE_CAP=1,RELION_A2_SANITIZE=1
-  done ;;
+  # Compute Sanitizer memcheck (sub200, --j 1: at --j 4 both builds/INT3 and A2b stall at the first expectation under the
+  # sanitizer, so the multi-threaded runs are not sanitizer-checkable here)
+  S=$W/a2b_sanitize.sh; export A2B_SAN_TIMEOUT=900
+  bash $S $O/sanitize b8_j1 builds/A2b 1 RELION_A2_BATCH=8 RELION_A2_PROJ_CHUNK=1000
+  bash $S $O/sanitize b8cap1_j1 builds/A2b 1 RELION_A2_BATCH=8 RELION_A2_RESCORE_CAP=1
+  A2B_SAN_REGIME=G2 bash $S $O/sanitize G2_b8_j1 builds/A2b 1 RELION_A2_BATCH=8
+  A2_REF_STAR=$O/inputs/refs_K3.star A2B_SAN_REGIME=$W/regimes/G3ref.sh bash $S $O/sanitize refK3_b8_j1 builds/A2b 1 RELION_A2_BATCH=8 ;;
+rescore)
+  # rescoring statistics and its two extreme modes: off (pure expanded form), all entries rescored (direct form through
+  # the overflow path), and a 1-entry list (overflow path for most members)
+  bash $RUN $O/rescore "G3 RG3" 1 head@builds/INT3 b8@builds/A2b:RELION_A2_BATCH=8 b8off@builds/A2b:RELION_A2_BATCH=8,RELION_A2_RESCORE=0 \
+    b8all@builds/A2b:RELION_A2_BATCH=8,RELION_A2_RESCORE_WINDOW=1e30 b8cap1@builds/A2b:RELION_A2_BATCH=8,RELION_A2_RESCORE_CAP=1 ;;
 diag)
   # allocator diagnostics build (DEBUG_CUDA leak check after every expectation + CustomAllocMemGuards guard bytes)
   bash $RUN $O/diag "G3" 1 b8@builds/A2b-diag:RELION_A2_BATCH=8,RELION_A2_VERBOSE=1 b0@builds/A2b-diag

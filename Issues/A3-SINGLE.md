@@ -43,6 +43,27 @@ Expose logical view/shift IDs and pixel extent independently of tile capacity. S
 
 ## Evidence and decision
 
+### K1 bottleneck and design pivot (2026-11-25)
+
+**Nsight Compute on the replayed G3 call** (`runs/A3/ncu-k1-g3`, default head):
+- `diff2_coarse_v3_kernel` takes 4.37 ms. SM throughput 59%, L1/TEX 45%, DRAM ≈0%, occupancy 50% (78 registers, 2 blocks/SM).
+- FMA pipe 38%, LSU 44%. The dominant stall is long scoreboard.
+- **Reformulating as a GEMM would cut the wrong cost.** K1's own expanded form (`RELION_D2C_IMPL=2`, the old [[A1]]) does half the FMAs, but on the head it is slower: 5.03 vs 4.15 ms per G3 call (`runs/A3/ktime-G3-impl{1,2}`). The kernel is latency-bound, not arithmetic-bound.
+
+**SASS hotspots:**
+- Three `FMUL`s take ~31% of stall samples while executing 0.5% of instructions. Each is `imag = sgn * v.y`, issued directly behind its `TEX`.
+- The v3 kernel was designed to issue the next super-chunk's texture fetches before the FMA loop. But `project3D_bf` consumed each fetch result (Hermitian sign) inside `fetch()`, so every warp waited out the texture latency up front: **the software pipelining was defeated.**
+- `I2F.S16` (packed int16 pixel coordinates) added ~10%.
+
+**Slice 1** (`wp/A3-pxyf` @ `dcc310db`; branch base `wp/I23-coverage`):
+- `fetch()` keeps the raw texture value and the sign in registers (`project3D_bf_deferred`); `store()` applies the sign after the FMA loop.
+- The pixel-coordinate table is now float2, placed after `img_t` so it is aligned for any P. That removes the unpack and `I2F`.
+- Same arithmetic in the same order, so the output is **bitwise identical**. Replay against head goldens is bitwise on G3/G2 and within the split-K bound on L4/L5.
+- **G3 kernel 4.37 → 3.65 ms (−16.5%)**, FMA pipe 38 → 47%, 80 registers (still 2 blocks/SM).
+- The float2 table alone gave −1%; the deferred sign gave the rest.
+
+Gates in progress: capture qualification and edge cases on the new build (`runs/A3/qualify-1`, `runs/A3/edge-1`); then L2 parity vs `d90621db` and [[FIX-BG-L3]] pairs.
+
 ### Fixture adequacy check (2026-11-25): beta-gal is adequate
 
 Measured on the current default head `d90621db` (`builds/DEF1`, after the [[I54]] host `-O3` fix removed ~25% of host time). Artifacts: `runs/A3/adequacy-G3`, `runs/A3/adequacy-L5` (serial L2 regimes under nsys, diagnostic only).

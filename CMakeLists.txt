@@ -203,6 +203,18 @@ if(CUDA)
         endif ()
 
         add_definitions(-D_CUDA_ENABLED)
+
+        # A2: opt-in batched global coarse scorer (RELION_A2_BATCH=B at run time). Needs cuBLAS with
+        # cublasSetWorkspace (CUDA >= 11.1 here) and single-precision accelerated code (FP32 SGEMM).
+        option(A2_BATCH "Compile the opt-in A2 batched global coarse scorer (cuBLAS)" ON)
+        set(RELION_A2_BATCH_ENABLED OFF)
+        if (A2_BATCH AND NOT DoublePrec_ACC AND TARGET CUDA::cublas AND ("${CUDAToolkit_VERSION}" VERSION_GREATER_EQUAL "11.1"))
+            set(RELION_A2_BATCH_ENABLED ON)
+            add_definitions(-DRELION_A2_BATCH_ENABLED)
+            message(STATUS "A2 batched coarse scorer compiled in (opt-in at run time: RELION_A2_BATCH=B)")
+        else()
+            message(STATUS "A2 batched coarse scorer compiled out (A2_BATCH=${A2_BATCH}, DoublePrec_ACC=${DoublePrec_ACC}, CUDA ${CUDAToolkit_VERSION})")
+        endif()
     else()
         message("!! CUDA was enabled but CUDA >= 10.0 cannot be located. CUDA is set to OFF.")
         set(CUDA OFF)

@@ -99,8 +99,7 @@ static void sigfinalEnqueue(AccPtr<T> &sorted, AccPtr<T> &cumsum, AccPtr<T> *uns
 		CudaCustomAllocator::Alloc *alloc = unsorted->getAllocator()->alloc(temp);
 		DEBUG_HANDLE_ERROR(cub::DeviceReduce::ArgMax(alloc->getPtr(), temp, ~(*unsorted), &(d_r->amax),
 				unsorted->getSize(), stream));
-		alloc->markReadyEvent(stream);
-		alloc->doFreeWhenReady();
+		unsorted->getAllocator()->deferFree(alloc, stream);
 	}
 }
 

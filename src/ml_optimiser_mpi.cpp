@@ -1757,6 +1757,8 @@ void MlOptimiserMpi::expectation()
 				for (int i = 0; i < accDataBundles.size(); i ++)
 				{
 
+					// A2: retire the shared projection matrices before the allocator is drained and leak-checked
+					((MlDeviceBundle*)accDataBundles[i])->a2ReleaseCache();
 					((MlDeviceBundle*)accDataBundles[i])->allocator->syncReadyEvents();
 					((MlDeviceBundle*)accDataBundles[i])->allocator->freeReadyAllocs();
 

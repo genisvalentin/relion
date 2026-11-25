@@ -282,13 +282,20 @@ void MlOptimiserCuda::doThreadExpectationSomeParticles(int thread_id)
 	while (baseMLO->exp_ipart_ThreadTaskDistributor->getTasks(first_ipart, last_ipart))
 	{
 		CTIC(timer,"oneTask");
+#if A2_COMPILED
 		// A2 (RELION_A2_BATCH=B > 1): staged block driver with a batched global coarse pass
-		if (a2::batchSize() > 1 && last_ipart > first_ipart)
+		if (a2::batchSize() > 1)
 		{
-			a2::doBlock<MlOptimiserCuda>(this, first_ipart, last_ipart, thread_id);
-			CTOC(timer,"oneTask");
-			continue;
+			if (last_ipart > first_ipart)
+			{
+				a2::doBlock<MlOptimiserCuda>(this, first_ipart, last_ipart, thread_id);
+				CTOC(timer,"oneTask");
+				continue;
+			}
+			// task blocks of one particle (ineligible iterations, block size clamped to the assignment): production path
+			a2::stats().particles_singleton_v3 += last_ipart - first_ipart + 1;
 		}
+#endif
 		for (long unsigned ipart = first_ipart; ipart <= last_ipart; ipart++)
 		{
 #ifdef TIMING

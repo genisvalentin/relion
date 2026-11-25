@@ -4,14 +4,37 @@
 // Included by cuda_ml_optimiser.cu after acc_ml_optimiser_impl.h. Stage A/C are verbatim copies of
 // accDoExpectationOneParticle / getAllSquaredDifferencesCoarse (single body, single image, ipass 0 split at the
 // coarse kernel); stage B replaces the per-particle coarse kernel by one FP32 SGEMM per class for the whole group.
-// The original per-particle functions are not modified; with B <= 1 this file is never entered.
+// The original per-particle functions are not modified; with B <= 1 (or A2 compiled out) this file only defines
+// the two release functions.
 #include "src/acc/cuda/a2_batch.cuh"
 
+#if A2_COMPILED
+
+namespace a2 {
+// Select the owning device for teardown on whatever host thread runs it; returns the previous device.
+inline int selectDevice(int dev)
+{
+	int prev = -1;
+	HANDLE_ERROR(cudaGetDevice(&prev));
+	if (dev >= 0 && dev != prev)
+		HANDLE_ERROR(cudaSetDevice(dev));
+	return prev;
+}
+inline void restoreDevice(int prev, int dev)
+{
+	if (dev >= 0 && prev >= 0 && dev != prev)
+		HANDLE_ERROR(cudaSetDevice(prev));
+}
+}
+
+// Releases the shared projection matrices. Called explicitly at the end of every expectation (before the
+// allocator leak check, ml_optimiser.cpp / ml_optimiser_mpi.cpp) and again (no-op) by ~MlDeviceBundle.
 void MlDeviceBundle::a2ReleaseCache()
 {
 	a2::BundleCache *bc = (a2::BundleCache *) a2cache;
 	if (bc == NULL) return;
-	DEBUG_HANDLE_ERROR(cudaDeviceSynchronize());
+	const int prev = a2::selectDevice(device_id);
+	HANDLE_ERROR(cudaDeviceSynchronize());   // last readers (SGEMMs/rescoring of every thread) have completed
 	for (size_t c = 0; c < bc->e.size(); c++)
 		if (bc->e[c].alloc != NULL)
 		{
@@ -20,25 +43,42 @@ void MlDeviceBundle::a2ReleaseCache()
 		}
 	delete bc;
 	a2cache = NULL;
+	a2::restoreDevice(prev, device_id);
 }
 
 void MlOptimiserCuda::a2ReleaseThread()
 {
 	a2::ThreadState *ts = (a2::ThreadState *) a2thread;
 	if (ts == NULL) return;
-	DEBUG_HANDLE_ERROR(cudaDeviceSynchronize());
+	const int dev = ts->device >= 0 ? ts->device : device_id;
+	const int prev = a2::selectDevice(dev);
+	HANDLE_ERROR(cudaDeviceSynchronize());
+	if (ts->dstats != nullptr)
+	{
+		unsigned long long h[4] = {0, 0, 0, 0};
+		HANDLE_ERROR(cudaMemcpy(h, ts->dstats, sizeof(h), cudaMemcpyDeviceToHost));
+		a2::stats().rescore_entries += h[0];
+		a2::stats().rescore_overflow += h[1];
+		a2::stats().rescore_entries_total += h[2];
+		a2::stats().rescore_negative += h[3];
+	}
 	if (ts->h != nullptr)
-		cublasDestroy(ts->h);
+	{
+		cublasStatus_t s = cublasDestroy(ts->h);
+		if (s != CUBLAS_STATUS_SUCCESS)
+			std::fprintf(stderr, "A2: WARNING cublasDestroy returned status %d on device %d\n", (int)s, dev);
+	}
 	if (ts->ws != nullptr)
 		ts->allocator->free(ts->ws);
 	delete ts;
 	a2thread = NULL;
+	a2::restoreDevice(prev, dev);
 }
 
 namespace a2 {
 
 static std::mutex g_create_mutex;
-static std::atomic<int> g_log_alloc{0}, g_log_cublas{0}, g_log_ws{0}, g_log_mismatch{0};
+static std::atomic<int> g_log_alloc{0}, g_log_cublas{0}, g_log_ws{0}, g_log_mismatch{0}, g_log_geom{0};
 
 inline BundleCache *bundleCache(MlDeviceBundle *bundle, int nr_classes)
 {
@@ -58,6 +98,7 @@ inline ThreadState *threadState(MlOptimiserCuda *inst)
 	{
 		ThreadState *ts = new ThreadState();
 		ts->allocator = inst->allocator;
+		HANDLE_ERROR(cudaGetDevice(&ts->device));
 		inst->a2thread = (void *) ts;
 		if (cublasCreate(&ts->h) != CUBLAS_STATUS_SUCCESS)
 		{
@@ -67,12 +108,17 @@ inline ThreadState *threadState(MlOptimiserCuda *inst)
 		else
 		{
 			const size_t wsBytes = (size_t)4 << 20;
-			ts->ws = inst->allocator->tryAlloc(wsBytes, keepFreeBytes());
+			ts->ws = inst->allocator->tryAlloc(wsBytes + 256, keepFreeBytes());
 			if (ts->ws == nullptr ||
 					cublasSetStream(ts->h, cudaStreamPerThread) != CUBLAS_STATUS_SUCCESS ||
 					cublasSetMathMode(ts->h, CUBLAS_DEFAULT_MATH) != CUBLAS_STATUS_SUCCESS ||   // FP32, no TF32
 					cublasSetWorkspace(ts->h, ts->ws->getPtr(), wsBytes) != CUBLAS_STATUS_SUCCESS)
 				ts->failed = true;
+			else
+			{
+				ts->dstats = reinterpret_cast<unsigned long long *>(ts->ws->getPtr() + wsBytes);
+				HANDLE_ERROR(cudaMemsetAsync(ts->dstats, 0, 4 * sizeof(unsigned long long), cudaStreamPerThread));
+			}
 		}
 		if (ts->failed)
 			logOnce(g_log_cublas, "cuBLAS handle/workspace setup failed; using the production coarse kernel");
@@ -80,7 +126,18 @@ inline ThreadState *threadState(MlOptimiserCuda *inst)
 	return (ThreadState *) inst->a2thread;
 }
 
-// Returns the shared projection matrix for class c, building it if this is the first request in the iteration.
+// Geometry the batched path supports: cuBLAS takes int dimensions/leading dimensions; keep every matrix's element
+// count within INT_MAX as well. Checked before any allocation.
+inline bool geometryOk(long O, long P, long N)
+{
+	return O > 0 && P > 0 && N > 0 &&
+			(size_t)O * 2 * (size_t)P <= (size_t)INT_MAX &&
+			(size_t)O * (size_t)N <= (size_t)INT_MAX &&
+			(size_t)2 * P * (size_t)N <= (size_t)INT_MAX &&
+			(size_t)O * (size_t)N <= (size_t)UINT_MAX;   // rescoring list holds 32-bit entry indices (O*T <= O*N)
+}
+
+// Returns the shared projection matrix for class c, building it if this is the first request in the expectation.
 // NULL => caller falls back to the production kernel.
 inline ProjEntry *getProj(MlOptimiserCuda *inst, int c, int nr_classes, const ProjKey &key, const XFLOAT *d_eulers,
 		AccProjectorKernel pk)
@@ -115,15 +172,23 @@ inline ProjEntry *getProj(MlOptimiserCuda *inst, int c, int nr_classes, const Pr
 	HANDLE_ERROR(cudaEventCreate(&e0));
 	HANDLE_ERROR(cudaEventCreate(&e1));
 	HANDLE_ERROR(cudaEventRecord(e0, st));
-	dim3 grid((unsigned)((key.P + 127) / 128), (unsigned)key.O);
-	build_proj_kernel<<<grid, 128, 0, st>>>(pk, d_eulers, e.proj, e.q, (int)key.O, (int)key.P);
+	// 1D grid over (orientation, pixel chunk), launched in orientation chunks: no grid.y limit on O
+	const int P = (int)key.P;
+	const int pBlocks = (P + 127) / 128;
+	const long chunk = std::max(1L, std::min((long)projChunk(), (long)(INT_MAX / pBlocks)));
+	int launches = 0;
+	for (long o0 = 0; o0 < key.O; o0 += chunk, launches++)
+	{
+		const int nO = (int)std::min(chunk, key.O - o0);
+		build_proj_kernel<<<(unsigned)((long)nO * pBlocks), 128, 0, st>>>(pk, d_eulers, e.proj, e.q, o0, nO, P, pBlocks);
+	}
 	LAUNCH_HANDLE_ERROR(cudaGetLastError());
 	HANDLE_ERROR(cudaEventRecord(e1, st));
 	HANDLE_ERROR(cudaEventSynchronize(e1));   // other threads read the matrix after the mutex is released
 	float ms = 0.f;
 	HANDLE_ERROR(cudaEventElapsedTime(&ms, e0, e1));
-	cudaEventDestroy(e0);
-	cudaEventDestroy(e1);
+	HANDLE_ERROR(cudaEventDestroy(e0));
+	HANDLE_ERROR(cudaEventDestroy(e1));
 	e.bytes = bytes;
 	e.build_ms = ms;
 	e.key = key;
@@ -132,9 +197,21 @@ inline ProjEntry *getProj(MlOptimiserCuda *inst, int c, int nr_classes, const Pr
 	stats().proj_bytes += bytes;
 	stats().proj_build_us += (unsigned long long)(ms * 1000.f);
 	if (verbose())
-		std::fprintf(stderr, "A2_PROJ device=%d class=%d O=%ld P=%ld imgX=%ld imgY=%ld maxR=%ld hash=%016llx bytes=%zu build_ms=%.3f allocator_total=%zu allocator_free_after=%zu\n",
-				inst->device_id, c, key.O, key.P, key.imgX, key.imgY, key.maxR, key.hash, bytes, ms,
+	{
+		// content hash of [Proj | Q] (diagnostics: chunked and unchunked builds must agree bit for bit)
+		unsigned long long *d_h = nullptr, h = 0;
+		HANDLE_ERROR(cudaMalloc(&d_h, sizeof(unsigned long long)));
+		HANDLE_ERROR(cudaMemsetAsync(d_h, 0, sizeof(unsigned long long), st));
+		hash_kernel<<<256, 256, 0, st>>>(reinterpret_cast<const XFLOAT *>(e.alloc->getPtr()), OP * 3, d_h);
+		LAUNCH_HANDLE_ERROR(cudaGetLastError());
+		HANDLE_ERROR(cudaMemcpyAsync(&h, d_h, sizeof(h), cudaMemcpyDeviceToHost, st));
+		HANDLE_ERROR(cudaStreamSynchronize(st));
+		HANDLE_ERROR(cudaFree(d_h));
+		std::fprintf(stderr, "A2_PROJ device=%d class=%d O=%ld P=%ld imgX=%ld imgY=%ld maxR=%ld hash=%016llx bytes=%zu build_ms=%.3f "
+				"launches=%d chunk=%ld proj_content_hash=%016llx allocator_total=%zu allocator_free_after=%zu\n",
+				inst->device_id, c, key.O, key.P, key.imgX, key.imgY, key.maxR, key.hash, bytes, ms, launches, chunk, h,
 				inst->allocator->getTotalSize(), inst->allocator->getTotalFreeSpace());
+	}
 	return &e;
 }
 
@@ -154,6 +231,9 @@ struct Member
 	AccPtr<XFLOAT> allWeights, Fimg_, trans_xyz, corr_img, d2c_scratch;
 	size_t d2c_per_class = 0;
 	unsigned long translation_num = 0, image_size = 0;
+	unsigned long weightsPerPart = 0;
+	size_t allWeights_size = 0;
+	XFLOAT seed = 0;
 	std::vector<size_t> classPos;      // offset of each class in allWeights
 	std::vector<char> pending;         // class coarse kernel not yet issued (GEMM candidate)
 	std::vector<int> hashSlot;         // per class: index into the block's hash array
@@ -178,6 +258,15 @@ struct Member
 		d2c_scratch(ptrFactory.make<XFLOAT>((size_t)0)),
 		classPos(nr_classes, 0), pending(nr_classes, 0), hashSlot(nr_classes, -1)
 	{}
+
+	// Coarse-only inputs: last consumer is the coarse scoring (stage B or the production kernel in stage A/B).
+	void releaseCoarseInputs()
+	{
+		d2c_scratch.freeIfSet();
+		Fimg_.freeIfSet();
+		trans_xyz.freeIfSet();
+		corr_img.freeIfSet();
+	}
 };
 
 template <class MlClass>
@@ -223,6 +312,7 @@ void runProductionCoarse(MlClass *accMLO, Member &m, const std::vector<int> &cla
 				m.d2c_scratch.getSize() ? ~m.d2c_scratch + m.d2c_per_class * (size_t)(iclass - sp.iclass_min) : nullptr);
 		m.pending[iclass] = 0;
 		m.usedV3 = true;
+		stats().class_slices_v3++;
 	}
 	accMLO->joinFromClassStreams(sp.iclass_min, sp.iclass_max);
 }
@@ -230,8 +320,11 @@ void runProductionCoarse(MlClass *accMLO, Member &m, const std::vector<int> &cla
 // ---------------------------------------------------------------- stage A
 // Everything of accDoExpectationOneParticle up to (and including) the coarse preparation of
 // getAllSquaredDifferencesCoarse, for one image, one body, ipass 0. Leaves the coarse kernel pending.
+// Split in two so the block can admit (or defer) a member before its dense device buffers are allocated:
+//   stageAPrepare: host-side work (FT/CTF, sampling, shifted images, projector plans) and the buffer sizes;
+//   stageAAlloc:   the member's coarse device buffers, uploads and seeds.
 template <class MlClass>
-void stageA(MlClass *myInstance, Member &m, int thread_id, AccPtrFactory ptrFactory)
+void stageAPrepare(MlClass *myInstance, Member &m, int thread_id, AccPtrFactory ptrFactory, size_t &stageBytes, int &stageAllocs)
 {
 	MlOptimiser *baseMLO = myInstance->baseMLO;
 	MlClass *accMLO = myInstance;
@@ -293,12 +386,8 @@ void stageA(MlClass *myInstance, Member &m, int thread_id, AccPtrFactory ptrFact
 #endif
 	op.min_diff2 = 0.;
 
-	unsigned long weightsPerPart(baseMLO->mymodel.nr_classes * sp.nr_dir * sp.nr_psi * sp.nr_trans * sp.nr_oversampled_rot * sp.nr_oversampled_trans);
-	op.Mweight.resizeNoCp(1,1,1, weightsPerPart);
-	m.Mweight.setSize(weightsPerPart);
-	m.Mweight.setHostPtr(op.Mweight.data);
-	m.Mweight.deviceAlloc();
-	deviceInitValue<XFLOAT>(m.Mweight, std::numeric_limits<XFLOAT>::lowest());
+	m.weightsPerPart = baseMLO->mymodel.nr_classes * sp.nr_dir * sp.nr_psi * sp.nr_trans * sp.nr_oversampled_rot * sp.nr_oversampled_trans;
+	op.Mweight.resizeNoCp(1,1,1, m.weightsPerPart);
 
 	acc_stage_timer::Scope _acc_stage_scope(acc_stage_timer::D2_COARSE);
 	// ---- getAllSquaredDifferencesCoarse, up to the kernel
@@ -316,8 +405,6 @@ void stageA(MlClass *myInstance, Member &m, int thread_id, AccPtrFactory ptrFact
 			op.local_Fctf, op.local_sqrtXi2, op.local_Minvsigma2, op.FstMulti, dummyRF);
 
 	int optics_group = baseMLO->mydata.getOpticsGroup(op.part_id);
-	long int group_id = baseMLO->mydata.getGroupId(op.part_id);
-	RFLOAT my_pixel_size = baseMLO->mydata.getImagePixelSize(op.part_id);
 
 	if (accMLO->generateProjectionPlanOnTheFly)
 	{
@@ -373,16 +460,43 @@ void stageA(MlClass *myInstance, Member &m, int thread_id, AccPtrFactory ptrFact
 	else
 		m.projectorPlans = accMLO->bundle->coarseProjectionPlans;
 
-	size_t allWeights_size(0);
+	m.allWeights_size = 0;
 	for (int exp_iclass = sp.iclass_min; exp_iclass <= sp.iclass_max; exp_iclass++)
-		allWeights_size += m.projectorPlans[exp_iclass*sp.nr_images + 0].orientation_num * sp.nr_trans*sp.nr_oversampled_trans;
-
-	m.allWeights.setSize(allWeights_size);
-	m.allWeights.accAlloc();
-	deviceInitValue<XFLOAT>(m.allWeights, 0);
+		m.allWeights_size += m.projectorPlans[exp_iclass*sp.nr_images + 0].orientation_num * sp.nr_trans*sp.nr_oversampled_trans;
 
 	m.translation_num = (sp.itrans_max - sp.itrans_min + 1) * sp.nr_oversampled_trans;
 	m.image_size = op.local_Minvsigma2.nzyxdim;
+	if (!accMLO->dataIs3D && d2c_tiled::impl() > 0)
+		m.d2c_per_class = d2c_tiled::scratchFloats(m.translation_num, m.image_size);   // 16 B-aligned per-class stride (I57)
+
+	// device bytes stageAAlloc will take from the allocator (Mweight, allWeights, Fimg_, trans_xyz, corr_img, scratch)
+	stageBytes = sizeof(XFLOAT) * ((size_t)m.weightsPerPart + m.allWeights_size + 2 * (size_t)m.image_size + 3 * (size_t)m.translation_num +
+			(size_t)m.image_size + m.d2c_per_class * (size_t)(sp.iclass_max - sp.iclass_min + 1));
+	stageAllocs = 6;
+}
+
+template <class MlClass>
+void stageAAlloc(MlClass *myInstance, Member &m, int thread_id)
+{
+	MlOptimiser *baseMLO = myInstance->baseMLO;
+	MlClass *accMLO = myInstance;
+	SamplingParameters &sp = m.sp;
+	OptimisationParamters &op = m.op;
+	acc_stage_timer::Scope _acc_stage_scope(acc_stage_timer::D2_COARSE);
+
+	m.Mweight.setSize(m.weightsPerPart);
+	m.Mweight.setHostPtr(op.Mweight.data);
+	m.Mweight.deviceAlloc();
+	deviceInitValue<XFLOAT>(m.Mweight, std::numeric_limits<XFLOAT>::lowest());
+
+	int optics_group = baseMLO->mydata.getOpticsGroup(op.part_id);
+	long int group_id = baseMLO->mydata.getGroupId(op.part_id);
+	RFLOAT my_pixel_size = baseMLO->mydata.getImagePixelSize(op.part_id);
+
+	m.allWeights.setSize(m.allWeights_size);
+	m.allWeights.accAlloc();
+	deviceInitValue<XFLOAT>(m.allWeights, 0);
+
 	const unsigned long translation_num = m.translation_num, image_size = m.image_size;
 
 	size_t trans_x_offset = 0*(size_t)translation_num;
@@ -398,9 +512,8 @@ void stageA(MlClass *myInstance, Member &m, int thread_id, AccPtrFactory ptrFact
 	m.trans_xyz.allAlloc();
 	m.corr_img.allAlloc();
 
-	if (!accMLO->dataIs3D && d2c_tiled::impl() > 0)
+	if (m.d2c_per_class > 0)
 	{
-		m.d2c_per_class = d2c_tiled::scratchFloats(translation_num, image_size);
 		m.d2c_scratch.setSize(m.d2c_per_class * (size_t)(sp.iclass_max - sp.iclass_min + 1));
 		m.d2c_scratch.deviceAlloc();
 	}
@@ -453,11 +566,12 @@ void stageA(MlClass *myInstance, Member &m, int thread_id, AccPtrFactory ptrFact
 		m.corr_img.cpToDevice();
 
 		// seed: Xi2/2 (do_CC is excluded from the batched driver)
+		m.seed = (XFLOAT) (op.highres_Xi2_img[img_id] / 2.);
 		AccUtilities::add<XFLOAT>(
 			BLOCK_SIZE,
 			m.allWeights.getStream(),
 			(XFLOAT*)~m.allWeights,
-			(XFLOAT) (op.highres_Xi2_img[img_id] / 2.),
+			m.seed,
 			m.allWeights.getSize()
 		);
 	}
@@ -474,6 +588,9 @@ void stageA(MlClass *myInstance, Member &m, int thread_id, AccPtrFactory ptrFact
 			allWeights_pos += m.projectorPlans[iclass*sp.nr_images + 0].orientation_num*translation_num;
 		}
 	}
+	stats().members_total++;
+	if (classes.size() > 1)
+		stats().members_multiclass++;
 
 	m.gemmCapable = m.d2c_scratch.getSize() > 0 && d2c_tiled::impl() == 1 && !d2c_tiled::dbgMode() && !d2c_tiled::checkMode();
 	for (int iclass : classes)
@@ -555,8 +672,19 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 			}
 		}
 
-		bool ok = (int)batch.size() >= std::max(1, minGroup());
+		const int B = (int)batch.size();
+		const long O = key.O, P = key.P, T = (long)group[0]->translation_num;
+		const size_t N = (size_t)T * B;
+		bool ok = B >= std::max(1, minGroup());
 		if (!ok) stats().fb_small_group += batch.size();
+		if (ok && !geometryOk(O, P, (long)N))
+		{
+			ok = false;
+			stats().fb_geometry += batch.size();
+			char msg[200];
+			std::snprintf(msg, sizeof(msg), "unsupported batched geometry (O=%ld P=%ld N=%zu exceeds 32-bit cuBLAS/index limits); using the production coarse kernel", O, P, N);
+			logOnce(g_log_geom, msg);
+		}
 		ProjEntry *pe = nullptr;
 		if (ok && ts->failed) { ok = false; stats().fb_cublas += batch.size(); }
 		if (ok)
@@ -566,15 +694,15 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 			if (pe == nullptr) { ok = false; stats().fb_no_proj += batch.size(); }
 		}
 
-		const int B = (int)batch.size();
-		const int O = (int)key.O, P = (int)key.P, T = (int)group[0]->translation_num;
-		const size_t N = (size_t)T * B;
 		Workspace ws;
 		if (ok)
 		{
+			const bool rescore = rescoreOn() != 0;
+			const int cap = rescoreCap();
 			auto al = [](size_t floats) { return ((floats + 63) / 64) * 64; };   // 256-byte aligned sub-buffers
 			const size_t f_rhs = al(2 * (size_t)P * N), f_w = al((size_t)P * B), f_X = al(N * O), f_R = al((size_t)B * O), f_I = al(N);
-			if (!ws.get(accMLO->allocator, (f_rhs + f_w + f_X + f_R + f_I) * sizeof(XFLOAT), keepFreeBytes() / 4, st))
+			const size_t f_u = rescore ? al(B) : 0, f_c = rescore ? al(B) : 0, f_l = rescore ? al((size_t)B * cap) : 0;
+			if (!ws.get(accMLO->allocator, (f_rhs + f_w + f_X + f_R + f_I + f_u + f_c + f_l) * sizeof(XFLOAT), keepFreeBytes() / 4, st))
 			{
 				ok = false;
 				stats().fb_workspace += batch.size();
@@ -588,25 +716,28 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 				XFLOAT *d_X = d_w + f_w;
 				XFLOAT *d_R = d_X + f_X;
 				XFLOAT *d_I = d_R + f_R;
+				unsigned int *d_u = rescore ? reinterpret_cast<unsigned int *>(d_I + f_I) : nullptr;
+				unsigned int *d_cnt = rescore ? d_u + f_u : nullptr;
+				unsigned int *d_list = rescore ? d_cnt + f_c : nullptr;
 				for (int b = 0; b < B; b++)
 				{
 					Member &m = *batch[b];
 					AccProjectorKernel pk = makeProjKernel(accMLO, m, c);
 					XFLOAT *scr = ~m.d2c_scratch + m.d2c_per_class * (size_t)(c - m.sp.iclass_min);
 					d2c_tiled::prepare(scr, &(~m.trans_xyz)[0], &(~m.trans_xyz)[m.translation_num],
-							&(~m.Fimg_)[0], &(~m.Fimg_)[m.image_size], ~m.corr_img, T, P, pk, st, false);
+							&(~m.Fimg_)[0], &(~m.Fimg_)[m.image_size], ~m.corr_img, (int)T, (int)P, pk, st, false);
 					const float2 *img_t = reinterpret_cast<const float2 *>(scr);
 					const XFLOAT *fp = scr + 2 * (size_t)T * P + 2 * (size_t)P;
-					build_rhs_kernel<<<(P + 127) / 128, 128, 0, st>>>(img_t, fp, d_rhs, d_w, T, P, b);
-					image_norm_kernel<<<T, 256, 0, st>>>(img_t, d_I, T, P, b);
+					build_rhs_kernel<<<(P + 127) / 128, 128, 0, st>>>(img_t, fp, d_rhs, d_w, (int)T, (int)P, b);
+					image_norm_kernel<<<T, 256, 0, st>>>(img_t, d_I, (int)T, (int)P, b);
 				}
 				LAUNCH_HANDLE_ERROR(cudaGetLastError());
 				const float one = 1.f, zero = 0.f;
-				cublasStatus_t s1 = cublasGemmEx(ts->h, CUBLAS_OP_T, CUBLAS_OP_N, (int)N, O, 2 * P, &one, d_rhs, CUDA_R_32F, 2 * P,
-						pe->proj, CUDA_R_32F, 2 * P, &zero, d_X, CUDA_R_32F, (int)N, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+				cublasStatus_t s1 = cublasGemmEx(ts->h, CUBLAS_OP_T, CUBLAS_OP_N, (int)N, (int)O, (int)(2 * P), &one, d_rhs, CUDA_R_32F, (int)(2 * P),
+						pe->proj, CUDA_R_32F, (int)(2 * P), &zero, d_X, CUDA_R_32F, (int)N, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
 				cublasStatus_t s2 = (s1 == CUBLAS_STATUS_SUCCESS) ?
-						cublasGemmEx(ts->h, CUBLAS_OP_T, CUBLAS_OP_N, B, O, P, &one, d_w, CUDA_R_32F, P,
-							pe->q, CUDA_R_32F, P, &zero, d_R, CUDA_R_32F, B, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) : s1;
+						cublasGemmEx(ts->h, CUBLAS_OP_T, CUBLAS_OP_N, B, (int)O, (int)P, &one, d_w, CUDA_R_32F, (int)P,
+							pe->q, CUDA_R_32F, (int)P, &zero, d_R, CUDA_R_32F, B, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) : s1;
 				if (s1 != CUBLAS_STATUS_SUCCESS || s2 != CUBLAS_STATUS_SUCCESS)
 				{
 					ok = false;   // allWeights still hold the seeds: the production kernel below gives the exact v3 result
@@ -616,17 +747,34 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 				else
 				{
 					const size_t OT = (size_t)O * T;
+					const unsigned grid = (unsigned)((OT + 255) / 256);
+					if (rescore)
+					{
+						HANDLE_ERROR(cudaMemsetAsync(d_u, 0xff, sizeof(unsigned int) * B, st));
+						HANDLE_ERROR(cudaMemsetAsync(d_cnt, 0, sizeof(unsigned int) * B, st));
+					}
 					for (int b = 0; b < B; b++)
 					{
 						Member &m = *batch[b];
-						combine_kernel<<<(unsigned)((OT + 255) / 256), 256, 0, st>>>(d_X, d_R, d_I,
-								&(~m.allWeights)[m.classPos[c]], O, T, B, b);
+						XFLOAT *out = &(~m.allWeights)[m.classPos[c]];
+						combine_kernel<<<grid, 256, 0, st>>>(d_X, d_R, d_I, out, (int)O, (int)T, B, b, (int)P, m.seed, d_u);
+						if (rescore)
+						{
+							const XFLOAT *scr = ~m.d2c_scratch + m.d2c_per_class * (size_t)(c - m.sp.iclass_min);
+							const float2 *img_t = reinterpret_cast<const float2 *>(scr);
+							const XFLOAT *fp = scr + 2 * (size_t)T * P + 2 * (size_t)P;
+							rescore_select_kernel<<<grid, 256, 0, st>>>(d_R, d_I, out, (int)O, (int)T, B, b, (int)P, m.seed,
+									rescoreWindow(), d_u, d_cnt, d_list, cap, ts->dstats);
+							rescore_kernel<<<128, 256, 0, st>>>(pe->proj, img_t, fp, out, (int)O, (int)T, (int)P, b, m.seed,
+									d_cnt, d_list, cap, ts->dstats);
+						}
 						m.pending[c] = 0;
 						m.usedGemm = true;
 					}
 					LAUNCH_HANDLE_ERROR(cudaGetLastError());
 					stats().groups++;
 					stats().gemm_calls += 2;
+					stats().class_slices_gemm += B;
 				}
 			}
 		}
@@ -638,7 +786,9 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 }
 
 // ---------------------------------------------------------------- stage C
-// Remainder of getAllSquaredDifferencesCoarse (map + min) and of accDoExpectationOneParticle (unchanged).
+// Remainder of getAllSquaredDifferencesCoarse (map + min) and of accDoExpectationOneParticle (unchanged). Coarse
+// buffers are released right after their last consumer, as in production (allWeights after the min, the device
+// Mweight after the coarse weight conversion).
 template <class MlClass>
 void stageC(MlClass *myInstance, Member &m, int thread_id, AccPtrFactory ptrFactory)
 {
@@ -665,12 +815,14 @@ void stageC(MlClass *myInstance, Member &m, int thread_id, AccPtrFactory ptrFact
 		accMLO->joinFromClassStreams(sp.iclass_min, sp.iclass_max);
 		AccUtilities::minToDevice<XFLOAT>(m.allWeights, &(accMLO->devScalars->min_c));
 		cuda_kernel_set_min_diff2<<<1,1,0,cudaStreamPerThread>>>(&(accMLO->devScalars->min_c), &(accMLO->devScalars->min_diff2));
+		m.allWeights.freeIfSet();
 #ifdef TIMING
 		if (op.part_id == baseMLO->exp_my_first_part_id)
 			baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF1);
 #endif
 	}
 	ACC_STAGE(W_COARSE, convertAllSquaredDifferencesToWeights<MlClass>(0, op, sp, baseMLO, myInstance, m.CoarsePassWeights, m.FinePassClassMasks, m.Mweight, ptrFactory, ibody));
+	m.Mweight.freeDeviceIfSet();
 
 	// ---- ipass 1 (verbatim)
 	{
@@ -763,6 +915,10 @@ template <class MlClass>
 void doBlock(MlClass *inst, size_t first_ipart, size_t last_ipart, int thread_id)
 {
 	MlOptimiser *baseMLO = inst->baseMLO;
+	// Same validation as accDoExpectationOneParticle, ahead of dispatch, so the outcome does not depend on whether a
+	// particle lands in a staged block.
+	if (baseMLO->adaptive_oversampling == 0 && (baseMLO->do_firstiter_cc || baseMLO->do_always_cc) )
+		REPORT_ERROR("ERROR-SHWS23sep2022: GPU code will not work for maxCC without oversampling...");
 	stats().blocks++;
 	if (!blockEligible(inst))
 	{
@@ -772,42 +928,88 @@ void doBlock(MlClass *inst, size_t first_ipart, size_t last_ipart, int thread_id
 		return;
 	}
 	AccPtrFactory ptrFactory(inst->allocator, cudaStreamPerThread);
-	std::vector<std::unique_ptr<Member>> M;
-	// stage A
-	for (size_t ipart = first_ipart; ipart <= last_ipart; ipart++)
+	std::unique_ptr<Member> carry;   // prepared member whose staging was not admitted into the previous sub-block
+	size_t ipart = first_ipart;
+	while (ipart <= last_ipart || carry)
 	{
-		unsigned long part_id_sorted = baseMLO->exp_my_first_part_id + ipart;
-		long int part_id = baseMLO->mydata.sorted_idx[part_id_sorted];
-		const unsigned nr_images = baseMLO->mydata.numberOfImagesInParticle(part_id);
-		if (nr_images != 1)
-		{
-			productionParticle(inst, ipart, thread_id);
-			stats().particles_full_fallback++;
-			continue;
-		}
-		M.emplace_back(new Member(ptrFactory, part_id_sorted, part_id, nr_images, baseMLO->mydata.is_tomo,
-				baseMLO->mymodel.nr_classes, (CudaCustomAllocator *) inst->getAllocator()));
-		acc_stage_timer::Scope _acc_stage_total(acc_stage_timer::ONE_PARTICLE);
-		stageA(inst, *M.back(), thread_id, ptrFactory);
-	}
-	// stage B
-	{
-		acc_stage_timer::Scope _acc_stage_scope(acc_stage_timer::D2_COARSE);
-		stageB(inst, M, ptrFactory);
-	}
-	// stage C
-	for (auto &mp : M)
-	{
-		if (mp->usedGemm && !mp->usedV3) stats().particles_batched++;
-		else stats().particles_v3_in_block++;
+		std::vector<std::unique_ptr<Member>> M;
+		// stage A with admission control: a member's dense coarse buffers are allocated only if the allocator can
+		// serve them and keep RELION_A2_STAGE_KEEP_FREE_MB free; otherwise the sub-block is closed (scored and
+		// released) and the member opens the next one. The first member of a sub-block is always admitted (it needs
+		// exactly what the production path allocates for that particle).
+		if (carry)
 		{
 			acc_stage_timer::Scope _acc_stage_total(acc_stage_timer::ONE_PARTICLE);
-			stageC(inst, *mp, thread_id, ptrFactory);
+			stageAAlloc(inst, *carry, thread_id);
+			M.push_back(std::move(carry));
 		}
-		mp.reset();
+		while (ipart <= last_ipart && (int)M.size() < batchSize())
+		{
+			unsigned long part_id_sorted = baseMLO->exp_my_first_part_id + ipart;
+			long int part_id = baseMLO->mydata.sorted_idx[part_id_sorted];
+			const unsigned nr_images = baseMLO->mydata.numberOfImagesInParticle(part_id);
+			if (nr_images != 1)
+			{
+				productionParticle(inst, ipart, thread_id);
+				stats().particles_full_fallback++;
+				ipart++;
+				continue;
+			}
+			std::unique_ptr<Member> mp(new Member(ptrFactory, part_id_sorted, part_id, nr_images, baseMLO->mydata.is_tomo,
+					baseMLO->mymodel.nr_classes, (CudaCustomAllocator *) inst->getAllocator()));
+			size_t bytes = 0;
+			int nallocs = 0;
+			{
+				acc_stage_timer::Scope _acc_stage_total(acc_stage_timer::ONE_PARTICLE);
+				stageAPrepare(inst, *mp, thread_id, ptrFactory, bytes, nallocs);
+			}
+			ipart++;
+			if (!M.empty() && !inst->allocator->canServe(bytes, nallocs, stageKeepFreeBytes()))
+			{
+				stats().admission_splits++;
+				if (verbose())
+					std::fprintf(stderr, "A2_ADMISSION split after %zu members (member needs %zu B in %d allocs, keep-free %zu B, allocator free %zu B)\n",
+							M.size(), bytes, nallocs, stageKeepFreeBytes(), inst->allocator->getTotalFreeSpace());
+				carry = std::move(mp);
+				break;
+			}
+			{
+				acc_stage_timer::Scope _acc_stage_total(acc_stage_timer::ONE_PARTICLE);
+				stageAAlloc(inst, *mp, thread_id);
+			}
+			M.push_back(std::move(mp));
+		}
+		if (M.empty())
+			continue;
+		stats().subblocks++;
+		// stage B
+		{
+			acc_stage_timer::Scope _acc_stage_scope(acc_stage_timer::D2_COARSE);
+			stageB(inst, M, ptrFactory);
+			for (auto &mp : M)
+				mp->releaseCoarseInputs();
+		}
+		// stage C
+		for (auto &mp : M)
+		{
+			if (mp->usedGemm && !mp->usedV3) stats().particles_batched++;
+			else stats().particles_v3_in_block++;
+			{
+				acc_stage_timer::Scope _acc_stage_total(acc_stage_timer::ONE_PARTICLE);
+				stageC(inst, *mp, thread_id, ptrFactory);
+			}
+			mp.reset();
+		}
 	}
 }
 
 } // namespace a2
+
+#else // !A2_COMPILED: A2 compiled out (no cuBLAS / CUDA < 11.1 / DoublePrec_ACC); nothing to release
+
+void MlDeviceBundle::a2ReleaseCache() {}
+void MlOptimiserCuda::a2ReleaseThread() {}
+
+#endif // A2_COMPILED
 
 #endif

@@ -4,13 +4,15 @@ This page owns priority and rationale, not a duplicate status board. Work packag
 
 Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely because end-to-end timing is flat.
 
-## Now — decide whether bounded CTF reuse transfers usefully
+## Now — attribute the current head before choosing the next scoring investment
 
-[[Q6]]: keep the replicated beta-gal opt-in result distinct from the neutral single ribosome pair. [[I47]] removed the key-cap failure (hits 11% → 82%) but failed its byte-cap engagement gate at unchanged caps ([[EXP-I47]]). A further step needs a new decision: stale-entry eviction under pressure, or a cap/resource change. Stop on missing engagement or quality failure; no credit for a diagnostic or the mere presence of a cache. This is the next documented handoff, not a queued GPU job.
+[[Q6]] is resolved for now: [[I52]] fixed ribosome engagement and is merged **opt-in** on `opt/int3` @ `c1424c86`. Beta-gal gains −4.5%; ribosome wall transfer is unproven because of schedule variance ([[EXP-I52]]). A default change is parked.
+
+The last stage attribution ([[EXP-T1-PROFILE]]) predates I27, I40 and I52. A fresh diagnostic nsys profile of the head on [[FIX-BG-L3]] (`runs/P1`) decides whether the coarse scorer is still large enough to justify the I23 → A3-SINGLE investment, or whether host-side or other stages now dominate.
 
 ## Next — review measured wins and prove the single-particle scorer
 
-[[I27]] (scoped default) and [[I40]] (opt-in) are merged on `opt/int3` @ `78a07e2c` and qualified together in [[EXP-INT3]] (no release tag yet). Any release decision is a separate integrator step.
+[[I27]] (scoped default), [[I40]] and [[I52]] (opt-in cache) are merged on `opt/int3` @ `c1424c86`; I27+I40 qualified together in [[EXP-INT3]], I52 in [[EXP-I52]] (no release tag yet). Any release decision is a separate integrator step.
 
 **Scoring critical path:** [[I21]] → [[I23]] → [[A3-SINGLE]]. Capture the real K1 production path, qualify the FP32 score and downstream decisions, then compare a one-particle/all-shifts scorer under the existing worker. Preserve the selector and fine consumer. Charge projection, packing, norm, remap and live bytes before claiming a win. This does not wait for [[A2]].
 

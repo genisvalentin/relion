@@ -7,13 +7,13 @@ kind: "comparison"
 test_layer: "L3"
 fixture_id: "FIX-BG-L3, FIX-RIB-30K"
 policy_id: "POL-GATES"
-execution_state: "running"
-quality_verdict: "not-scored"
-performance_verdict: "not-scored"
+execution_state: "complete"
+quality_verdict: "pass"
+performance_verdict: "bg-gain; ribosome-screen-no-gain"
 provenance: "measured"
 source_shas: ["bc7668ed"]
 harness_shas: ["09951dbb"]
-artifact_paths: ["runs/I52/build", "runs/I52/bg-1"]
+artifact_paths: ["runs/I52/build", "runs/I52/bg-1", "runs/I52/rib-1"]
 ---
 
 # CTF cache generation eviction + 512 MiB cap
@@ -55,9 +55,16 @@ artifact_paths: ["runs/I52/build", "runs/I52/bg-1"]
   - Median −4.53%, meeting the ≥ 2% gate; reference [[EXP-Q6-BG]] −3.16% on the older `opt/int2` base (not a like-for-like comparison).
   - Every pair passes FSC vs its control and vs pinned `baseline_pad1` (0.10 Å and strict; max |Δ0.143| 0.0014 Å).
   - Cache per follower: 47,570/47,859 and 46,374/46,662 hits (99.4%), 27 MB payload, 0 evictions, 0 cap bypasses. As predicted, eviction does not trigger on beta-gal.
-- **Stage B, ribosome:** pending.
+- **Stage B, ribosome (`runs/I52/rib-1`), frozen Q6 plan argv (no `--preread_images`), same binary:**
+  - **Engagement: PASS.** Hits 463,547/469,092 (98.8%) and 455,361/460,908 (98.8%) per follower; key-cap, byte-cap and allocation bypasses all 0; 4,520 evictions (476 MB) per follower; final payload 296 MB. Compare [[EXP-I47]]: 81.8% hits with 16.8% byte-cap bypasses.
+  - **Quality:** on vs off passes 0.10 Å (Δ0.143 +0.002 Å, Δ0.5 +0.027 Å; the historical strict check FAILS on the 0.5 crossing). On vs pinned `baseline-30k-r1` passes 0.10 Å and strict (+0.003 / +0.012 Å). Off vs pinned passes both.
+  - **Wall (scored screen): cache-on 2,887.5 s vs off 2,648.8 s = +9.01%.** By the predeclared rule (< 1% reduction) this is **"engaged, no transfer gain"**, and no further pairs are run under this plan.
+  - **Diagnostic (not scored):** the arms ran different schedules: on 30 expectations, off 28; earlier ribosome runs at this fixture all ran 28. They diverge at iteration 14, where the on arm took an extra expensive step. Before the divergence (iterations 1–13) summed E-step was on 876.3 s vs off 895.9 s (−2.2%; median per iteration −2.2%). The last 12 iterations, aligned from the end, were −7.2%. Coefficient bytes are identical (verify mode), so the divergence reflects the refinement's existing nondeterminism (split-K atomics, thread order), not the cache. GPU clock, temperature and utilisation matched (median 2,145 MHz, 60 °C, ~60% utilisation in both).
+  - Maps removed after scoring.
 - Maps were removed after scoring (testbed retention rule; FSC receipts stay in `pp/postprocess.star`).
 
 ## Comparison and conclusion
 
-Pending.
+Eviction plus the 512 MiB cap fixes the engagement failure diagnosed in [[EXP-I47]]: ribosome hits rise to 98.8% with zero bypasses, at unchanged quality on both fixtures. On beta-gal the opt-in cache is a replicated −4.5% wall gain (3 pairs, every FSC gate passes). On the ribosome the single scored pair is +9.0% wall time. The likely cause is a run-to-run schedule divergence (30 vs 28 expectations) rather than per-iteration cost: matched iterations are 2–7% faster. A single ribosome pair cannot separate these, so no transfer gain is claimed.
+
+**Decision:** merge the I52 code change into `opt/int3` as **opt-in** (`RELION_CTF_CACHE=1`); test harnesses stay on the work branch. Default enablement would need replicated ribosome pairs, ideally with an iteration-matched E-step metric predeclared, because schedule variance at this fixture is as large as the effect. Not scheduled now.

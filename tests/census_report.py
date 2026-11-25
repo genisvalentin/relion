@@ -53,10 +53,47 @@ def resolve(addr, mods, base):
     return '?', None
 
 
+WRAPPER_FILES = re.compile(r'acc_ptr\.h|shortcuts\.cuh|custom_allocator\.cuh|cuda_utils_cub\.cuh|cuda_mem_utils\.h|acc_utils\.h|stl_|/usr/include|acc_helper_functions\.h|cuda_kernels/helper\.cuh|acc_projectorkernel|cuda_ml_optimiser\.h')
+_a2l = {}
+
+
+def inline_chain(path, vaddrs):
+    """addr2line -i for many addresses at once -> {vaddr: [(func, file:line), ...] innermost first}."""
+    todo = [v for v in vaddrs if (path, v) not in _a2l]
+    if todo:
+        out = subprocess.run(['addr2line', '-e', path, '-a', '-i', '-f', '-C'] + [hex(v - 1) for v in todo],
+                             capture_output=True, text=True).stdout.splitlines()
+        cur, buf = None, []
+        for line in out + ['0xEND']:
+            if line.startswith('0x'):
+                if cur is not None:
+                    _a2l[(path, cur + 1)] = [(buf[i], buf[i + 1]) for i in range(0, len(buf) - 1, 2)]
+                cur = int(line, 16) if line != '0xEND' else None
+                buf = []
+            else:
+                buf.append(line)
+    return {v: _a2l.get((path, v), []) for v in vaddrs}
+
+
+def source_site(frames, mods, base):
+    """First (func, file:line) outside wrapper headers across the inline-expanded stack."""
+    flat = []
+    for addr in frames:
+        for a, b, off, path in mods:
+            if a <= addr < b and 'relion' in Path(path).name:
+                flat += inline_chain(path, [addr - base[path]])[addr - base[path]]
+                break
+    for func, loc in flat:
+        if '??' not in loc and not WRAPPER_FILES.search(loc):
+            return f'{loc.split("/src/")[-1].split(" ")[0]} {func[:60]}', flat
+    return None, flat
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('dir'); ap.add_argument('--passes', type=float, default=None, help='particle-passes per process')
     ap.add_argument('--top', type=int, default=25)
+    ap.add_argument('--lines', action='store_true', help='key by source file:line via addr2line -i (needs a -g build)')
     a = ap.parse_args()
     by_site = collections.Counter(); totals = collections.Counter(); bytes_ = collections.Counter(); chains = {}
     for tsv in sorted(Path(a.dir).glob('census-*.tsv')):
@@ -65,9 +102,15 @@ def main():
         for line in tsv.read_text().splitlines()[1:]:
             f = line.split('\t')
             op, small, cnt, nb = int(f[0]), int(f[1]), int(f[2]), int(f[3])
-            names = [resolve(int(x, 16), mods, base) for x in f[4:]]
+            addrs = [int(x, 16) for x in f[4:]]
+            names = [resolve(x, mods, base) for x in addrs]
             rel = [n for m, n in names if n]
             site = next((n for n in rel if not WRAPPERS.search(n)), rel[0] if rel else '(no relion frame)')
+            if a.lines:
+                loc, flat = source_site(addrs, mods, base)
+                if loc:
+                    site = loc
+                    rel = [f'{l.split("/src/")[-1]}' for _, l in flat if '??' not in l]
             key = (OPS.get(op, op), 'small' if small else 'large', site[:110])
             by_site[key] += cnt; bytes_[key] += nb
             chains.setdefault(key, ' <- '.join(n[:60] for n in rel[:4]))

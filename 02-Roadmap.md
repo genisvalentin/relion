@@ -27,7 +27,7 @@ Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely b
 
 **Order, by measured headroom × feasibility.** Each item keeps its own gates; screens come first, and a failed screen closes the item with a recorded no-go.
 1. **Global phase: cross-particle projection reuse.** [[A2]] (bounded batched driver and telemetry), then [[A3]] (shared-view global scoring). Up to about a third of the coarse kernel is per-projection work that a batch of particles sharing the orientation set and active size could amortise.
-   - First step: measure compatible reuse (particles in flight per rank with the same O-set and P at a global iteration) and the batch-size ceiling, from captures and code.
+   - **Screen done ([[EXP-A3-GEMM-SCREEN]]): GO.** Batched FP32 SGEMM is 2.5–3.6× faster per particle at B ≥ 8, with FP32-equivalent scores. Next: build the [[A2]] driver.
 2. **Host-bound local phase.** Re-profile the current head on RL5/L5 (nsys CPU sampling, `-O3` build); the [[Q5b]]-era profile is stale. Then take the stages in order of share: preparation ([[I48]]: exact only, the shift–mask order blocks a naive cache), weights/significance, [[I56]] (parked), [[A4]] local tiles.
 3. **Pruning** ([[E0]] → [[E1]]), gated by [[I07]] posterior calibration; [[E2]] CTF shell cutoff screen.
 4. **Representation screens** (cheap, each can close fast): [[B3]] PCA rank, [[B1]] polar psi-FFT recall, [[B2]], [[B4]]; [[K3]] projection library (overlaps item 1).

@@ -39,9 +39,9 @@ for R in $REG; do
       clk0=$(nvidia-smi --query-gpu=clocks.sm,temperature.gpu --format=csv,noheader | tr -d ' ')
       rc=0; TMPDIR=$d/tmp OUTDIR=$d/run bash "$RS" > "$d/regime.log" 2>&1 || rc=$?
       clk1=$(nvidia-smi --query-gpu=clocks.sm,temperature.gpu,clocks_event_reasons.active --format=csv,noheader | tr -d ' ')
-      wall=$(grep WALL_SECONDS "$d/regime.log" | awk '{print $2}')
-      E=$(grep -m1 '^expectation  ' "$d/regime.log" | awk '{print $3}')
-      TH=$(grep -m1 '^doThreadExpectationSomeParticles' "$d/regime.log" | awk '{print $3}')
+      wall=$(grep -a WALL_SECONDS "$d/regime.log" | awk '{print $2}' || true)
+      E=$(grep -a -m1 '^expectation  ' "$d/regime.log" | awk '{print $3}' || true)
+      TH=$(grep -a -m1 '^doThreadExpectationSomeParticles' "$d/regime.log" | awk '{print $3}' || true)
       echo -e "$RN\t$label\t$k\t$wall\t$E\t$TH\t$rc\t${clk0%%,*}\t${clk1%%,*}\t${clk1##*,}\t$(cut -d' ' -f1 /proc/loadavg)" | tee -a "$C/results.tsv"
       find "$d" -name '*.mrcs' -delete; rm -rf "$d/tmp"
       unset RELION_EXE LAUNCH

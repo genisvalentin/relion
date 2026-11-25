@@ -3,7 +3,7 @@
 #   parity  : B=8 / B=0 (A2b) vs builds/INT3 on G3 G2 L4 L5, 2 reps (column compare + compare_runs)
 #   chunk   : projection build in 1000-orientation launches vs default (content hash must match)
 #   tails   : short final assignments (MPI n=3 j1/j4, serial j4) at B=8 + head, and the pre-fix build on one case
-#   classes : --K 2 / --K 3 (random seed class) and STAR refs with 2/3 active classes, B=8 / B=0 / head
+#   classes : --K 2 / --K 3 (random seed class) and STAR refs with 2/3 active classes, B=8 / B=0 / control
 #   mem     : constrained allocator (MPI n=3, --free_gpu_memory) with B=8 under several keep-free settings
 #   timing  : G3 / RG3 E-step, head vs A2b B=8 (rescoring on/off) vs pre-fix A2 B=8, 3 interleaved reps
 set -euo pipefail
@@ -26,7 +26,8 @@ tails)
 classes)
   for k in 2 3; do
     EXTRA_FLAGS="--K $k" bash $RUN $O/classes/seedK$k "G3" 1 head@builds/INT3 b8@builds/A2b:RELION_A2_BATCH=8 b0@builds/A2b
-    A2_REF_STAR=$O/inputs/refs_K$k.star bash $RUN $O/classes/refK$k "$W/regimes/G3ref.sh" 1 head@builds/INT3 b8@builds/A2b:RELION_A2_BATCH=8,RELION_A2_VERBOSE=1 b0@builds/A2b
+    # control: builds/I57 (opt/int3 + the 16 B stride fix); builds/INT3 faults (misaligned address) with 2+ active classes
+    A2_REF_STAR=$O/inputs/refs_K$k.star bash $RUN $O/classes/refK$k "$W/regimes/G3ref.sh" 1 i57@builds/I57 b8@builds/A2b:RELION_A2_BATCH=8,RELION_A2_VERBOSE=1 b0@builds/A2b
   done ;;
 mem)
   # per-follower allocator ~1.2 GB: projection matrix (823 MB) only fits with a small keep-free; staging is squeezed

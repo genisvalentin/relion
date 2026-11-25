@@ -83,6 +83,7 @@ struct DevScalars
 	XFLOAT max_c;         // coarse max weight
 	double min_diff2;     // running double min_diff2
 	alignas(16) unsigned char sigfinal[64]; // SigFinalResult (cuda_sigfinal.cuh), Q5b slice 1
+	XFLOAT fine_wmax;     // fine-pass weight maximum (single active class), Q5b slice 2
 };
 
 class MlOptimiserCuda

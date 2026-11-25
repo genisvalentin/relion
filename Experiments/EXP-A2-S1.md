@@ -43,7 +43,17 @@ As fixed in [[A2]] "Slice 1 design" (architect). Implementation delegated to a C
 | b8-r2 | 20 (same schedule) | 160.9 | −4.6% | −0.0005 | −0.0002 | +0.0001 | 0.10 Å PASS, strict PASS |
 
 - **Batching coverage:** `A2_STATS` shows every global coarse pass batched (≈20k particle-passes per follower, 0 fallbacks). 9 projection builds totalled ≈2–3 ms per follower.
-- **Interpretation:** the beta-gal gain is small because its global phase is ≈38% of wall, shared by two followers on one GPU. The ribosome transfer, where global search is 64% of wall, is the decisive measurement: `runs/A2/rib-1` (head native vs B=8, same binary).
+- **[[FIX-RIB-30K]] transfer** (`runs/A2/rib-1`, same binary `948398e6`, `RELION_A2_BATCH=0` vs `8`, one run each; justified as the specimen with the largest global share):
+
+| Arm | updates | orders | wall (s) | masked 0.143 | masked 0.5 | mean FSC | vs frozen reference (Δ0.143 / Δ0.5 / Δmean) | gates |
+|---|---|---|---|---|---|---|---|---|
+| head (native) | 29 | 22222222222222333344455667777 | 2190.3 | 3.782 | 4.809 | 0.5559 | +0.0022 / −0.0029 / −0.0005 | PASS / PASS |
+| A2 B=8 | 28 | 2222222222222233334445566777 | **1645.9 (−24.9%)** | 3.781 | 4.802 | 0.5555 | +0.0012 / −0.0099 / −0.0009 | PASS / PASS |
+
+  - **Coverage:** every global coarse pass was batched (≈255k particle-passes per follower, 0 fallbacks; 17 projection builds, ≈1.9 GB in total).
+  - **Attribution:** the one-update schedule difference is run-to-run variation (the D2 gate is off in both). Per update, 75.5 → 58.8 s (−22%).
+  - **Head drift:** the current head's native wall (2190 s) is itself −16 to −22% vs the older-build references (≈2600–2800 s), from the I54/I55/Q5b/Q6/A3s1 changes.
+- **Interpretation:** the beta-gal gain is small because its global phase is ≈38% of wall, shared by two followers on one GPU. The ribosome transfer, where global search is 64% of wall, confirms it: **−24.9%** at matched quality.
 
 Pending.
 

@@ -6,6 +6,6 @@ New issue: use [[Issue-template]]; add a legacy pointer if replacing a historica
 
 For the coordinated scoring work, start at [[02-Roadmap#Scoring portfolio — decision sequence against K1–K3]]. The issue records distinguish standalone entry gates from cross-particle integration requirements; no performance decision was closed by the design update.
 
-For iteration reduction, see [[02-Roadmap#Next research — fewer full map updates at matched quality]]: [[D2]] and [[D3]] are independent research decisions; [[D1]] remains parked.
+For iteration reduction, start with [[D0]] and see [[02-Roadmap#Next research — fewer full map updates at matched quality]]: [[D2]] and [[D3]] are independent research decisions; [[D1]] remains parked.
 
 ![[Issues.base]]

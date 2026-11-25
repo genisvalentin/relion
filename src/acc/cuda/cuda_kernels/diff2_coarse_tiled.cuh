@@ -54,6 +54,10 @@ inline int dbgMode() { static const int v = envInt("RELION_D2C_DBG", 0); return 
 // Scratch layout (in XFLOATs): [ img_t : float2[P][T] ][ fp : P ][ pxy : int P (x | y<<16) ][ Bt : T ]
 inline size_t scratchFloats(size_t T, size_t P) { return 2*T*P + 2*P + T + 8; }
 
+// Geometry of the last tiled launch issued by this host thread (I21 capture/replay provenance).
+struct LaunchRecord { int cfg = -1, grid_x = 0, grid_y = 0, grid_z = 0, threads = 0, cps = 0, blocks_per_sm = 0, num_sms = 0; };
+inline LaunchRecord &lastLaunch() { thread_local LaunchRecord r; return r; }
+
 /*
  * Preparation: img_t[p][t] = f_img(p) * translate(img_p, t)
  *   direct   (EXPANDED=false): f_img = sqrt(c/2), fp[p] = sqrt(c/2)  (ref is scaled by fp at projection time)
@@ -715,6 +719,11 @@ void launchCfg(const XFLOAT *eulers, const float2 *img_t, const XFLOAT *fp, cons
 	int cps = (chunks + ksplit - 1) / ksplit;
 	ksplit = (chunks + cps - 1) / cps;
 	dim3 grid(gx, ksplit, gz);
+	{
+		LaunchRecord &r = lastLaunch();
+		r.grid_x = gx; r.grid_y = ksplit; r.grid_z = gz; r.threads = NT; r.cps = cps;
+		r.blocks_per_sm = bps; r.num_sms = numSMs();
+	}
 	KSel<PIPE, RO, RT, TO, TT, PC, G, EXPANDED>::launch(grid, NT, stream,
 			eulers, img_t, fp, Bt, pxy, projector, diff2s, O, T, P, cps, dbgMode());
 }
@@ -725,6 +734,7 @@ void launchAll(int cfg, const XFLOAT *eulers, const float2 *img_t, const XFLOAT 
 {
 	if (cfg < 0)
 		cfg = (T <= 9) ? 57 : 50;   // v3 kernel; translations beyond 21 are tiled over gridDim.z
+	lastLaunch().cfg = cfg;
 	switch (cfg)
 	{
 #define D2C_CFG(n, RO, RT, TO, TT, PC, G) case n: launchCfg<RO, RT, TO, TT, PC, G, 0, EXPANDED>(eulers, img_t, fp, Bt, pxy, projector, diff2s, O, T, P, stream); break;

@@ -14,6 +14,7 @@
 */
 #ifdef _CUDA_ENABLED
 #include "src/acc/cuda/cuda_kernels/diff2_coarse_tiled.cuh"
+#include "src/acc/acc_d2c_capture.h"
 	using deviceStream_t = cudaStream_t;
 #elif _HIP_ENABLED
 	using deviceStream_t = hipStream_t;
@@ -1187,6 +1188,16 @@ void runDiff2KernelCoarse(
 	const long unsigned blocks3D = (data_is_3D? D2C_BLOCK_SIZE_DATA3D : D2C_BLOCK_SIZE_REF3D);
 
 #ifdef _CUDA_ENABLED
+	// I21: account for coarse calls that cannot reach the tiled (captured) path.
+	if (d2c_capture::enabled())
+	{
+		auto &rec = d2c_capture::Recorder::get();
+		if (do_CC) rec.count(d2c_capture_fmt::cc);
+		else if (data_is_3D) rec.count(d2c_capture_fmt::data3d);
+		else if (projector.mdlZ == 0) rec.count(d2c_capture_fmt::ref2d);
+		else if (d2c_scratch == nullptr) rec.count(d2c_capture_fmt::no_scratch);
+		else if (d2c_tiled::impl() <= 0) rec.count(d2c_capture_fmt::impl_off);
+	}
 	// Register-tiled coarse kernel (3D reference, 2D data). RELION_D2C_IMPL=0 selects the original kernel.
 	if (!do_CC && projector.mdlZ != 0 && !data_is_3D && d2c_scratch != nullptr && d2c_tiled::impl() > 0)
 	{
@@ -1194,6 +1205,7 @@ void runDiff2KernelCoarse(
 		size_t ncheck = (size_t)orientation_num * translation_num;
 		if (d2c_tiled::dbgMode())
 		{
+			if (d2c_capture::enabled()) d2c_capture::Recorder::get().count(d2c_capture_fmt::dbg_mode);
 			// tuning only: time the (partial) tiled kernel on a throw-away buffer, then compute the real result with the original kernel
 			XFLOAT *d_tmp = nullptr;
 			HANDLE_ERROR(cudaMalloc((void**)&d_tmp, ncheck * sizeof(XFLOAT)));
@@ -1212,8 +1224,19 @@ void runDiff2KernelCoarse(
 			runDiff2KernelCoarse(projector, trans_x, trans_y, trans_z, corr_img, Fimg_real, Fimg_imag, d_eulers,
 					d_check, local_sqrtXi2, orientation_num, translation_num, image_size, stream, do_CC, data_is_3D, nullptr);
 		}
-		if (d2c_tiled::run(d2c_scratch, projector, trans_x, trans_y, corr_img, Fimg_real, Fimg_imag, d_eulers, diff2s,
-				orientation_num, translation_num, image_size, stream))
+		// I21: opt-in capture of the actual production launch and its same-call golden.
+		d2c_capture::Recorder::Pending capture;
+		const bool captured = d2c_capture::enabled() &&
+			d2c_capture::Recorder::get().begin(capture, projector, trans_x, trans_y, trans_z, corr_img, Fimg_real,
+					Fimg_imag, d_eulers, diff2s, orientation_num, translation_num, image_size, stream);
+		const bool handled = d2c_tiled::run(d2c_scratch, projector, trans_x, trans_y, corr_img, Fimg_real, Fimg_imag,
+				d_eulers, diff2s, orientation_num, translation_num, image_size, stream);
+		if (captured)
+		{
+			if (handled) d2c_capture::Recorder::get().finish(capture, diff2s, stream);
+			else d2c_capture::Recorder::get().count(d2c_capture_fmt::not_handled);
+		}
+		if (handled)
 		{
 			LAUNCH_HANDLE_ERROR(cudaGetLastError());
 			if (d_check)

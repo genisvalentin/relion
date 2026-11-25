@@ -75,3 +75,13 @@ No new decision in this migration. See linked reports, if any, for existing limi
 Evidence: [[EXP-P1]]
 <!-- relopt:end evidence-links -->
 
+<!-- relopt:begin status -->
+**Status (2026-11-25): paused at the user's request**; they will enable perf and nsys backtraces in the container.
+
+State to resume from:
+- **Census tool:** `wp/I53-host-api` @ `dea685ea`: LD_PRELOAD shim `tests/cuda_copy_census.c`, resolver `tests/census_report.py` (`--lines` gives file:line on `-g` builds), runner `tests/census_l3.sh`, debug-info build script `tests/build_debuginfo.sh`.
+- **`runs/I53/census-1`** (`builds/I52`, function-level): per particle-pass 21.5 tiny H2D, 14.9 tiny D2H and 79 event records. Main sources: AccPtr destructors in the coarse path (45.7 event records), `storeWeightedSums` uploads (13.2 tiny; some are image-sized arrays that are only tiny at small `current_size`), and `getFourierTransformsAndCtfs` readbacks (8.6 tiny). Inlining makes this attribution approximate: `runs/I53/census-1/census-report.md`.
+- **`runs/I53/census-2`**: collected on the debug-info build `builds/I52-g` (src = tested I52), **not yet resolved**. Run `census_report.py census --passes 47859 --lines` (drop the leader's near-empty TSV).
+- **With perf and nsys backtraces available:** attribute host time (not just call counts) per call site, then pick the first packing slice. No RELION code has been changed for Q5b yet.
+<!-- relopt:end status -->
+

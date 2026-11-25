@@ -35,7 +35,8 @@ As predeclared in [[D2]] "Slice 3" (`5677fddf`; `RELION_D2_SIGNAL_GATE=1`, `RELI
 - **BG:** 21 → 18 updates, wall **−0.9%** (neutral). Map slightly better; strict fails only on mean FSC +0.0054 in the improving direction.
 - **HA:** 17 → 16 updates, wall **−9.8%** vs the reference (−8.5% vs the head repeat). Δ0.143 −0.02 Å, Δ0.5 +0.002 Å, Δmean +0.005. Within the measured spread: **pass**.
 - The pose condition removes slice 2's HA loss (+0.11 Å). It also gives up slice 2's BG gain: the pose statistic is still falling at BG it05.
-- **Policy:** neutral on beta-gal and a gain on a second dataset, so this is a default-on candidate under [[POL-INTEGRATION]]. It needs a repeat on beta-gal ([[POL-GATES]] run budget); a second HA run is not planned (HA rule).
+- **Policy:** neutral on beta-gal and a gain on a second dataset, so this is a default-on candidate under [[POL-INTEGRATION]]. It needed a repeat on beta-gal ([[POL-GATES]] run budget); a second HA run is not planned (HA rule).
+- **Repeat and default build:** BG `gate-pose-r2` and BG `default` (`58cb931f`, gate on by default) reproduce the schedule `222222333445566777` (18 updates) and the quality (Δ0.143 −0.002, Δ0.5 −0.010, Δmean +0.0054), with walls 164.8 and 166.7 s. Three-run BG median: 165.9 s (−0.9%). **Merged into `opt/int3` (`c3533cb3`), default on**; `RELION_D2_SIGNAL_GATE=0` restores the native schedule.
 
 Pending.
 

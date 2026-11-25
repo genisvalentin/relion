@@ -2,7 +2,7 @@
 // untraced, to size the host cost of each overhead class. Not RELION code; no RELION headers.
 //
 // Usage: host_api_bench ARM THREADS PASSES
-//   ARM: base | pinned | noevents | nocopies | kernels
+//   ARM: base | pinned | noevents | nocopies | kernels | nosmall | batched
 // Prints: arm threads passes wall_s us_per_pass_per_thread
 // Build: nvcc -O2 -std=c++17 --default-stream per-thread -arch=sm_89 -Xcompiler -fopenmp
 #include <cuda_runtime.h>
@@ -36,8 +36,11 @@ int main(int argc, char **argv)
 	if (argc < 4) { fprintf(stderr, "usage: %s ARM THREADS PASSES\n", argv[0]); return 1; }
 	const std::string arm = argv[1];
 	const int threads = atoi(argv[2]), passes = atoi(argv[3]);
-	const bool pinned = arm == "pinned", events = arm != "noevents" && arm != "kernels",
-	           copies = arm != "nocopies" && arm != "kernels";
+	// nosmall: drop the <4 KB copies (22 H2D + 15 D2H per pass), as if packed into the remaining ones.
+	// batched: pinned buffers, D2H without a per-copy wait; one stream sync per pass (upper bound for batching).
+	const bool batched = arm == "batched", pinned = arm == "pinned" || batched,
+	           events = arm != "noevents" && arm != "kernels",
+	           copies = arm != "nocopies" && arm != "kernels", small = arm != "nosmall";
 	int clk_khz = 0; CK(cudaDeviceGetAttribute(&clk_khz, cudaDevAttrClockRate, 0));
 	auto cyc = [&](double us) { return (long long)(us * clk_khz / 1000.0); };
 	// Per-pass op multiset from EXP-P1 (rank 1, 47,859 particle-passes); fractional counts rounded.
@@ -67,18 +70,19 @@ int main(int argc, char **argv)
 		}
 		auto ts = std::chrono::steady_clock::now();
 		for (int p = 0; p < passes; ++p)
+		{
 			for (Op o : ops)
 			{
 				switch (o)
 				{
 				case H2D_S: case H2D_M: case H2D_L:
-					if (copies) CK(cudaMemcpyAsync(dev, host[o], sz[o], cudaMemcpyHostToDevice, st));
+					if (copies && (small || o != H2D_S)) CK(cudaMemcpyAsync(dev, host[o], sz[o], cudaMemcpyHostToDevice, st));
 					break;
 				case D2H_S: case D2H_M: case D2H_L:
-					if (copies)
+					if (copies && (small || o != D2H_S))
 					{
 						CK(cudaMemcpyAsync(host[o], dev, sz[o], cudaMemcpyDeviceToHost, st));
-						if (pinned) CK(cudaStreamSynchronize(st));   // keep pageable semantics: host reads after return
+						if (pinned && !batched) CK(cudaStreamSynchronize(st));   // keep pageable semantics: host reads after return
 					}
 					break;
 				case K_SMALL: spin<<<4, 128, 0, st>>>(cyc(4), sink); break;
@@ -87,7 +91,7 @@ int main(int argc, char **argv)
 				case K_BIG2: spin<<<24, 256, 0, st>>>(cyc(180), sink); break;
 				case K_BIG3: spin<<<24, 256, 0, st>>>(cyc(30), sink); break;
 				case MEMSET: CK(cudaMemsetAsync(dev, 0, 4096, st)); break;
-				case SYNC: CK(cudaStreamSynchronize(st)); break;
+				case SYNC: if (!batched) CK(cudaStreamSynchronize(st)); break;
 				case FREE_EV:
 					if (events)
 					{
@@ -108,6 +112,8 @@ int main(int argc, char **argv)
 					break;
 				}
 			}
+			if (batched) CK(cudaStreamSynchronize(st));   // the single wait per pass
+		}
 		CK(cudaStreamSynchronize(st));
 		per_thread[tid] = std::chrono::duration<double>(std::chrono::steady_clock::now() - ts).count();
 	}

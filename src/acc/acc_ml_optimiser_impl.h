@@ -743,7 +743,7 @@ void getFourierTransformsAndCtfs(long int part_id,
 #ifdef _HIP_ENABLED
                                                hipStreamPerThread); // last element is the hihgres_Xi2
 #else
-                                               cudaStreamPerThread); // last element is the hihgres_Xi2
+                                               spectrumAndXi2.getStream()); // last element is the hihgres_Xi2
 #endif
         else
             AccUtilities::powerClass<false>(gridSize,POWERCLASS_BLOCK_SIZE,
@@ -759,7 +759,7 @@ void getFourierTransformsAndCtfs(long int part_id,
 #ifdef _HIP_ENABLED
                                             hipStreamPerThread); // last element is the hihgres_Xi2
 #else
-                                            cudaStreamPerThread); // last element is the hihgres_Xi2
+                                            spectrumAndXi2.getStream()); // last element is the hihgres_Xi2
 #endif
 
 #ifdef _CUDA_ENABLED
@@ -3944,6 +3944,19 @@ if (thread_id == 0)
 baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_A);
 #endif
 		CTIC(timer,"getFourierTransformsAndCtfs");
+#ifdef _CUDA_ENABLED
+		if (myInstance->prepStream != cudaStreamPerThread)
+		{
+			// I56: image preparation on the instance's high-priority stream. Fence on entry (buffers recycled by the
+			// allocator may still be used by this thread's earlier per-thread-stream work) and on exit (later stages
+			// run on the per-thread stream and read the results).
+			DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
+			AccPtrFactory prepFactory(myInstance->allocator, myInstance->prepStream);
+			ACC_STAGE(FT_CTF, getFourierTransformsAndCtfs<MlClass>(part_id, op, sp, baseMLO, myInstance, prepFactory, ibody));
+			HANDLE_ERROR(cudaStreamSynchronize(myInstance->prepStream));
+		}
+		else
+#endif
 		ACC_STAGE(FT_CTF, getFourierTransformsAndCtfs<MlClass>(part_id, op, sp, baseMLO, myInstance, ptrFactory, ibody));
 		CTOC(timer,"getFourierTransformsAndCtfs");
 

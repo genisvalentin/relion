@@ -99,6 +99,10 @@ public:
 	std::vector< cudaEvent_t > evJoin;
 	DevScalars *devScalars;
 	cudaError_t errorStatus;
+	// I56: high-priority stream for the per-particle image preparation (getFourierTransformsAndCtfs).
+	// Its small FFTs/copies otherwise queue behind other threads' long scoring kernels (same results,
+	// scheduling only). Equals cudaStreamPerThread when disabled (RELION_PREP_PRIORITY=0).
+	cudaStream_t prepStream;
 
 	CudaFFT transformer1;
 	CudaFFT transformer2;
@@ -140,8 +144,15 @@ public:
 			allocator(bundle->allocator),
 			generateProjectionPlanOnTheFly(bundle->generateProjectionPlanOnTheFly),
 			evFork(NULL),
-			devScalars(NULL)
+			devScalars(NULL),
+			prepStream(cudaStreamPerThread)
 	{};
+
+	static bool prepPriorityEnabled()
+	{
+		static const bool on = [] { const char *e = std::getenv("RELION_PREP_PRIORITY"); return e != nullptr && e[0] == '1'; }();
+		return on;
+	}
 
 	void resetData();
 
@@ -177,6 +188,8 @@ public:
 				HANDLE_ERROR(cudaEventDestroy(evJoin[i]));
 		if (devScalars != NULL)
 			HANDLE_ERROR(cudaFree(devScalars));
+		if (prepStream != cudaStreamPerThread)
+			HANDLE_ERROR(cudaStreamDestroy(prepStream));
 	}
 
 	CudaCustomAllocator *getAllocator()	

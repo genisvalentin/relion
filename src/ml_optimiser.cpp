@@ -9886,6 +9886,10 @@ void MlOptimiser::updateAngularSampling(bool myverb)
         {
             static const bool d2_on = [] { const char *e = getenv("RELION_D2_SIGNAL_GATE"); return e != NULL && e[0] == '1'; }();
             static const double d2_eps = [] { const char *e = getenv("RELION_D2_SIGNAL_EPS"); return e ? atof(e) : 0.02; }();
+            // Slice 3 (RELION_D2_POSE_DELTA=d > 0): additionally require that the mean angle change of the previous update fell by
+            // less than the fraction d relative to the update before it (poses no longer settling), within the same order.
+            static const double d2_pose_delta = [] { const char *e = getenv("RELION_D2_POSE_DELTA"); return e ? atof(e) : 0.; }();
+            static double d2_prev_ang = -1.;
             static double d2_best = -1.;
             static int d2_order = -1, d2_n_at_order = 0;
             const int prev_iter = iter - 1;
@@ -9901,11 +9905,17 @@ void MlOptimiser::updateAngularSampling(bool myverb)
                         x = (i - 1) + (f0 - 0.5) / (f0 - f1);
                         break;
                     }
-                if (sampling.healpix_order != d2_order) { d2_order = sampling.healpix_order; d2_n_at_order = 0; }
+                if (sampling.healpix_order != d2_order) { d2_order = sampling.healpix_order; d2_n_at_order = 0; d2_prev_ang = -1.; }
                 d2_n_at_order++;
+                const double ang = current_changes_optimal_orientations;
+                const bool pose_flat = (d2_pose_delta <= 0.) || (d2_prev_ang > 0. && ang > (1. - d2_pose_delta) * d2_prev_ang);
+                if (myverb && d2_pose_delta > 0.)
+                    std::cout << " Auto-refine: D2 pose condition: angle change " << ang << " (previous " << d2_prev_ang << ")"
+                              << (pose_flat ? " flat" : " still falling") << std::endl;
+                d2_prev_ang = ang;
                 if (x > 0.)
                 {
-                    d2_signal = (d2_best > 0. && d2_n_at_order >= 2 && x <= d2_best * (1. + d2_eps));
+                    d2_signal = (pose_flat && d2_best > 0. && d2_n_at_order >= 2 && x <= d2_best * (1. + d2_eps));
                     if (myverb)
                         std::cout << " Auto-refine: D2 signal gate: FSC0.5 shell " << x << " (best " << d2_best << ", updates at order "
                                   << d2_n_at_order << ")" << (d2_signal ? " -> advancing sampling" : "") << std::endl;

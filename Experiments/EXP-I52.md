@@ -14,6 +14,8 @@ provenance: "measured"
 source_shas: ["bc7668ed5d1ea24285c41193a457bb1e796d5bdf"]
 harness_shas: ["09951dbb1c3204978b5dd81f168cd85690d74384"]
 artifact_paths: ["runs/I52/build", "runs/I52/bg-1", "runs/I52/rib-1"]
+paired_n: 3
+wall_delta_pct: -4.52
 ---
 
 # CTF cache generation eviction + 512 MiB cap
@@ -62,6 +64,20 @@ artifact_paths: ["runs/I52/build", "runs/I52/bg-1", "runs/I52/rib-1"]
   - **Diagnostic (not scored):** the arms ran different schedules: on 30 expectations, off 28; earlier ribosome runs at this fixture all ran 28. They diverge at iteration 14, where the on arm took an extra expensive step. Before the divergence (iterations 1–13) summed E-step was on 876.3 s vs off 895.9 s (−2.2%; median per iteration −2.2%). The last 12 iterations, aligned from the end, were −7.2%. Coefficient bytes are identical (verify mode), so the divergence reflects the refinement's existing nondeterminism (split-K atomics, thread order), not the cache. GPU clock, temperature and utilisation matched (median 2,145 MHz, 60 °C, ~60% utilisation in both).
   - Maps removed after scoring.
 - Maps were removed after scoring (testbed retention rule; FSC receipts stay in `pp/postprocess.star`).
+
+<!-- relopt:begin stage-a-comparison -->
+Fixture `FIX-BG-L3`; control **cache off**, candidate **cache on (I52)**; pinned reference `/opt/relion-opt-tools/testbed/runs/L3/baseline_pad1`.
+
+| Pair | First | Control wall (s) | Candidate wall (s) | Δ wall | Expectations (ctl/cand) | Matched E-step Δ | FSC vs control (Δ0.143 / Δ0.5 Å) | 0.10 Å | strict |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | off | 238.5 | 227.3 | -4.70% | 21/21 | -3.98% (21 it) | -0.0000 / -0.0000 | PASS | PASS |
+| 2 | on | 236.4 | 227.0 | -3.98% | 21/21 | -3.58% (21 it) | -0.0002 / -0.0002 | PASS | PASS |
+| 3 | off | 236.7 | 226.0 | -4.52% | 21/21 | -4.75% (21 it) | -0.0008 / -0.0000 | PASS | PASS |
+
+- **Wall:** n = 3, median -4.52%, range -4.70% to -3.98%; same sign in all pairs: yes; order balanced: yes.
+- **Quality:** all pairs pass 0.10 Å: yes; strict: yes; max |Δ0.143| 0.0008 Å, max |Δ0.5| 0.0002 Å.
+- **Pinned reference:** every arm passes 0.10 Å vs pinned: yes.
+<!-- relopt:end stage-a-comparison -->
 
 ## Comparison and conclusion
 

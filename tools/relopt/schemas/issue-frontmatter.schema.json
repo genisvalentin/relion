@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Issue note frontmatter",
+  "description": "Properties read by Views/Issues.base, Views/Roadmap.base and tools/check_vault.py.",
+  "type": "object",
+  "required": [
+    "type",
+    "id",
+    "title",
+    "state",
+    "decision",
+    "milestone",
+    "priority",
+    "test_environment"
+  ],
+  "properties": {
+    "type": {
+      "const": "issue"
+    },
+    "id": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "backlog",
+        "tracking",
+        "ready",
+        "active",
+        "review",
+        "closed"
+      ]
+    },
+    "decision": {
+      "enum": [
+        "pending",
+        "accept",
+        "reject",
+        "park",
+        "supersede"
+      ]
+    },
+    "milestone": {
+      "enum": [
+        "now",
+        "next",
+        "later",
+        "history"
+      ]
+    },
+    "priority": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5
+    },
+    "owner": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "parent": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "blocked_by": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "work_packages": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "test_environment": {
+      "const": "[[05-Test-Environment]]"
+    },
+    "test_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "fixture_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "base_sha": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "candidate_sha": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "branch": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "relopt run summary",
+  "description": "One refinement arm: identity, parsed log and scored quality. Produced by `relopt run`.",
+  "type": "object",
+  "required": ["run_dir", "log"],
+  "properties": {
+    "run_dir": {"type": "string"},
+    "arm": {"type": ["string", "null"]},
+    "source_sha": {"type": ["string", "null"], "pattern": "^[0-9a-f]{40}$"},
+    "exe_sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+    "env": {"type": ["object", "null"], "additionalProperties": {"type": "string"}},
+    "log": {
+      "type": "object",
+      "required": ["wall_seconds", "exit_code", "n_expectations", "iterations", "schedule"],
+      "properties": {
+        "wall_seconds": {"type": ["number", "null"], "minimum": 0},
+        "exit_code": {"type": ["integer", "null"]},
+        "loadavg_start": {"type": ["array", "null"], "items": {"type": ["number", "null"]}},
+        "mpi_processes": {"type": ["integer", "null"], "minimum": 1},
+        "threads_per_process": {"type": ["integer", "null"], "minimum": 1},
+        "cuda_mapping": {"type": "object"},
+        "converged": {"type": "boolean"},
+        "final_resolution_unmasked": {"type": ["number", "null"]},
+        "n_expectations": {"type": "integer", "minimum": 0},
+        "expectation_seconds_total": {"type": ["number", "null"]},
+        "iterations": {"type": "array", "items": {"type": "object", "required": ["iteration"], "properties": {"iteration": {"type": "integer"}}}},
+        "schedule": {"type": "array"},
+        "timer_totals": {"type": "object", "additionalProperties": {"type": "number"}}
+      }
+    },
+    "fsc": {"type": ["object", "null"], "properties": {
+      "masked_0143": {"type": "number"}, "masked_05": {"type": "number"},
+      "unmasked_0143": {"type": "number"}, "mean_fsc_60_120": {"type": "number"}}},
+    "cache": {"type": ["object", "null"]}
+  }
+}

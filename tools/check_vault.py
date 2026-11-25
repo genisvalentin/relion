@@ -172,6 +172,15 @@ if args.testbed:
     check(git('merge-base','--is-ancestor','d85bcfdf',release['source_sha']).returncode==1,'Q5 correctness unexpectedly reported as v1 ancestor')
     for anchor in ('b4e46964','aa1667db','c5ef9043','714672e9','1b74b07d','d21609cc'):
         check(git('merge-base','--is-ancestor',anchor,release['source_sha']).returncode==0, f'accepted v1 anchor not in release: {anchor}')
+# JSON-schema conformance of frontmatter (tools/relopt/schemas); same files the Bases read.
+import sys as _sys
+_sys.path.insert(0, str(Path(__file__).resolve().parent))
+from relopt import schema as _schema
+for _kind, _name, _notes in (('issue', 'issue-frontmatter', issues), ('experiment', 'experiment-frontmatter', exps)):
+    _sch = _schema.load(_name)
+    for _id, _m in _notes.items():
+        for _e in _schema.validate(_m, _sch):
+            errors.append(f'{_id}: frontmatter schema {_e}')
 if errors:
     raise SystemExit('\n'.join(errors))
 print(f'PASS: {len(issues)} issues, {len(work)} uniquely owned packages, {len(exps)} evidence records, {len(legacy)} legacy IDs, '

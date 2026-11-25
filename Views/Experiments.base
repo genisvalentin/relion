@@ -12,6 +12,7 @@ views:
       - issues
       - test_layer
       - fixture_id
+      - execution_state
       - quality_verdict
       - performance_verdict
       - paired_n

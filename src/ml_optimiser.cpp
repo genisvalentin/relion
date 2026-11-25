@@ -4310,7 +4310,7 @@ void MlOptimiser::expectationSomeParticles(long int my_first_part_id, long int m
         size_t a2_block = 1;
 #if defined _CUDA_ENABLED && defined RELION_A2_BATCH_ENABLED && !defined ACC_DOUBLE_PRECISION
         {
-            static const int a2_env = []() { const char *e = getenv("RELION_A2_BATCH"); return (e && *e) ? atoi(e) : 0; }();
+            static const int a2_env = []() { const char *e = getenv("RELION_A2_BATCH"); return (e && *e) ? atoi(e) : 8; }();  // default-on (A2 slice 1c); RELION_A2_BATCH=0 restores the per-particle path
             if (a2_env > 1 && do_gpu && mymodel.nr_bodies == 1 && mymodel.ref_dim == 3 && mymodel.data_dim == 2 &&
                 mymodel.orientational_prior_mode == NOPRIOR && !mydata.is_tomo && !do_helical_refine &&
                 !(iter == 1 && do_firstiter_cc) && !do_always_cc && !do_skip_align && !do_skip_rotate && !do_only_sample_tilt)

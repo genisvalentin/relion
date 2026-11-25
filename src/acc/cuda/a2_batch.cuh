@@ -45,7 +45,7 @@ inline double envDouble(const char *name, double dflt)
 	return (s && *s) ? atof(s) : dflt;
 }
 #if A2_COMPILED
-inline int batchSize()   { static const int v = envInt("RELION_A2_BATCH", 0); return v; }
+inline int batchSize()   { static const int v = envInt("RELION_A2_BATCH", 8); return v; }
 #else
 inline int batchSize()   { return 0; }
 #endif

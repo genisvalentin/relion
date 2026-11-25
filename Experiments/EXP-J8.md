@@ -13,7 +13,7 @@ performance_verdict: "no-gain-slower"
 provenance: "measured"
 source_shas: ["589e29a54ecd7358944763555d82b57dcc13e8f7"]
 harness_shas: ["b9117164"]
-artifact_paths: ["runs/J8/pairs-1"]
+artifact_paths: ["runs/J8/pairs-1", "runs/J8/cache-1"]
 paired_n: 3
 wall_delta_pct: 0.81
 ---
@@ -54,4 +54,18 @@ Fixture `FIX-BG-L3`; control **j4**, candidate **j8**; pinned reference `/opt/re
 - **No layout gain: `--j 8` is consistently slightly slower** (median +0.81%, range +0.38% to +0.98%, same sign in all 3 pairs; matched E-step +1.05% to +1.11% with identical schedules). Quality is unchanged: every pair passes both gates vs control and pinned.
 - **Interpretation:** doubling worker threads per follower doesn't raise throughput, so the head is not limited by the number of host threads. It is limited by something they share: the CUDA driver/context path for the per-particle API calls ([[EXP-P1]], [[EXP-I53-BENCH]]), the allocator mutex, or the GPU time-slicing between the two follower processes. This supports reducing the per-particle CUDA call count ([[Q5b]]) rather than adding threads.
 - **Run-to-run spread is low on this fixture:** the j4 arms took 234.1–234.9 s. Screens can start with 1–2 pairs (user guidance); performance claims still need ≥ 3 ([[POL-GATES]]).
-- To repeat with the CTF cache on (user request), see the follow-up section once run.
+- **Follow-up with the CTF cache on** (user request after the v2 release; screen of 1 pair, `runs/J8/cache-1`, common env `RELION_CTF_CACHE=1`): j8 is again slightly slower (+0.71% wall, matched E-step +0.89%, quality pass). The cache does not unlock thread scaling. This result agrees in direction and size with the 3-pair cache-off result, so no further pairs were run. **Conclusion: keep n3/j4.** The generated table follows.
+
+<!-- relopt:begin cache-1 -->
+Fixture `FIX-BG-L3`; control **j4c**, candidate **j8c**; pinned reference `/opt/relion-opt-tools/testbed/runs/L3/baseline_pad1`.
+
+| Pair | First | Control wall (s) | Candidate wall (s) | Δ wall | Expectations (ctl/cand) | Matched E-step Δ | FSC vs control (Δ0.143 / Δ0.5 Å) | 0.10 Å | strict |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | j4c | 226.9 | 228.5 | +0.71% | 21/21 | +0.89% (21 it) | -0.0006 / +0.0004 | PASS | PASS |
+
+- **Wall:** n = 1, median +0.71%, range +0.71% to +0.71%; same sign in all pairs: yes; order balanced: yes.
+- **Quality:** all pairs pass 0.10 Å: yes; strict: yes; max |Δ0.143| 0.0006 Å, max |Δ0.5| 0.0004 Å.
+- **Pinned reference:** every arm passes 0.10 Å vs pinned: yes.
+- POL-GATES: a full-refinement performance claim needs ≥ 3 scored pairs; this has 1.
+<!-- relopt:end cache-1 -->
+

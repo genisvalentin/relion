@@ -9877,7 +9877,44 @@ void MlOptimiser::updateAngularSampling(bool myverb)
             do_proceed_resolution = true;
             if (myverb) std::cout << " Auto-refine: D0 diagnostic: forcing sampling advance at iteration " << iter << std::endl;
         }
-        const bool do_proceed_hidden_variables = (d0_force || auto_ignore_angle_changes || d1_ignore_hidden || nr_iter_wo_large_hidden_variable_changes >= MAX_NR_ITER_WO_LARGE_HIDDEN_VARIABLE_CHANGES);
+        // D2 slice 2 (RELION_D2_SIGNAL_GATE=1): in the global phase, advance the grid when the half-map signal stops
+        // improving, regardless of the pose-change statistic. Signal = interpolated gold-standard FSC 0.5 crossing (shell
+        // index, i.e. 1/resolution) of the model from iteration iter-1. Advance when it does not exceed the best value
+        // since iteration 2 by more than RELION_D2_SIGNAL_EPS (default 0.02, relative), after >= 2 ML updates at the
+        // current order. Single-class, single-body only; local-search phases and convergence keep the native rules.
+        bool d2_signal = false;
+        {
+            static const bool d2_on = [] { const char *e = getenv("RELION_D2_SIGNAL_GATE"); return e != NULL && e[0] == '1'; }();
+            static const double d2_eps = [] { const char *e = getenv("RELION_D2_SIGNAL_EPS"); return e ? atof(e) : 0.02; }();
+            static double d2_best = -1.;
+            static int d2_order = -1, d2_n_at_order = 0;
+            const int prev_iter = iter - 1;
+            if (d2_on && mymodel.nr_classes == 1 && mymodel.nr_bodies == 1 && prev_iter >= 2 &&
+                !(do_firstiter_cc && prev_iter == 1) && sampling.healpix_order < autosampling_hporder_local_searches)
+            {
+                const MultidimArray<RFLOAT> &f = mymodel.fsc_halves_class[0];
+                double x = -1.;
+                for (int i = 1; i < XSIZE(f); i++)
+                    if (DIRECT_A1D_ELEM(f, i - 1) >= 0.5 && DIRECT_A1D_ELEM(f, i) < 0.5)
+                    {
+                        const double f0 = DIRECT_A1D_ELEM(f, i - 1), f1 = DIRECT_A1D_ELEM(f, i);
+                        x = (i - 1) + (f0 - 0.5) / (f0 - f1);
+                        break;
+                    }
+                if (sampling.healpix_order != d2_order) { d2_order = sampling.healpix_order; d2_n_at_order = 0; }
+                d2_n_at_order++;
+                if (x > 0.)
+                {
+                    d2_signal = (d2_best > 0. && d2_n_at_order >= 2 && x <= d2_best * (1. + d2_eps));
+                    if (myverb)
+                        std::cout << " Auto-refine: D2 signal gate: FSC0.5 shell " << x << " (best " << d2_best << ", updates at order "
+                                  << d2_n_at_order << ")" << (d2_signal ? " -> advancing sampling" : "") << std::endl;
+                    d2_best = std::max(d2_best, x);
+                }
+            }
+        }
+        if (d2_signal) do_proceed_resolution = true;
+        const bool do_proceed_hidden_variables = (d2_signal || d0_force || auto_ignore_angle_changes || d1_ignore_hidden || nr_iter_wo_large_hidden_variable_changes >= MAX_NR_ITER_WO_LARGE_HIDDEN_VARIABLE_CHANGES);
 
         // Only use a finer angular sampling if the angular accuracy is still above 75% of the estimated accuracy
         // If it is already below, nothing will change and eventually nr_iter_wo_resol_gain or nr_iter_wo_large_hidden_variable_changes will go above MAX_NR_ITER_WO_RESOL_GAIN

@@ -14,7 +14,7 @@ Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely b
 
 [[I27]] (scoped default), [[I40]] and [[I52]] (opt-in cache) are merged on `opt/int3` @ `c1424c86`; I27+I40 qualified together in [[EXP-INT3]], I52 in [[EXP-I52]] (no release tag yet). Any release decision is a separate integrator step.
 
-**Scoring critical path (demoted by [[EXP-P1]] for wall time on this fixture; keep for GPU-bound regimes):** [[I21]] → [[I23]] → [[A3-SINGLE]]. Capture the real K1 production path, qualify the FP32 score and downstream decisions, then compare a one-particle/all-shifts scorer under the existing worker. Preserve the selector and fine consumer. Charge projection, packing, norm, remap and live bytes before claiming a win. This does not wait for [[A2]].
+**Scoring critical path (demoted by [[EXP-P1]] for wall time on this fixture; keep for GPU-bound regimes):** [[I21]] → [[I23]] → [[A3-SINGLE]]. If beta-gal cannot show the [[A3-SINGLE]] gain, use [[FIX-HA-50K]] (user direction, 2026-11-25). Capture the real K1 production path, qualify the FP32 score and downstream decisions, then compare a one-particle/all-shifts scorer under the existing worker. Preserve the selector and fine consumer. Charge projection, packing, norm, remap and live bytes before claiming a win. This does not wait for [[A2]].
 
 **Parallel evidence:** [[I07]] → [[I50]] gates lower-precision promotion, not FP32 work; [[I07]] also supports [[E0]]. Shape and reuse telemetry can start during capture, without a scheduler rewrite.
 

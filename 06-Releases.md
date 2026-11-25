@@ -30,7 +30,7 @@ A release needs an integrator decision, a tag, and an entry here.
 
 ---
 
-## v1 — `relion-opt-v1` {#REL-v1}
+## v1 — relion-opt-v1
 
 - **Tag:** `relion-opt-v1`, an immutable annotated tag (2026-11-22).
 - **Commit:** `ac37b9d83430d4f4ade8265adea1c06aa3f90c16` (branch `opt/int2`).

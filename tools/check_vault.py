@@ -163,8 +163,12 @@ if args.testbed:
     shas={m['base_sha'] for m in issues.values() if m.get('base_sha')}|{s for m in exps.values() for s in m.get('source_shas',[])}
     for sha in shas:
         check(re.fullmatch(r'[0-9a-f]{40}',sha) and git('cat-file','-e',sha+'^{commit}').returncode==0,f'invalid commit pointer: {sha}')
-    release=props(root/'Releases/REL-v1.md')
-    check(git('rev-parse',release['tag']+'^{}').stdout.strip()==release['source_sha'],'release tag does not match pinned source')
+    # 06-Releases.md table rows: | vN | `tag` | `sha` | date | headline |
+    rows=re.findall(r'^\| (v\d+) \| `([^`]+)` \| `([0-9a-f]{40})` \|',(root/'06-Releases.md').read_text(),re.M)
+    check(bool(rows),'06-Releases.md: no release rows')
+    for name,tag,sha in rows:
+        check(git('rev-parse',tag+'^{}').stdout.strip()==sha,f'{name}: release tag {tag} does not match pinned commit {sha}')
+    release={'source_sha': dict((n,s) for n,_,s in rows).get('v1','')}
     check(git('merge-base','--is-ancestor','d85bcfdf',release['source_sha']).returncode==1,'Q5 correctness unexpectedly reported as v1 ancestor')
     for anchor in ('b4e46964','aa1667db','c5ef9043','714672e9','1b74b07d','d21609cc'):
         check(git('merge-base','--is-ancestor',anchor,release['source_sha']).returncode==0, f'accepted v1 anchor not in release: {anchor}')

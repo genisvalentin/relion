@@ -5,20 +5,20 @@ title: "CTF cache generation eviction + 512 MiB cap: beta-gal and ribosome trans
 issues: ["[[I52]]", "[[Q6]]"]
 kind: "comparison"
 test_layer: "L3"
-fixture_id: "FIX-BG-L3, FIX-RIB-30K"
+fixture_id: "FIX-BG-L3"
 policy_id: "POL-GATES"
 execution_state: "complete"
 quality_verdict: "pass"
 performance_verdict: "bg-gain; ribosome-screen-no-gain"
 provenance: "measured"
-source_shas: ["bc7668ed"]
-harness_shas: ["09951dbb"]
+source_shas: ["bc7668ed5d1ea24285c41193a457bb1e796d5bdf"]
+harness_shas: ["09951dbb1c3204978b5dd81f168cd85690d74384"]
 artifact_paths: ["runs/I52/build", "runs/I52/bg-1", "runs/I52/rib-1"]
 ---
 
 # CTF cache generation eviction + 512 MiB cap
 
-**Issue:** [[I52]] · parent [[Q6]]
+**Issue:** [[I52]] · parent [[Q6]] · fixtures [[FIX-BG-L3]] (primary, `fixture_id`) and [[FIX-RIB-30K]] (Stage B transfer)
 
 ## Plan (predeclared before any run)
 

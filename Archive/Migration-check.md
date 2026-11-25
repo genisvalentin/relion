@@ -14,7 +14,7 @@ Omit `--testbed` for an offline document-only check. It checks note links, depen
 
 ## Independent fresh-agent handoff
 
-Starting at [[00-Index]], a reviewer found [[I47]], explained the ribosome grid-cap rationale, located its exact base and existing-retention control, selected the source of the launcher and postprocess recipe, identified the fresh output paths, scorer, quality gates and lock order, and explained the stop conditions without running anything. The review distinguished [[EXP-Q6-BG]] (replicated beta-gal opt-in), [[EXP-Q6-RIB]] (single transfer pair with no observed gain), [[EXP-Q6-GRID]] (untimed diagnostic), and [[REL-v1]] (none of these experiments establishes release inclusion).
+Starting at [[00-Index]], a reviewer found [[I47]], explained the ribosome grid-cap rationale, located its exact base and existing-retention control, selected the source of the launcher and postprocess recipe, identified the fresh output paths, scorer, quality gates and lock order, and explained the stop conditions without running anything. The review distinguished [[EXP-Q6-BG]] (replicated beta-gal opt-in), [[EXP-Q6-RIB]] (single transfer pair with no observed gain), [[EXP-Q6-GRID]] (untimed diagnostic), and [[06-Releases#v1 — relion-opt-v1|REL-v1]] (none of these experiments establishes release inclusion).
 
 The separate consistency review confirmed that [[EXP-Q5-CORRECT]] (legacy I42) qualifies two independent fixes without adding an implementation owner. [[A0]] and [[G0]] are portfolios, not dispatch items; reduced precision and graph capture have scoped prerequisites distinct from the FP32/AOT paths. The historical schedule rejections and setup-assisted headline do not contribute code-only release credit.
 

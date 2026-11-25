@@ -9,7 +9,7 @@ fixture_id: null
 quality_verdict: "not-applicable"
 performance_verdict: "not-scored"
 provenance: "reported"
-artifact_paths: ["runs/EMPIAR-10256", "runs/EMPIAR-10028", "runs/EMPIAR-10097", "runs/EMPIAR-13510"]
+artifact_paths: ["runs/EMPIAR-10028", "runs/EMPIAR-10097"]
 ---
 
 # Recorded baseline acquisition and transfer-fixture selection
@@ -38,3 +38,5 @@ Each subset retains the manifest-verified original 10,000 and adds 20,000 unique
 EMPIAR-10028 is the stronger candidate, and it samples finely enough to exercise both angular limits, but neither baseline reaches the near-3 Å target. Refinement-flag testing remains paused. Raw: `runs/EMPIAR-10028/baseline-30k-r1/` and `runs/EMPIAR-10097/baseline-30k-r1/`.
 
 Native CUDA MPI (`n3/j4`, no MPS, pad 1, unchanged 30 Å start/reference/mask from HA-30k; no experimental schedule switches). Exactly 50,000 distinct source images, including all prior 30,000 and 20,000 new ones (5,242,880,000 image bytes), deposited half-sets **25,061 / 24,939** preserved. Exit 0, **2,422.217 s**, 17 iterations; both half-maps verified. Corrected masked FSC **4.7588 Å (0.143) / 6.2227 Å (0.5)**; mean FSC shells 60–120 **0.06034**. Finest logged sampling **0.9375°**. This accepted baseline is the matched quality reference for future HA candidates; verify schedule engagement rather than assuming both angular caps will matter. Raw: `runs/EMPIAR-10097/baseline-50k-r1/`.
+
+*Storage note (2026-11-24):* raw runs and datasets of the retired EMPIAR-10256 and EMPIAR-13510 attempts were deleted in the testbed cleanup ([[05-Test-Environment#Storage and retention (cleanup 2026-11-24)]]). The numbers above remain the recorded evidence.

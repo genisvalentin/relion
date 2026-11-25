@@ -1,5 +1,6 @@
 #ifdef _CUDA_ENABLED
 #include "src/acc/cuda/cuda_kernels/diff2_coarse_tiled.cuh"
+#include "src/acc/cuda/cuda_sigfinal.cuh"
 #endif
 #include "src/acc/acc_stage_timer.h"
 #include "src/acc/acc_ctf_cache_job.h"
@@ -2347,6 +2348,56 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
 
                 CTOC(accMLO->timer,"sort");
 
+#ifdef _CUDA_ENABLED
+                if (sigfinalEnabled() && cumulative_sum.getStream() == unsorted_ipart.getStream())
+                {
+                    // Q5b slice 1 (Q5-5): sum_weight, threshold index, significant weight and ArgMax are computed on the
+                    // device; the host reads them in one copy covered by the existing Mcoarse_significant sync.
+                    cudaStream_t stream = cumulative_sum.getStream();
+                    SigFinalResult *sig_d = sigfinalSlot(accMLO->devScalars);
+                    sigfinalEnqueue<XFLOAT>(sorted, cumulative_sum, &unsorted_ipart, (double)(1 - baseMLO->adaptive_fraction),
+                            (long long) baseMLO->maximum_significants, sig_d, stream);
+
+                    AccPtr<bool> Mcoarse_significant = ptrFactory.make<bool>(ipart_length);
+                    Mcoarse_significant.setHostPtr(&op.Mcoarse_significant.data[offset]);
+                    CUSTOM_ALLOCATOR_REGION_NAME("CASDTW_SIG");
+                    Mcoarse_significant.deviceAlloc();
+                    sigfinalOverThreshold<XFLOAT>(unsorted_ipart, Mcoarse_significant, sig_d, stream);
+
+                    SigFinalResult sig;
+                    DEBUG_HANDLE_ERROR(cudaMemcpyAsync(&sig, sig_d, sizeof(SigFinalResult), cudaMemcpyDeviceToHost, stream));
+                    Mcoarse_significant.cpToHost();
+                    DEBUG_HANDLE_ERROR(cudaStreamSynchronize(stream));
+
+                    op.sum_weight = sig.sum_w;
+                    long int my_nr_significant_coarse_samples = (long int) sig.nsig;
+                    if (my_nr_significant_coarse_samples == 0)
+                    {
+                        std::cerr << std::endl;
+                        std::cerr << " fn_img= " << sp.current_img << std::endl;
+                        std::cerr << " adaptive_fraction= " << baseMLO->adaptive_fraction << std::endl;
+                        std::cerr << " threshold= " << (1 - baseMLO->adaptive_fraction) * op.sum_weight << " thresholdIdx= " << sig.idx0 << std::endl;
+                        std::cerr << " op.sum_weight[img_id]= " << op.sum_weight << std::endl;
+                        std::cerr << " min_diff2= " << op.min_diff2 << std::endl;
+
+                        unsorted_ipart.dumpAccToFile("error_dump_unsorted");
+                        filtered.dumpAccToFile("error_dump_filtered");
+                        sorted.dumpAccToFile("error_dump_sorted");
+                        cumulative_sum.dumpAccToFile("error_dump_cumulative_sum");
+
+                        std::cerr << "Written error_dump_unsorted, error_dump_filtered, error_dump_sorted, and error_dump_cumulative_sum." << std::endl;
+
+                        CRITICAL(ERRNOSIGNIFS); // "my_nr_significant_coarse_samples == 0"
+                    }
+                    op.max_index.coarseIdx = sig.amax.key;
+                    op.max_weight = sig.amax.value;
+
+                    if (baseMLO->mymodel.nr_bodies == 1)
+                        DIRECT_A2D_ELEM(baseMLO->exp_metadata, op.metadata_offset, METADATA_NR_SIGN) = (RFLOAT) my_nr_significant_coarse_samples;
+                }
+                else
+#endif
+                {
                 op.sum_weight = cumulative_sum.getAccValueAt(cumulative_sum.getSize() - 1);
 
                 long int my_nr_significant_coarse_samples;
@@ -2418,6 +2469,7 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
 #else	// ALTCPU
 				arrayOverThreshold<XFLOAT>(unsorted_ipart, Mcoarse_significant, significant_weight);
 #endif
+                }
             }
             else if (ipart_length == 1)
             {
@@ -2576,6 +2628,43 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
 
             if(baseMLO->adaptive_oversampling!=0)
             {
+#ifdef _CUDA_ENABLED
+              if (sigfinalEnabled() && cumulative_sum.getStream() == PassWeights.weights.getStream())
+              {
+                // Q5b slice 1 (Q5-5): one device finalisation and one readback instead of four blocking readbacks.
+                cudaStream_t stream = cumulative_sum.getStream();
+                SigFinalResult *sig_d = sigfinalSlot(accMLO->devScalars);
+                sigfinalEnqueue<XFLOAT>(sorted, cumulative_sum, &PassWeights.weights, (double)(1 - baseMLO->adaptive_fraction),
+                        0LL, sig_d, stream);
+                SigFinalResult sig;
+                DEBUG_HANDLE_ERROR(cudaMemcpyAsync(&sig, sig_d, sizeof(SigFinalResult), cudaMemcpyDeviceToHost, stream));
+                DEBUG_HANDLE_ERROR(cudaStreamSynchronize(stream));
+                op.sum_weight = sig.sum_w;
+
+                if (op.sum_weight==0)
+                {
+                    std::cerr << std::endl;
+                    std::cerr << " fn_img= " << sp.current_img << std::endl;
+                    std::cerr << " op.part_id= " << op.part_id << std::endl;
+                    std::cerr << " op.min_diff2= " << op.min_diff2 << std::endl;
+                    int group_id = baseMLO->mydata.getGroupId(op.part_id);
+                    std::cerr << " group_id= " << group_id << std::endl;
+                    int optics_group = baseMLO->mydata.getOpticsGroup(op.part_id);
+                    std::cerr << " optics_group= " << optics_group << std::endl;
+                    std::cerr << " ml_model.scale_correction[group_id]= " << baseMLO->mymodel.scale_correction[group_id] << std::endl;
+                    std::cerr << " exp_significant_weight= " << op.significant_weight << std::endl;
+                    std::cerr << " exp_max_weight= " << op.max_weight << std::endl;
+                    std::cerr << " ml_model.sigma2_noise[optics_group]= " << baseMLO->mymodel.sigma2_noise[optics_group] << std::endl;
+                    CRITICAL(ERRSUMWEIGHTZERO); //"op.sum_weight[img_id]==0"
+                }
+
+                my_significant_weight = sig.sigw;
+                op.max_index.fineIdx = PassWeights.ihidden_overs[sig.amax.key];
+                op.max_weight = sig.amax.value;
+              }
+              else
+#endif
+              {
                 op.sum_weight = cumulative_sum.getAccValueAt(cumulative_sum.getSize() - 1);
 
                 if (op.sum_weight==0)
@@ -2603,6 +2692,7 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
                 CTOC(accMLO->timer,"getArgMaxOnDevice");
                 op.max_index.fineIdx = PassWeights.ihidden_overs[max_pair.first];
                 op.max_weight = max_pair.second;
+              }
             }
             else
             {

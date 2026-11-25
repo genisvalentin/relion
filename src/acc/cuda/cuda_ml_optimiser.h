@@ -82,6 +82,7 @@ struct DevScalars
 	XFLOAT min_c;         // min diff2 (XFLOAT; coarse then fine)
 	XFLOAT max_c;         // coarse max weight
 	double min_diff2;     // running double min_diff2
+	alignas(16) unsigned char sigfinal[64]; // SigFinalResult (cuda_sigfinal.cuh), Q5b slice 1
 };
 
 class MlOptimiserCuda

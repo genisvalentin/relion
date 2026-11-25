@@ -13,7 +13,7 @@ Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely b
 5. [[I23]] **closed**: replay ported to the default head, edge-case envelope and A3 contract published ([[EXP-I23]]).
 6. [[A3-SINGLE]] slice 1 merged (−0.6% L3, kernel −16.5%, [[EXP-A3-S1]]).
 7. [[D2]] slice 3 merged default-on (`c3533cb3`), **failed ribosome transfer, default reverted to off** (`4e887dad`, [[EXP-D2-S3-RIB]]); slice 4 particle vote **parked** ([[EXP-D2-S4-SHADOW]]). [[D3]] closed ([[EXP-D3-PROBE]]). [[I56]] parked.
-8. **Now:** further [[A3-SINGLE]] work on [[FIX-RIB-30K]] (bigger box; user direction). Ribosome regimes, captures and NCU are done ([[EXP-A3-RIB-REG]]): issue-bound; impl 2 and tile re-tuning give no gain, so the next slice is a code change that cuts per-(o,t,p) overhead instructions.
+8. [[A3-SINGLE]] on [[FIX-RIB-30K]]: ribosome regimes and NCU ([[EXP-A3-RIB-REG]]); slice 2, the expanded form at 2 blocks/SM, is a **no-go** ([[EXP-A3-S2]]). The default kernel's inner loop is at its arithmetic floor, so single-particle tuning stops; cross-particle projection reuse ([[A2]]) is the remaining coarse-scoring lever.
    - [[D4]] supersedes [[D2]]/[[D3]] (user, 2026-11-25). Start with step 1 (particle traces) **offline** from the saved per-iteration STARs of the native BG/HA/RIB trajectories; implement the third-pass arm only after that.
 9. (was) [[A3-SINGLE]] (fixture: beta-gal, else [[FIX-HA-50K]]). Base: `relion-opt-v4` (tree = `d90621db`); controls built with plain CMake defaults.
 

@@ -43,6 +43,14 @@ Expose logical view/shift IDs and pixel extent independently of tile capacity. S
 
 ## Evidence and decision
 
+### Ribosome work and slice 2 (2026-11-25)
+
+- **Ribosome regimes ([[EXP-A3-RIB-REG]]):** RG3 is coarse-bound (77% of GPU time), and global search is 64% of ribosome wall. The default v3 kernel is issue-bound, and tile re-tuning does not help.
+- **Slice 2 ([[EXP-A3-S2]]), no-go:** the expanded form stays slower than the direct form even at 2 blocks/SM (2.81 vs 2.38 ms).
+  - The direct kernel's inner block is already at its arithmetic floor (85% FP32). What remains is per-projection overhead, amortised over only 21 translations, so single-particle headroom is ≲5–8% of the kernel.
+  - **Pitfall:** an explicit `__launch_bounds__(NT, 1)` turned the direct kernel into a 94-register, 1-block/SM kernel (+29%).
+- **Decision:** stop single-particle kernel tuning here. Further coarse-scoring gains need cross-particle reuse of projections ([[A2]]).
+
 ### Next fixture (user direction, 2026-11-25)
 
 After the D series ([[D2]], [[D3]]), continue A3 work on the ribosome ([[FIX-RIB-30K]]). Its larger box raises the coarse scorer's share of the work; on beta-gal L3 the scorer is mostly off the critical path ([[EXP-A3-S1]]: kernel −16.5%, wall −0.6%).
@@ -85,6 +93,6 @@ The old [[EXP-P1]] figures (GPU ~14% busy, coarse ~25% of kernels) were measured
 Pending. [[EXP-A1]] and [[EXP-L1-LEGACY]] document what is known and are not acceptance evidence for this issue. The audit did not establish a speedup; new evidence must establish whether the slice pays.
 
 <!-- relopt:begin evidence-links -->
-Evidence: [[EXP-A3-S1]]
+Evidence: [[EXP-A3-S1]] · [[EXP-A3-S2]]
 <!-- relopt:end evidence-links -->
 

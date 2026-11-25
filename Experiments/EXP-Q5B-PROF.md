@@ -13,7 +13,7 @@ performance_verdict: "diagnostic"
 provenance: "measured"
 source_shas: ["09951dbb1c3204978b5dd81f168cd85690d74384"]
 harness_shas: []
-artifact_paths: ["runs/I53/prof-l5", "runs/I53/prof-1"]
+artifact_paths: ["runs/I53/prof-l5", "runs/I53/prof-1", "runs/Q5b/prof2-L5", "runs/Q5b/prof2-G3"]
 ---
 
 # Host-cost profile of the E-step (fp sampling + CUDA backtraces, L5)
@@ -45,6 +45,15 @@ First profile with CPU sampling and CUDA call stacks after the sandbox gained pe
 **Failed attempt (method).** A full MPI [[FIX-BG-L3]] run with a `--delay/--duration` capture window (`runs/I53/prof-1`) lost both followers when the window closed, leaving the leader spinning. No OOM kill and no error was logged. Profile serial L2 regimes in full instead.
 
 The generated line tables follow.
+
+**Re-profile of the merged head (`opt/int3` @ `0542a97a`, `builds/INT3-fp`)** in `runs/Q5b/prof2-{L5,G3}`:
+- **G3 (global search):** `convertAllSquaredDifferencesToWeights` is 47% of samples, 34 points of it inside the CUDA driver: the one remaining sync waiting for the coarse-scoring kernels. That is GPU-bound time, which the scorer work ([[A3-SINGLE]]) addresses, not copy reduction.
+- **L5 (local search):** still host-bound. Remaining sites per particle (traced):
+  - end-of-particle `wdiff2s` readback (68 µs) plus a separate synchronous `min_diff2` copy (16 µs);
+  - image normalise/transform round trip (31 + 24 µs; I43 found no established gain);
+  - fine-pass per-class `getMaxOnDevice` (15 µs);
+  - `spectrumAndXi2` readback (16 µs).
+- **Slice 2** takes the two bitwise, low-risk blocking points: the `min_diff2` copy and the fine max ([[EXP-Q5B-S2]]).
 
 <!-- relopt:begin lines -->
 ## CPU samples by E-step stage and leaf category (% of all samples)

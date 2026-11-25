@@ -72,7 +72,7 @@ Allocator alternative: keep pending deferred frees in their own list, recorded u
 No new decision in this migration. See linked reports, if any, for existing limitations.
 
 <!-- relopt:begin evidence-links -->
-Evidence: [[EXP-P1]] · [[EXP-Q5B-PROF]] · [[EXP-Q5B-S1]]
+Evidence: [[EXP-P1]] · [[EXP-Q5B-PROF]] · [[EXP-Q5B-S1]] · [[EXP-Q5B-S2]]
 <!-- relopt:end evidence-links -->
 
 <!-- relopt:begin status -->

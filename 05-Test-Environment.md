@@ -102,3 +102,11 @@ A sandbox reconfiguration can silently drop flags: if any line fails, fix the ho
 - **MPI:** wrap each rank (`RANK_WRAPPER="nsys profile … -o <dir>/r%q{OMPI_COMM_WORLD_RANK}"`) and set `TMPDIR` to disk. Tracing roughly doubles L3 wall time; profiles are diagnostic only, never timing evidence.
 - **nsys debug log** when a capture fails without a clear error: copy `/opt/nvidia/nsight-systems/2025.6.3/target-linux-x64/nvlog.config.template`, point its `$` line to a file, and run with `NVLOG_CONFIG_FILE=<copy>`. This is how the AppArmor `kill` → EACCES cause was found.
 - **Without sampling** (e.g. a host where the flags cannot be granted): the LD_PRELOAD copy/event census on `wp/I53-host-api` (`tests/cuda_copy_census.c`, `census_report.py --lines`) attributes CUDA call *counts* per source line at ~3% overhead.
+
+## Build recipe change (2026-11-25, [[I54]])
+
+From `opt/int3` @ `452f70e3` on, **do not pass `-DRELION_NVCC_FLAGS_BENCHMARKING=...`** when configuring. The CMake default now includes `-O3` for nvcc host code (plus `-DTIMING -DCUDA_BENCHMARK`). The old explicit string had no `-O` and would silently rebuild the unoptimised host code.
+
+Check `src/apps/CMakeFiles/relion_gpu_util.dir/flags.make`: `CUDA_FLAGS` must contain `-O3`.
+
+Builds before this date (`builds/I52`, `builds/Q5b`, …) all have `-O0` host code in their `.cu` units. They are valid relative to each other, but not as controls for post-I54 work.

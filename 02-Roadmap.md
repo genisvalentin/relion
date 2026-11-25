@@ -4,7 +4,15 @@ This page owns priority and rationale, not a duplicate status board. Work packag
 
 Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely because end-to-end timing is flat.
 
-## Now — cut per-particle host CUDA call overhead ([[Q5b]])
+## Now — sequence set by the user (2026-11-25)
+
+1. [[I54]] host `-O3` for nvcc: **merged, −21.4% L3** ([[EXP-I54]]).
+2. [[I55]] opt-in native-architecture build flag: evaluate; merge if gates pass.
+3. Re-evaluate [[Q6]] (CTF cache default) on the optimised head.
+4. Finalise [[Q5b]].
+5. Then [[A3-SINGLE]] (fixture: beta-gal, else [[FIX-HA-50K]]).
+
+## Background — cut per-particle host CUDA call overhead ([[Q5b]])
 
 [[EXP-P1]] shows the head is **host-bound** on [[FIX-BG-L3]]: the GPU is busy ~14% per follower, and the coarse scorer is only ~25% of kernel time. Faster kernels therefore move wall time little, while the per-particle CUDA call volume dominates. [[EXP-I53-BENCH]] sizes it: the tiny pageable copies cost ~9% of a pass and the allocator events ~3%; pinning is counterproductive. [[EXP-J8]]: more host threads don't help. [[Q5b]] (merged with I53) owns the work. **Slice 1 (fused significance finalisation) is merged: −3.34% on L3 vs v2** ([[EXP-Q5B-S1]]). Next: re-profile the merged head ([[EXP-Q5B-PROF]] method) and take the next costliest site: end-of-particle readbacks, dead transfers, the allocator.
 

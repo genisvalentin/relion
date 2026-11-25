@@ -22,11 +22,19 @@ artifact_paths: ["runs/P1/p1", "runs/P1/p2"]
 
 ## Plan (predeclared before any run)
 
-Pending.
+**Question:** after K1/K2/Q5 and I27/I40/I52, what bounds the current head on [[FIX-BG-L3]]? Is the coarse scorer still large enough to justify the [[I23]] → [[A3-SINGLE]] investment?
+
+**Design:** diagnostic only, not scored timing. Build `builds/I52` (src `bc7668ed` = `opt/int3` @ `c1424c86` src; Benchmarking, sm_89), `RELION_CTF_CACHE=1`, unchanged L3 flags (n3/j4, pad 1, no MPS). Each MPI rank runs under `nsys profile`. Two runs:
+- `runs/P1/p1`: `-t cuda,nvtx,osrt`.
+- `runs/P1/p2`: `-t cuda` only.
+
+Scripts: `runs/P1/{profile.sh,profile-cuda.sh}`. Analysis: `python3 -m relopt nsys`.
 
 ## Run receipts
 
-Pending.
+- Both runs exit 0 and converge. Wall time: 463.5 s (`osrt`) and 451.3 s (`cuda` only), versus ~227 s untraced. **Tracing alone doubles wall time**, so host-side API durations are inflated and are used only for ranking; kernel durations are unaffected.
+- Rank 2's report was not written in either run (an nsys finalisation issue with two traced followers). Rank 1 is reported; the followers are symmetric by construction.
+- Rank 1, cuda-only trace (`runs/P1/p2/nsys-r1.{json,md}`):
 
 <!-- relopt:begin nsys-rank1 -->
 **r1** (cuda): span 241.7 s, 2,796,566 kernels, kernel sum 34.4 s, GPU busy (kernel union) 32.9 s = 13.6% of span.
@@ -67,4 +75,8 @@ Pending.
 
 ## Comparison and conclusion
 
-Pending.
+- **The GPU is mostly idle; the head is host-bound.** Rank 1's kernels occupy 32.9 s of a 241.7 s span; even with both followers sharing the GPU, it is busy under about a third of the E-step. The coarse scorer (`diff2_coarse_v3`) is 8.4 s per follower, about 25% of kernel time; backprojection (8.6 s) and fine diff2 (7.0 s) are similar. Making coarse scoring faster cannot move wall time much while the host dominates. This **demotes [[A3-SINGLE]]** (tensor-core coarse scoring) as a wall-time lever on this fixture.
+- **Host CUDA call volume per particle-pass (47,859 per follower):** about 58 kernel launches, 35 host-to-device copies (1.07 MB), 19 device-to-host copies, 72 `cudaEventRecord`s and about 225 `cudaEventQuery`s.
+  - **Every** host↔device copy uses **pageable** memory: 1.67M host-to-device copies (51 GB) and 0.90M device-to-host copies (22.7 GB). From pageable memory these copies are staged and effectively synchronous.
+  - The event records come from the allocator's deferred frees ([[Q0]] pool). `_freeReadyAllocs` restarts its scan from the list head after every free, which explains the 10.8M queries.
+- **Next:** an untraced A/B is needed to size these; nsys inflates exactly the API calls in question. Candidate code changes, each a separate work package with L3 pairs: allocator free-scan and event-record reduction; pinned staging for the per-particle host↔device copies (the earlier single-buffer pinning test [[EXP-Q5-D2H-TIME]] showed no gain and does not cover the bulk transfers). Tracked under [[Q5b]].

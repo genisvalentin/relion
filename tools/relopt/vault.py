@@ -110,6 +110,14 @@ class Note:
             self.body = self.body.rstrip('\n') + '\n\n' + block + '\n'
         return self
 
+    def replace_in_section(self, heading, old, new):
+        """Replace the first ``old`` inside section ``heading`` (KeyError if absent)."""
+        m = re.search(rf'^## {re.escape(heading)}[^\n]*\n(.*?)(?=^## |\Z)', self.body, re.M | re.S)
+        if not m or old not in m[1]:
+            raise KeyError(f'{old!r} not in section {heading!r}')
+        self.body = self.body[:m.start(1)] + m[1].replace(old, new, 1) + self.body[m.end(1):]
+        return self
+
     def generated(self, name):
         m = re.search(rf'<!-- relopt:begin {re.escape(name)} -->\n(.*?)\n<!-- relopt:end {re.escape(name)} -->', self.body, re.S)
         return m[1] if m else None

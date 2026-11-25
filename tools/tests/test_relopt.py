@@ -259,6 +259,15 @@ class TestVault(unittest.TestCase):
         self.assertIn('two', t)
         self.assertLess(t.index('relopt:begin x'), t.index('## Other'))
 
+    def test_replace_in_section(self):
+        p = self.d / 'Issues/I99.md'
+        vault.Note(p).replace_in_section('Evidence and decision', 'None yet.', 'Done.').save()
+        t = p.read_text()
+        self.assertIn('Done.', t)
+        self.assertIn('\nx\n', t)
+        with self.assertRaises(KeyError):
+            vault.Note(p).replace_in_section('Other', 'None yet.', 'y')
+
     def test_new_experiment_and_backlink(self):
         n = vault.new_experiment('EXP-T', 'T', ['I99'], fixture_id='FIX-BG-L3', test_layer='L3', vault=self.d)
         self.assertEqual(schema.validate(n.props, schema.load('experiment-frontmatter')), [])

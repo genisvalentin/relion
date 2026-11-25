@@ -4,17 +4,17 @@ This page owns priority and rationale, not a duplicate status board. Work packag
 
 Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely because end-to-end timing is flat.
 
-## Now — attribute the current head before choosing the next scoring investment
+## Now — cut per-particle host CUDA call overhead ([[Q5b]])
 
-[[Q6]] is resolved for now: [[I52]] fixed ribosome engagement and is merged **opt-in** on `opt/int3` @ `c1424c86`. Beta-gal gains −4.5%; ribosome wall transfer is unproven because of schedule variance ([[EXP-I52]]). A default change is parked.
+[[EXP-P1]] shows the head is **host-bound** on [[FIX-BG-L3]]: the GPU is busy ~14% per follower, and the coarse scorer is only ~25% of kernel time. Faster kernels therefore move wall time little, while the per-particle CUDA call volume dominates. [[EXP-I53-BENCH]] sizes it: the tiny pageable copies cost ~9% of a pass and the allocator events ~3%; pinning is counterproductive. [[EXP-J8]]: more host threads don't help. [[Q5b]] (merged with I53) owns the work: pack the tiny copies first, then the allocator.
 
-The last stage attribution ([[EXP-T1-PROFILE]]) predates I27, I40 and I52. A fresh diagnostic nsys profile of the head on [[FIX-BG-L3]] (`runs/P1`) decides whether the coarse scorer is still large enough to justify the I23 → A3-SINGLE investment, or whether host-side or other stages now dominate.
+[[Q6]] is resolved for now: [[I52]] is merged **opt-in** ([[EXP-I52]]); a default change is parked.
 
 ## Next — review measured wins and prove the single-particle scorer
 
 [[I27]] (scoped default), [[I40]] and [[I52]] (opt-in cache) are merged on `opt/int3` @ `c1424c86`; I27+I40 qualified together in [[EXP-INT3]], I52 in [[EXP-I52]] (no release tag yet). Any release decision is a separate integrator step.
 
-**Scoring critical path:** [[I21]] → [[I23]] → [[A3-SINGLE]]. Capture the real K1 production path, qualify the FP32 score and downstream decisions, then compare a one-particle/all-shifts scorer under the existing worker. Preserve the selector and fine consumer. Charge projection, packing, norm, remap and live bytes before claiming a win. This does not wait for [[A2]].
+**Scoring critical path (demoted by [[EXP-P1]] for wall time on this fixture; keep for GPU-bound regimes):** [[I21]] → [[I23]] → [[A3-SINGLE]]. Capture the real K1 production path, qualify the FP32 score and downstream decisions, then compare a one-particle/all-shifts scorer under the existing worker. Preserve the selector and fine consumer. Charge projection, packing, norm, remap and live bytes before claiming a win. This does not wait for [[A2]].
 
 **Parallel evidence:** [[I07]] → [[I50]] gates lower-precision promotion, not FP32 work; [[I07]] also supports [[E0]]. Shape and reuse telemetry can start during capture, without a scheduler rewrite.
 

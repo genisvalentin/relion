@@ -2,7 +2,7 @@
 type: "experiment"
 id: "EXP-I53-BENCH"
 title: "Host CUDA API overhead classes sized untraced (focused microbenchmark)"
-issues: ["[[I53]]"]
+issues: ["[[Q5b]]", "[[I53]]"]
 kind: "diagnostic"
 test_layer: null
 fixture_id: "FIX-BG-L3"

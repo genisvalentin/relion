@@ -256,7 +256,7 @@ int main(int argc, char **argv)
 				}
 				if (c.T > 1) { c.tx[1] = c.tx[0]; c.ty[1] = c.ty[0]; c.tz[1] = c.tz[0];
 					for (size_t o = 0; o < c.O; ++o) c.seed[o * c.T + 1] = c.seed[o * c.T + 0]; }
-				c.tie_a = long(best * c.T); c.tie_b = long(last * c.T);
+				c.tie_a = long(best); c.tie_b = long(last);   // orientation indices
 			}
 
 		FILE *f = std::fopen(receipt.c_str(), "w");
@@ -292,19 +292,33 @@ int main(int argc, char **argv)
 			std::string tie_info = "null";
 			if (c.tie_a >= 0 && c.tie_b >= 0 && c.tie_a != c.tie_b)
 			{
-				// Declared tie: the two duplicated entries must be equal within the split-K bound in each kernel,
-				// and the argmin of each kernel must be one of the tied entries or score within that bound.
+				// Declared ties: orientation tie_b duplicates tie_a, and shift 1 duplicates shift 0. Which member of
+				// a tied group wins is decided by rounding (~1 ulp), even between the two production kernels, so
+				// argmins are compared after mapping every tied entry onto one canonical index. K1 must score each
+				// duplicated orientation pair within its split-K bound.
+				const size_t ta = size_t(c.tie_a), tb_ = size_t(c.tie_b);
+				auto canon = [&](size_t i) {
+					size_t o = i / c.T, t = i % c.T;
+					if (o == tb_) o = ta;
+					if (c.T > 1 && t == 1) t = 0;
+					return o * c.T + t;
+				};
 				const double k = std::max(1, rec.grid_y);
-				auto tied = [&](const std::vector<XFLOAT> &v, double kk_) {
-					return std::fabs(double(v[c.tie_a]) - v[c.tie_b]) <= kk_ * eps * std::fabs(double(v[c.tie_a])); };
-				const bool tie_k1 = tied(k1[0], k), tie_leg = tied(leg, double(c.P));
-				char tb[200];
-				std::snprintf(tb, sizeof(tb), "{\"k1_tied\": %s, \"legacy_tied\": %s, \"k1_a\": %.9g, \"k1_b\": %.9g}",
-						tie_k1 ? "true" : "false", tie_leg ? "true" : "false", double(k1[0][c.tie_a]), double(k1[0][c.tie_b]));
+				double worst_ratio = 0;
+				for (size_t t = 0; t < c.T; ++t)
+				{
+					const double a = k1[0][ta * c.T + t], bb = k1[0][tb_ * c.T + t];
+					const double bound = k * eps * std::fabs(a);
+					worst_ratio = std::max(worst_ratio, bound > 0 ? std::fabs(a - bb) / bound : 0.0);
+				}
+				const bool tie_k1 = worst_ratio <= 1.0;
+				const bool argmin_tie = canon(kl.argmin_a) == canon(kl.argmin_b) && canon(kk.argmin_a) == canon(kk.argmin_b);
+				char tb[240];
+				std::snprintf(tb, sizeof(tb), "{\"k1_pair_within_bound\": %s, \"k1_pair_worst_error_over_bound\": %.4g, "
+						"\"argmin_same_tie_group\": %s, \"argmin_exactly_same\": %s}",
+						tie_k1 ? "true" : "false", worst_ratio, argmin_tie ? "true" : "false", argmin_ok ? "true" : "false");
 				tie_info = tb;
-				const bool k1_on_tie = kl.argmin_a == size_t(c.tie_a) || kl.argmin_a == size_t(c.tie_b);
-				const bool leg_on_tie = kl.argmin_b == size_t(c.tie_a) || kl.argmin_b == size_t(c.tie_b);
-				argmin_ok = (argmin_ok || (k1_on_tie && leg_on_tie)) && tie_k1;
+				argmin_ok = argmin_tie && tie_k1;
 			}
 			ok = ok && argmin_ok;
 			all_ok = all_ok && ok;

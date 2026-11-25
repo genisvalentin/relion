@@ -27,9 +27,8 @@ def arm(spec):
 
 
 def verify_build(B):
-    specs = [arm(a.control), arm(a.candidate)]
-    builds = {n: (T / b if b else B) for n, _, b in specs}
-    receipts = {n: verify_build(bb) for n, bb in builds.items()}
+    receipt = B.parent.parent / 'runs' / B.name / 'build'
+    sp.run(['sha256sum', '-c', str(receipt / 'executables.sha256')], check=True, cwd='/', stdout=sp.DEVNULL)
     return {'build': str(B), 'source_sha': (receipt / 'source.sha').read_text().strip(),
             'executables': (receipt / 'executables.sha256').read_text()}
 

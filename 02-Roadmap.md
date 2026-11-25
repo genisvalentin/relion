@@ -7,7 +7,7 @@ Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely b
 ## Now — sequence set by the user (2026-11-25)
 
 1. [[I54]] host `-O3` for nvcc: **merged, −21.4% L3** ([[EXP-I54]]).
-2. [[I55]] opt-in native-architecture build flag: evaluate; merge if gates pass.
+2. [[I55]] opt-in native-architecture build flag: **merged as opt-in, −1.8% L3** ([[EXP-I55]]).
 3. Re-evaluate [[Q6]] (CTF cache default) on the optimised head.
 4. Finalise [[Q5b]].
 5. Then [[A3-SINGLE]] (fixture: beta-gal, else [[FIX-HA-50K]]).

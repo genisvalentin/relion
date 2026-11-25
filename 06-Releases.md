@@ -15,8 +15,8 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 | Release | Tag | Commit | Date | Headline (code-only, beta-gal L3) |
 |---|---|---|---|---|
-| v4 | `relion-opt-v4` | `d90621db7fafae3d7846df66247318a158535a06` | 2026-11-25 | ~223 s → ~166 s vs v3 (−25%); build fixes + all qualified defaults, resolution matched |
-| v3 | `relion-opt-v3` | `0542a97aa8bf185379045ec909bc11cbcdeaed98` | 2026-11-25 | −3.3% vs v2 (≈223 s), resolution matched |
+| v4 | `relion-opt-v4` | `b9a7673b33dd2c8fbbcfc2e0baf88d4653d0c178` | 2026-11-25 | v3 + runtime features: ≈186 s → ≈166 s; resolution matched |
+| v3 | `relion-opt-v3` | `7f4a018db1bdafdab9ca10ceebf6009350329903` | 2026-11-25 | v2 + compiler fixes: ≈233 s → ≈186 s (−19.7%); resolution matched |
 | v2 | `relion-opt-v2` | `c1424c86df508d99f4d008b0228553b6aa442331` | 2026-11-25 | ~234 s default; ~227 s with the opt-in CTF cache (−4.5%), resolution matched |
 | v1 | `relion-opt-v1` | `ac37b9d83430d4f4ade8265adea1c06aa3f90c16` | 2026-11-22 | 601 s → 234 s (~2.57×), resolution matched |
 
@@ -24,52 +24,52 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 ## Unreleased
 
-Merged on top of v4, not yet tagged:
+Merged on top of v4 (`opt/int3` descends from `relion-opt-v4`), not yet tagged:
 - **[[A3-SINGLE]] slice 1: coarse-kernel texture pipelining (default on, merged `opt/int3` @ `dc9ebbe6`).** Bitwise-identical output; G3 coarse kernel −16.5%; **L3 −0.60%** (3 pairs) ([[EXP-A3-S1]]).
 
 ---
 
 ## v4 — relion-opt-v4
 
-- **Tag:** `relion-opt-v4`, annotated (2026-11-25), at the user's direction. v4 adds the compiler/build fixes and every qualified default since v3; it is the base for [[A3-SINGLE]].
-- **Commit:** `d90621db7fafae3d7846df66247318a158535a06` (`opt/int3`).
-- **Build receipt:** `testbed/runs/DEF1/build` (`builds/DEF1`, Benchmarking, CUDA 13.2, sm_89, plain CMake defaults). Its source is the tagged commit.
-- **Build recipe change:** do not pass `-DRELION_NVCC_FLAGS_BENCHMARKING`; the CMake default now carries `-O3` ([[05-Test-Environment]]).
+- **Tag:** `relion-opt-v4`, annotated (2026-11-25). At the user's direction, v3 carries the compiler fixes and v4 the runtime features.
+- **Commit:** `b9a7673b33dd2c8fbbcfc2e0baf88d4653d0c178` (`rel/v4`). It is a merge of `rel/v3` whose tree is **byte-identical** to the qualified `d90621db` (tree `6e5b0598`). Lineage: v2 → v3 → v4. `opt/int3` descends from it.
+- **Build receipt:** `testbed/runs/DEF1/build` (source `d90621db`, same tree).
 
 ### Release notes
 
-relion-opt v4 makes GPU auto-refinement about **25% faster than v3** on beta-gal L3 (≈223 s → ≈166 s), without changing results beyond the project's quality limits.
+relion-opt v4 adds runtime improvements on top of v3. Measured on beta-gal L3: about 186 s → 166 s.
 
-- **Optimised host code in GPU builds (build fix, [[I54]]).** RELION's CMake build passed no optimisation level to nvcc for host code, so the CPU side of the GPU expectation step was compiled unoptimised in every build type, including Release. It is now compiled with `-O3` (`-O2` for RelWithDebInfo). Measured on beta-gal L3: **−21.4% wall time** vs v3 (3 alternating pairs, −19.5 to −21.5%), identical results in the parity tests and FSC within strict limits. It is a build-system change with no runtime switch ([[EXP-I54]], commit `987c84d1`).
-- **CPU tuning for modern x86 (on by default, [[I55]]).** Host code is compiled for `x86-64-v3` (AVX2/FMA: Intel Haswell / AMD Zen or newer). Use `-DRELION_NATIVE_ARCH=OFF` for older CPUs, or `-DRELION_NATIVE_ARCH_VALUE=native` for a single machine type. Floating-point contraction stays off by default, so results match the portable build. Measured: **−1.8%** on top of I54 ([[EXP-I55]]). Binaries do not run on CPUs older than the chosen level.
-- **CTF cache on by default ([[Q6]]).** Opt-out: `RELION_CTF_CACHE=0`. **−2.8%** on the optimised build ([[EXP-Q6-O3]]).
-- **Fewer GPU→CPU round trips per particle ([[Q5b]] slice 2).** On by default; opt-out `RELION_SCALAR_BATCH=0`.
-- **Combined defaults** (I55 + Q6 + Q5b slice 2) vs the `-O3` build: **−5.4%**, bitwise-equivalent at L2 ([[EXP-DEF1]]).
+- **Fewer GPU→CPU round trips per particle ([[Q5b]] slices 1–2, default on).**
+  - Slice 1: each particle's coarse and fine significance scalars (sum of weights, threshold, significant weight, best orientation) are computed on the GPU and read back once per pass. Disable with `RELION_SIGFINAL=0`.
+  - Slice 2: folds the minimum score into an existing readback and keeps the single-class fine-pass maximum on the GPU. Disable with `RELION_SCALAR_BATCH=0`.
+  - Measured: slice 1 −3.3% (on the unoptimised build, [[EXP-Q5B-S1]]); slice 2 within spread.
+- **CTF cache on by default ([[Q6]]).** Opt-out: `RELION_CTF_CACHE=0`. −2.8% on the optimised build ([[EXP-Q6-O3]]).
+- **Combined defaults** (I55 default-on + Q6 + Q5b slice 2) vs the `-O3` build: −5.4%, bitwise-equivalent at L2 ([[EXP-DEF1]]).
 
-### Evidence
+### Evidence and limitations
 
-[[EXP-I54]] · [[EXP-I55]] · [[EXP-Q6-O3]] · [[EXP-DEF1]]. Quality: strict FSC pass on every arm vs control and the pinned reference.
+- [[EXP-Q5B-S1]] · [[EXP-Q6-O3]] · [[EXP-DEF1]].
+- The runtime features were qualified on development commits rather than as one v3 → v4 pair. v4's tree is identical to the `EXP-DEF1` candidate, and v3's build files are identical to it, so the difference between v3 and v4 is exactly the Q5b and Q6 code.
 
 ---
 
 ## v3 — relion-opt-v3
 
-- **Tag:** `relion-opt-v3`, annotated (2026-11-25), at the user's direction. It marks the last state before the compiler fixes.
-- **Commit:** `0542a97aa8bf185379045ec909bc11cbcdeaed98` (`opt/int3`).
-- **Build receipt:** `testbed/runs/Q5b/build` (`builds/Q5b`, source `8abcd77f`; `src/`, `cmake/` and `CMakeLists.txt` are identical to the tag). Built with the old nvcc flag string, i.e. with host code at `-O0`.
+- **Tag:** `relion-opt-v3`, annotated (2026-11-25).
+- **Commit:** `7f4a018db1bdafdab9ca10ceebf6009350329903` (`rel/v3` = `relion-opt-v2` + cherry-picks of I54 `987c84d1` and I55 `146333d3`, `d90621db`). Only `cmake/BuildTypes.cmake` and `CMakeLists.txt` differ from v2.
+- **Build receipt:** `testbed/runs/RELV3/build` (plain CMake defaults; `-O3` and `-march=x86-64-v3` verified).
 
 ### Release notes
 
-- **Fused significance finalisation (default on, [[Q5b]] slice 1).** Each particle's coarse and fine significance scalars (sum of weights, threshold, significant weight, best orientation) are computed on the GPU and read back once per pass, instead of through several separate blocking transfers. Measured on beta-gal L3: **−3.34% wall time vs v2** (3 alternating cross-binary pairs, −3.25 to −3.85%), quality within the strict FSC limits. Disable with `RELION_SIGFINAL=0`.
-- **CTF cache:** still opt-in, as in v2 (`RELION_CTF_CACHE=1`).
+relion-opt v3 is a build-system release: no runtime behaviour changes. GPU auto-refinement is **about 20% faster than v2** on beta-gal L3 (≈233 s → ≈186 s).
+
+- **Optimised host code in GPU builds ([[I54]]).** RELION's CMake build passed no optimisation level to nvcc for host code, so the CPU side of the GPU expectation step was compiled unoptimised in every build type, including Release. It is now compiled with `-O3` (`-O2` for RelWithDebInfo). Upstream RELION has the same defect.
+- **CPU tuning for modern x86 ([[I55]], default on).** Host code is compiled for `x86-64-v3` (AVX2/FMA: Intel Haswell / AMD Zen or newer), with floating-point contraction off, so results match the portable build. Use `-DRELION_NATIVE_ARCH=OFF` for older CPUs, or `-DRELION_NATIVE_ARCH_VALUE=native` for a single machine type.
+- **Build recipe:** do not pass `-DRELION_NVCC_FLAGS_BENCHMARKING`; the CMake default carries `-O3` ([[05-Test-Environment]]).
 
 ### Evidence
 
-[[EXP-Q5B-S1]].
-
-### Limitation
-
-Q5b slice 2 and Q6 default-on were qualified only on the `-O3` build, after I54. They are therefore in v4, not v3: a v3 containing them would be an untested combination.
+[[EXP-REL-V3]]: exact L2 parity vs v2. L3 **−19.67% median** (3 pairs, −19.6 to −21.3%); strict FSC pass. Component evidence: [[EXP-I54]] (−21.4%), [[EXP-I55]] (−1.8%).
 
 ---
 

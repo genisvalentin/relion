@@ -12,8 +12,8 @@ Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely b
 4. [[Q5b]] **closed**; slice 2 default-on. Combined defaults −5.4% ([[EXP-DEF1]]); `opt/int3` @ `d90621db`.
 5. [[I23]] **closed**: replay ported to the default head, edge-case envelope and A3 contract published ([[EXP-I23]]).
 6. [[A3-SINGLE]] slice 1 merged (−0.6% L3, kernel −16.5%, [[EXP-A3-S1]]).
-7. **Now:** [[D2#Slice 4 — Which particles vote on global grid advancement?|D2 particle-vote screen]] (slice 3 is the merged control; advance beta-gal earlier only if the HA safeguard survives), then [[D3]] (user direction: the iteration count is the bigger lever). [[I56]] parked.
-8. **Then:** further [[A3-SINGLE]] work on [[FIX-RIB-30K]] (bigger box; user direction).
+7. [[D2]] slice 3 merged default-on (`c3533cb3`); slice 4 particle vote shadowed and **parked** ([[EXP-D2-S4-SHADOW]]). [[D3]] closed ([[EXP-D3-PROBE]]). Slice-3 transfer run on [[FIX-RIB-30K]] in progress. [[I56]] parked.
+8. **Now:** further [[A3-SINGLE]] work on [[FIX-RIB-30K]] (bigger box; user direction).
 9. (was) [[A3-SINGLE]] (fixture: beta-gal, else [[FIX-HA-50K]]). Base: `relion-opt-v4` (tree = `d90621db`); controls built with plain CMake defaults.
 
 ## Background — cut per-particle host CUDA call overhead ([[Q5b]])

@@ -5681,8 +5681,12 @@ void MlOptimiser::updateCurrentResolution()
             best_current_resolution = XMIPP_MAX(best_current_resolution, newres);
 
             // Check whether resolution improved, if not increase nr_iter_wo_resol_gain
-            //if (newres <= best_resol_thus_far)
-            if (newres <= mymodel.current_resolution+0.0001) // Add 0.0001 to avoid problems due to rounding error
+            // D2 slice 1 (RELION_RESOL_GAIN_VS_BEST=1): a gain must exceed the best resolution reached so far. Compared
+            // with the previous iteration only, a one-shell oscillation of the FSC crossing (e.g. 9.10/9.37/9.10 A)
+            // counts as a gain every other iteration and holds the sampling step-down for extra iterations.
+            static const bool gain_vs_best = [] { const char *e = getenv("RELION_RESOL_GAIN_VS_BEST"); return e != NULL && e[0] == '1'; }();
+            const RFLOAT gain_reference = gain_vs_best ? best_resol_thus_far : mymodel.current_resolution;
+            if (newres <= gain_reference+0.0001) // Add 0.0001 to avoid problems due to rounding error
                 nr_iter_wo_resol_gain_sum_bodies++;
             else
                 nr_iter_wo_resol_gain = 0;

@@ -17,6 +17,25 @@ Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely b
    - [[D4]] supersedes [[D2]]/[[D3]] (user, 2026-11-25). Start with step 1 (particle traces) **offline** from the saved per-iteration STARs of the native BG/HA/RIB trajectories; implement the third-pass arm only after that.
 9. (was) [[A3-SINGLE]] (fixture: beta-gal, else [[FIX-HA-50K]]). Base: `relion-opt-v4` (tree = `d90621db`); controls built with plain CMake defaults.
 
+## Execution order to the end of the roadmap (user: "complete the roadmap", 2026-11-25)
+
+**Where wall time goes on the current head** (`opt/int3` @ `4e887dad`; RELION timing tables of BG `runs/INT3/verify-default-1`, HA `runs/D0/ha-head-repeat/head2`, RIB `runs/D2/s3-rib-1`):
+- The E-step is 76% (BG), 88% (HA) and 86% (RIB) of wall. Most of the unaccounted remainder (11–16%) is the untimed final all-particle iteration, which is also E-step work.
+- The M-step is 8% (BG), 0.6% (HA) and 2.6% (RIB). Gaps between iterations are under 1 s.
+- **Within the E-step:** the global phases (35–64% of wall) are GPU-bound, and the coarse kernel is 77% of GPU time on RIB ([[EXP-A3-RIB-REG]]). The local phases and the final iteration are host-bound, with the GPU about 17% busy.
+- **Consequences:** reconstruction ([[I49]]) and MPI overhead ([[T1]], [[T2]]) have little to win at these layouts. Single-particle scorer tuning is exhausted ([[EXP-A3-S2]]).
+
+**Order, by measured headroom × feasibility.** Each item keeps its own gates; screens come first, and a failed screen closes the item with a recorded no-go.
+1. **Global phase: cross-particle projection reuse.** [[A2]] (bounded batched driver and telemetry), then [[A3]] (shared-view global scoring). Up to about a third of the coarse kernel is per-projection work that a batch of particles sharing the orientation set and active size could amortise.
+   - First step: measure compatible reuse (particles in flight per rank with the same O-set and P at a global iteration) and the batch-size ceiling, from captures and code.
+2. **Host-bound local phase.** Re-profile the current head on RL5/L5 (nsys CPU sampling, `-O3` build); the [[Q5b]]-era profile is stale. Then take the stages in order of share: preparation ([[I48]]: exact only, the shift–mask order blocks a naive cache), weights/significance, [[I56]] (parked), [[A4]] local tiles.
+3. **Pruning** ([[E0]] → [[E1]]), gated by [[I07]] posterior calibration; [[E2]] CTF shell cutoff screen.
+4. **Representation screens** (cheap, each can close fast): [[B3]] PCA rank, [[B1]] polar psi-FFT recall, [[B2]], [[B4]]; [[K3]] projection library (overlaps item 1).
+5. **Weighted sums and backprojection:** [[I51]] capture → [[A6]] / [[A6-BIN]]; [[A5]] fine-stage MMA.
+6. **Specialisation and precision:** [[A7]], [[Q1]], [[G0]] / [[I22]] graphs, [[I50]] / [[A0]] reduced precision (FP32 first).
+7. **Low expected value at these layouts (screen, then likely close):** [[I49]] GPU reconstruction, [[T1]], [[T2]], [[I46]], [[X1]].
+8. **Iteration count:** [[D4]] runs in parallel when GPU time allows (instrumented BG diagnostic run next), with [[D0]] as the outcome tracker.
+
 ## Background — cut per-particle host CUDA call overhead ([[Q5b]])
 
 [[EXP-P1]] shows the head is **host-bound** on [[FIX-BG-L3]]: the GPU is busy ~14% per follower, and the coarse scorer is only ~25% of kernel time. Faster kernels therefore move wall time little, while the per-particle CUDA call volume dominates. [[EXP-I53-BENCH]] sizes it: the tiny pageable copies cost ~9% of a pass and the allocator events ~3%; pinning is counterproductive. [[EXP-J8]]: more host threads don't help. [[Q5b]] (merged with I53) owns the work. **Slice 1 (fused significance finalisation) is merged: −3.34% on L3 vs v2** ([[EXP-Q5B-S1]]). Next: re-profile the merged head ([[EXP-Q5B-PROF]] method) and take the next costliest site: end-of-particle readbacks, dead transfers, the allocator.

@@ -18,7 +18,9 @@ for l in subprocess.run(['nm', '-C', '--defined-only', a.binary], capture_output
     if len(p) == 3 and p[1] in 'tTwW': addr.setdefault(p[2], int(p[0], 16))
 relmods = {i for i, v in S.items() if v and v.endswith('/' + a.binary.rsplit('/', 1)[-1])}
 cnt = collections.Counter()
-for sym, m, ip in c.execute('select symbol, module, originalIP from SAMPLING_CALLCHAINS where stackDepth < 4'):
+tabs = {r[0] for r in c.execute("select name from sqlite_master where type='table'")}
+src_tab = 'SAMPLING_CALLCHAINS' if 'SAMPLING_CALLCHAINS' in tabs else 'CUDA_CALLCHAINS'
+for sym, m, ip in c.execute(f'select symbol, module, originalIP from {src_tab} where stackDepth < 12 limit 3000000'):
     if m in relmods and S.get(sym) in addr: cnt[(ip - addr[S[sym]]) // 4096 * 4096] += 1
 base = cnt.most_common(1)[0][0]
 mc = {r[0]: r[1:] for r in c.execute('select correlationId, start, end, copyKind, bytes from CUPTI_ACTIVITY_KIND_MEMCPY')}

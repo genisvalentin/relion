@@ -15,18 +15,44 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 | Release | Tag | Commit | Date | Headline (code-only, beta-gal L3) |
 |---|---|---|---|---|
+| v2 | `relion-opt-v2` | `c1424c86df508d99f4d008b0228553b6aa442331` | 2026-11-25 | ~234 s default; ~227 s with the opt-in CTF cache (−4.5%), resolution matched |
 | v1 | `relion-opt-v1` | `ac37b9d83430d4f4ade8265adea1c06aa3f90c16` | 2026-11-22 | 601 s → 234 s (~2.57×), resolution matched |
 
 ---
 
-## Unreleased — `opt/int3` @ `c1424c86` (not tagged)
+## Unreleased
 
-Merged and qualified since v1, but not yet released:
-- [[I27]]: projection reuse in accuracy estimation, on by default inside its qualified scope ([[EXP-INT3]]).
-- [[I40]]: CTF coefficient cache, opt-in ([[EXP-INT3]]).
-- [[I52]]: cache eviction and 512 MiB cap, opt-in ([[EXP-I52]]).
+Nothing merged after v2 yet.
 
-A release needs an integrator decision, a tag, and an entry here.
+---
+
+## v2 — relion-opt-v2
+
+- **Tag:** `relion-opt-v2`, annotated (2026-11-25), at the user's direction ("release Q6").
+- **Commit:** `c1424c86df508d99f4d008b0228553b6aa442331` (branch `opt/int3`, based on v1 `ac37b9d8`).
+- **Build receipt:** `testbed/runs/I52/build` (`builds/I52`, Benchmarking, CUDA 13.2, sm_89). Its source `bc7668ed` has a `src/` tree byte-identical to the tag.
+
+### Release notes
+
+relion-opt v2 adds two improvements to GPU auto-refinement on top of v1, without changing results beyond the project's quality limits.
+
+- **Faster accuracy estimation (default on, [[I27]]).** In the final angular-accuracy estimate, RELION re-projected the reference for each probe; v2 reuses the nominal projection where that is exactly equivalent. Scope: one image per particle, 2D data with a 3D reference, follower rank 1. Measured on beta-gal L3: **−1.8% wall time** (3 alternating pairs vs the opt-out). Disable with `RELION_T1_ACCURACY_REUSE=0`.
+- **CTF coefficient cache (opt-in, Q6: [[I40]] + [[I52]]).** Set `RELION_CTF_CACHE=1`. Each follower keeps the ordinary 2D CTF arrays it has already computed and reuses them when particle, optics, defocus and Fourier grid match exactly. The cache returns byte-identical coefficients (verified by recompute on every hit). It is bounded to 512 MiB per follower, and entries from older iterations are evicted first. Measured on beta-gal L3: **−4.5% wall time** (3 pairs; about 227 s instead of 236 s). On the 30k ribosome it engages fully (98.8% hits), but its single timed pair showed no wall-time gain because the two runs took different refinement schedules (30 vs 28 iterations), so it stays opt-in.
+
+Quality: every scored run passes the corrected masked FSC limits (0.10 Å at 0.143 and 0.5) against its matched control and the pinned references.
+
+Known limitations:
+- No same-day v1 vs v2 timing was run; the v1 headline (234.3 s) was a single historical measurement.
+- `--j 8` instead of `--j 4` is not faster on this workstation ([[EXP-J8]]).
+- The cache does not cover padded, premultiplied, tomographic or multi-image data; those always use the uncached path.
+
+### Evidence
+
+| Change | Evidence |
+|---|---|
+| [[I27]] default-on reuse | [[EXP-INT3]] (3 pairs, −1.6/−1.8/−2.2%, gates pass) |
+| [[I40]] bounded CTF cache (opt-in) | [[EXP-INT3]] (cache-on run passes gates), [[EXP-Q6-PARITY]] (byte parity), [[EXP-Q6-BG]] |
+| [[I52]] generation eviction, 512 MiB cap | [[EXP-I52]] (beta-gal −4.52% median, 3 pairs; ribosome engaged, one pair, schedule divergence) |
 
 ---
 

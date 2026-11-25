@@ -22,7 +22,7 @@ artifact_paths: ["runs/D0/traj-bg-head-1", "runs/D0/fork-bg-1"]
 
 ## Plan (predeclared before any run)
 
-[[D0]] step 2. Diagnostic forks, one run each (D0 is a schedule question; repeatability is checked later). Same binary `builds/D2` @ `5f55e55c`: `opt/int3` + the inactive D2 slice-1 option + the diagnostic knob `RELION_D0_FORCE_ADVANCE_ITER`; the baseline ran on `0ad1ce35`, identical except for the knob. Runner `tests/d0_fork.sh` (harness `6ce5d592`). Arms: (a) **advance5**, native step-down forced at the end of it05, the first informative global repeat in [[EXP-D0-INV-BG]]; (b) **ini30**, `--ini_high 30` instead of 50 (user suggestion: a possible enabling mechanism; fixture `L3.sh` now takes `INI_HIGH`, default 50). Quality: acceptance postprocessing and FSC gate vs the baseline run.
+[[D0]] step 2. Diagnostic forks, one run each (D0 is a schedule question; repeatability is checked later). Same binary `builds/D2` @ `5f55e55c`: `opt/int3` + the inactive D2 slice-1 option + the diagnostic knob `RELION_D0_FORCE_ADVANCE_ITER`; the baseline ran on `0ad1ce35`, identical except for the knob. Runner `tests/d0_fork.sh` (harness `6ce5d592`). Arms: (a) **advance5**, `RELION_D0_FORCE_ADVANCE_ITER=5`; the knob fires while iteration 5 is set up, i.e. on the model from it04, so order 2 = it01–04 (correction: the knob comment's "end of iteration k" means end of k−1); (b) **ini30**, `--ini_high 30` instead of 50 (user suggestion: a possible enabling mechanism; fixture `L3.sh` now takes `INI_HIGH`, default 50). Quality: acceptance postprocessing and FSC gate vs the baseline run.
 
 ## Run receipts
 

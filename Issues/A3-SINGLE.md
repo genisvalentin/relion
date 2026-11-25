@@ -62,7 +62,7 @@ Expose logical view/shift IDs and pixel extent independently of tile capacity. S
 - **G3 kernel 4.37 → 3.65 ms (−16.5%)**, FMA pipe 38 → 47%, 80 registers (still 2 blocks/SM).
 - The float2 table alone gave −1%; the deferred sign gave the rest.
 
-Gates in progress: capture qualification and edge cases on the new build (`runs/A3/qualify-1`, `runs/A3/edge-1`); then L2 parity vs `d90621db` and [[FIX-BG-L3]] pairs.
+**Slice 1 qualified and merged** ([[EXP-A3-S1]]): contract pass, 40/40 head-golden replays (G3/G2 bitwise), L2 exact parity; L3 **−0.60% median** (3 pairs, 5/5 negative). Default-on, `opt/int3` @ `dc9ebbe6`. The end-to-end payoff is capped by GPU sharing between followers; larger coarse-kernel gains matter most on GPU-bound workloads.
 
 ### Fixture adequacy check (2026-11-25): beta-gal is adequate
 

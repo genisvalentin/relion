@@ -24,8 +24,8 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 ## Unreleased
 
-In progress on top of v4 (not merged):
-- [[A3-SINGLE]] slice 1, coarse-kernel texture pipelining (`wp/A3-s1`). Bitwise-identical output; G3 coarse kernel −16.5%; L3 screen −1.0%; 3-pair qualification running ([[EXP-A3-S1]]).
+Merged on top of v4, not yet tagged:
+- **[[A3-SINGLE]] slice 1: coarse-kernel texture pipelining (default on, merged `opt/int3` @ `dc9ebbe6`).** Bitwise-identical output; G3 coarse kernel −16.5%; **L3 −0.60%** (3 pairs) ([[EXP-A3-S1]]).
 
 ---
 

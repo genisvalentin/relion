@@ -276,12 +276,13 @@ set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${OpenMP_EXE_LINKER_FLAGS}
 # Takanori fixed this in 5.0.1.
 include(${CMAKE_SOURCE_DIR}/cmake/BuildTypes.cmake)
 
-# I55: opt-in host CPU tuning for homogeneous workstations/clusters (default OFF keeps portable x86-64 binaries).
+# I55: host CPU tuning, on by default at x86-64-v3 (AVX2/FMA ISA level, Haswell/Zen or newer; user decision 2026-11-25).
+# Configure with -DRELION_NATIVE_ARCH=OFF for older CPUs, or -DRELION_NATIVE_ARCH_VALUE=native for one homogeneous machine type.
 # RELION_NATIVE_ARCH_VALUE is passed to -march (e.g. native, x86-64-v3, znver4, sapphirerapids).
 # RELION_NATIVE_ARCH_FPCONTRACT sets -ffp-contract: "off" keeps host floating-point arithmetic identical to the
 # default build (no FMA contraction), "fast" lets the compiler fuse multiply-adds (results may differ in the last bits).
-option(RELION_NATIVE_ARCH "Tune host code for a specific CPU (-march); binaries may not run on older CPUs" OFF)
-set(RELION_NATIVE_ARCH_VALUE "native" CACHE STRING "-march value used when RELION_NATIVE_ARCH=ON")
+option(RELION_NATIVE_ARCH "Tune host code for a CPU level (-march); binaries need a CPU of that level (x86-64-v3: Haswell/Zen or newer)" ON)
+set(RELION_NATIVE_ARCH_VALUE "x86-64-v3" CACHE STRING "-march value used when RELION_NATIVE_ARCH=ON (e.g. x86-64-v3, x86-64-v4, native)")
 set(RELION_NATIVE_ARCH_FPCONTRACT "off" CACHE STRING "-ffp-contract value used when RELION_NATIVE_ARCH=ON (off|fast)")
 if(RELION_NATIVE_ARCH)
     message(STATUS "RELION_NATIVE_ARCH: host code tuned with -march=${RELION_NATIVE_ARCH_VALUE} -ffp-contract=${RELION_NATIVE_ARCH_FPCONTRACT}")

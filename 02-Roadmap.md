@@ -15,7 +15,8 @@ Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely b
 7. [[D2]] slice 3 merged default-on (`c3533cb3`), **failed ribosome transfer, default reverted to off** (`4e887dad`, [[EXP-D2-S3-RIB]]); slice 4 particle vote **parked** ([[EXP-D2-S4-SHADOW]]). [[D3]] closed ([[EXP-D3-PROBE]]). [[I56]] parked.
 8. [[A3-SINGLE]] on [[FIX-RIB-30K]]: ribosome regimes and NCU ([[EXP-A3-RIB-REG]]); slice 2, the expanded form at 2 blocks/SM, is a **no-go** ([[EXP-A3-S2]]). The default kernel's inner loop is at its arithmetic floor, so single-particle tuning stops; cross-particle projection reuse ([[A2]]) is the remaining coarse-scoring lever.
    - [[D4]] supersedes [[D2]]/[[D3]] (user, 2026-11-25). Start with step 1 (particle traces) **offline** from the saved per-iteration STARs of the native BG/HA/RIB trajectories; implement the third-pass arm only after that.
-9. (was) [[A3-SINGLE]] (fixture: beta-gal, else [[FIX-HA-50K]]). Base: `relion-opt-v4` (tree = `d90621db`); controls built with plain CMake defaults.
+9. [[A2]] slice 1c **merged default-on** (`opt/int3` @ `e2b4d58b`; build `builds/A2c`): **[[FIX-RIB-30K]] −25.1% wall** (2190 → 1641 s), **[[FIX-BG-L3]] −4.9/−5.5%** (168.7 → 160.4/159.5 s), all strict pass ([[EXP-A2-S1]]). Review fixes in slice 1b. [[B3]] low-rank screen **STOP**. [[A6-BIN]], [[T1]] and [[T2]] closed by upper bound. [[I57]] kept as hardening.
+10. (was) [[A3-SINGLE]] (fixture: beta-gal, else [[FIX-HA-50K]]). Base: `relion-opt-v4` (tree = `d90621db`); controls built with plain CMake defaults.
 
 ## Execution order to the end of the roadmap (user: "complete the roadmap", 2026-11-25)
 
@@ -27,7 +28,11 @@ Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely b
 
 **Order, by measured headroom × feasibility.** Each item keeps its own gates; screens come first, and a failed screen closes the item with a recorded no-go.
 1. **Global phase: cross-particle projection reuse.** [[A2]] (bounded batched driver and telemetry), then [[A3]] (shared-view global scoring). Up to about a third of the coarse kernel is per-projection work that a batch of particles sharing the orientation set and active size could amortise.
-   - **Screen done ([[EXP-A3-GEMM-SCREEN]]): GO.** Batched FP32 SGEMM is 2.5–3.6× faster per particle at B ≥ 8, with FP32-equivalent scores. Next: build the [[A2]] driver.
+   - **Screen done ([[EXP-A3-GEMM-SCREEN]]): GO.** Batched FP32 SGEMM is 2.5–3.6× faster per particle at B ≥ 8, with FP32-equivalent scores.
+   - **[[A2]] slice 1 done and default-on** (see item 9).
+   - **Next on the global phase:**
+     - (a) Zero-column K compaction: 1.29× smaller GEMM, exact.
+     - (b) The coarse-weight pipeline (filter, sort, scan and readback over O×T per particle). On G3 it is the largest host-wait block (19% of samples at `:2317`, [[EXP-Q5B-PROF]]). Measure its GPU share on the A2 head first.
 2. **Host-bound local phase.** Re-profile the current head on RL5/L5 (nsys CPU sampling, `-O3` build); the [[Q5b]]-era profile is stale. Then take the stages in order of share: preparation ([[I48]]: exact only, the shift–mask order blocks a naive cache), weights/significance, [[I56]] (parked), [[A4]] local tiles.
 3. **Pruning** ([[E0]] → [[E1]]), gated by [[I07]] posterior calibration; [[E2]] CTF shell cutoff screen.
 4. **Representation screens** (cheap, each can close fast): [[B3]] PCA rank, [[B1]] polar psi-FFT recall, [[B2]], [[B4]]; [[K3]] projection library (overlaps item 1).

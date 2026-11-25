@@ -13,6 +13,8 @@ if [[ ${A2_LOCKED:-} != 1 ]]; then
   exec flock /tmp/relion-opt-build-or-bench.lock "$T/gpu_lock.sh" bash "$0" "$@"
 fi
 C=$(realpath -m "$1"); REG=$2; NREP=$3; shift 3; ARMS=("$@")
+# per-arm overrides of these (ARM env list) are reset to the campaign value before every arm
+G_EXTRA=${EXTRA_FLAGS:-}; G_SUBSET=${SUBSET:-sub1000}; G_NTHREADS=${NTHREADS:-4}; G_MPI=${MPI:-}
 mkdir -p "$C"
 export LD_LIBRARY_PATH=/opt/cuda/current/lib64:${LD_LIBRARY_PATH:-} OPENBLAS_NUM_THREADS=1
 for a in "${ARMS[@]}"; do
@@ -26,18 +28,21 @@ for R in $REG; do
     for a in "${order[@]}"; do
       label=${a%%@*}; rest=${a#*@}; build=${rest%%:*}; envs=""; [[ $rest == *:* ]] && envs=${rest#*:}
       for v in ${!RELION_@}; do unset "$v"; done
+      export EXTRA_FLAGS=$G_EXTRA SUBSET=$G_SUBSET NTHREADS=$G_NTHREADS MPI=$G_MPI
       export RELION_BIN=$T/$build/bin
       IFS=',' read -ra kv <<< "$envs"; for e in "${kv[@]}"; do [[ -n $e ]] && export "$e"; done
       if [[ ${MPI:-} == 1 ]]; then export RELION_EXE=relion_refine_mpi LAUNCH="mpirun --allow-run-as-root -n 3"; fi
-      d=$C/$R/$label/rep$k; mkdir -p "$d/tmp"
-      env | grep '^RELION_' | sort > "$d/env.txt"
+      RS=$T/fixtures/regimes/$R.sh; RN=$R
+      if [[ $R == */* ]]; then RS=$R; RN=$(basename "$R" .sh); fi   # regime given as a script path (e.g. tests/regimes/G3ref.sh)
+      d=$C/$RN/$label/rep$k; mkdir -p "$d/tmp"
+      { env | grep '^RELION_' | sort; echo "EXTRA_FLAGS=$EXTRA_FLAGS SUBSET=$SUBSET NTHREADS=$NTHREADS MPI=$MPI A2_REF_STAR=${A2_REF_STAR:-}"; } > "$d/env.txt"
       clk0=$(nvidia-smi --query-gpu=clocks.sm,temperature.gpu --format=csv,noheader | tr -d ' ')
-      rc=0; TMPDIR=$d/tmp OUTDIR=$d/run bash "$T/fixtures/regimes/$R.sh" > "$d/regime.log" 2>&1 || rc=$?
+      rc=0; TMPDIR=$d/tmp OUTDIR=$d/run bash "$RS" > "$d/regime.log" 2>&1 || rc=$?
       clk1=$(nvidia-smi --query-gpu=clocks.sm,temperature.gpu,clocks_event_reasons.active --format=csv,noheader | tr -d ' ')
       wall=$(grep WALL_SECONDS "$d/regime.log" | awk '{print $2}')
       E=$(grep -m1 '^expectation  ' "$d/regime.log" | awk '{print $3}')
       TH=$(grep -m1 '^doThreadExpectationSomeParticles' "$d/regime.log" | awk '{print $3}')
-      echo -e "$R\t$label\t$k\t$wall\t$E\t$TH\t$rc\t${clk0%%,*}\t${clk1%%,*}\t${clk1##*,}\t$(cut -d' ' -f1 /proc/loadavg)" | tee -a "$C/results.tsv"
+      echo -e "$RN\t$label\t$k\t$wall\t$E\t$TH\t$rc\t${clk0%%,*}\t${clk1%%,*}\t${clk1##*,}\t$(cut -d' ' -f1 /proc/loadavg)" | tee -a "$C/results.tsv"
       find "$d" -name '*.mrcs' -delete; rm -rf "$d/tmp"
       unset RELION_EXE LAUNCH
     done

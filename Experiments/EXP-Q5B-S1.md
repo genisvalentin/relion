@@ -13,7 +13,7 @@ performance_verdict: "pending"
 provenance: "measured"
 source_shas: ["8abcd77f813ddf14c3e6f3acd19bef328e96527d"]
 harness_shas: []
-artifact_paths: ["runs/Q5b/build", "runs/Q5b/parity-1", "runs/Q5b/calls-1", "runs/Q5b/l3-screen-1", "runs/Q5b/l3-qualify-1"]
+artifact_paths: ["runs/Q5b/build", "runs/Q5b/parity-1", "runs/Q5b/calls-1", "runs/Q5b/l3-screen-1", "runs/Q5b/l3-qualify-1", "runs/Q5b/l3-vs-v2-1"]
 ---
 
 # Q5b slice 1: fused significance finalisation (parity, engagement, L3 screen)
@@ -50,6 +50,10 @@ Stop on parity failure, or if the screen is within the ~0.4% spread.
 
 The size is uncertain. Pair 2's control (244.2 s) is ~8 s slower than the other three runs (235.3–236.4 s), and pair 1 alone is within the ~0.4% spread. Per the plan, a fresh 3-pair qualification (`runs/Q5b/l3-qualify-1`) follows before any claim. The screen table is below.
 
+**Gate 5 (same-binary qualification, 3 pairs): faster in all pairs, quality pass.** Wall −2.05/−3.78/−5.27% (median **−3.78%**), matched E-step −2.58/−4.62/−6.06%; strict-pass, max |Δ0.143| 0.0005 Å. Across all 5 same-binary pairs the sign is negative every time.
+
+**Caveat, checked next.** The fused-path arms are tight (233.6–236.4 s), while the switched-off arms vary 236.1–246.6 s and are slower than historical v2 runs (234–235 s). Either the original path's extra blocking syncs expose it to host jitter (a genuine effect), or the off path in this binary is slower than v2 (an artifact). Since the claim must be new default vs v2 default, a cross-binary run follows: `runs/Q5b/l3-vs-v2-1`, 3 pairs, `builds/I52` vs `builds/Q5b`, harness `68e86aec`.
+
 <!-- relopt:begin parity -->
 | regime | ang p95 (°) | frac >1° | shift max (Å) | |Δpmax| max | |ΔLL| max | nr-sig ratio min/max | map FSC min | verdict |
 |---|---|---|---|---|---|---|---|---|
@@ -74,4 +78,18 @@ Fixture `FIX-BG-L3`; control **off**, candidate **on**; pinned reference `/opt/r
 - **Pinned reference:** every arm passes 0.10 Å vs pinned: yes.
 - POL-GATES: a full-refinement performance claim needs ≥ 3 scored pairs; this has 2.
 <!-- relopt:end screen -->
+
+<!-- relopt:begin qualify -->
+Fixture `FIX-BG-L3`; control **off**, candidate **on**; pinned reference `/opt/relion-opt-tools/testbed/runs/L3/baseline_pad1`.
+
+| Pair | First | Control wall (s) | Candidate wall (s) | Δ wall | Expectations (ctl/cand) | Matched E-step Δ | FSC vs control (Δ0.143 / Δ0.5 Å) | 0.10 Å | strict |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | off | 239.1 | 234.2 | -2.05% | 21/21 | -2.58% (21 it) | +0.0004 / +0.0003 | PASS | PASS |
+| 2 | on | 243.7 | 234.5 | -3.78% | 21/21 | -4.62% (21 it) | +0.0005 / -0.0001 | PASS | PASS |
+| 3 | off | 246.6 | 233.6 | -5.27% | 21/21 | -6.06% (21 it) | +0.0002 / +0.0004 | PASS | PASS |
+
+- **Wall:** n = 3, median -3.78%, range -5.27% to -2.05%; same sign in all pairs: yes; order balanced: yes.
+- **Quality:** all pairs pass 0.10 Å: yes; strict: yes; max |Δ0.143| 0.0005 Å, max |Δ0.5| 0.0004 Å.
+- **Pinned reference:** every arm passes 0.10 Å vs pinned: yes.
+<!-- relopt:end qualify -->
 

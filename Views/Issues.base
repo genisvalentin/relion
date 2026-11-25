@@ -16,6 +16,8 @@ views:
       - blocked_by
       - owner
     sort:
+      - property: file.name
+        direction: ASC
       - property: state
         direction: ASC
   - type: table

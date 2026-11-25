@@ -43,6 +43,10 @@ Expose logical view/shift IDs and pixel extent independently of tile capacity. S
 
 ## Evidence and decision
 
+### Next fixture (user direction, 2026-11-25)
+
+After the D series ([[D2]], [[D3]]), continue A3 work on the ribosome ([[FIX-RIB-30K]]). Its larger box raises the coarse scorer's share of the work; on beta-gal L3 the scorer is mostly off the critical path ([[EXP-A3-S1]]: kernel −16.5%, wall −0.6%).
+
 ### K1 bottleneck and design pivot (2026-11-25)
 
 **Nsight Compute on the replayed G3 call** (`runs/A3/ncu-k1-g3`, default head):

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Configuration builds for the compile guards and allocator diagnostics (under the build/bench lock).
 #   off  : builds/A2b-off   Benchmarking, -DA2_BATCH=OFF (A2 compiled out, no cuBLAS link)
-#   diag : builds/A2b-diag  RelWithDebInfo (DEBUG_CUDA leak check in ml_optimiser*.cpp) + CustomAllocMemGuards=ON
+#   diag : builds/A2b-diag  Benchmarking + allocator leak check after every expectation (RELION_ALLOCATOR_LEAK_CHECK) + CustomAllocMemGuards=ON
+#          (a RelWithDebInfo/DEBUG_CUDA build aborts in production code before A2 runs: deviceAlloc size 0, see runs/A2b/diag_debugcuda)
 #   dp   : builds/A2b-dpacc DoublePrec_ACC=ON, compile relion_gpu_util + ml_optimiser objects only (A2 must be compiled out)
 set -euo pipefail
 T=/opt/relion-opt-tools/testbed
@@ -10,7 +11,7 @@ COMMON="-DCUDA=ON -DCUDA_ARCH=89 -DCMAKE_CUDA_COMPILER=/opt/cuda/current/bin/nvc
 for what in "$@"; do
 case $what in
 off)  B=$T/builds/A2b-off;  CFG="-DCMAKE_BUILD_TYPE=Benchmarking -DDoublePrec_ACC=OFF -DA2_BATCH=OFF"; TGT="--target refine refine_mpi" ;;
-diag) B=$T/builds/A2b-diag; CFG="-DCMAKE_BUILD_TYPE=RelWithDebInfo -DDoublePrec_ACC=OFF -DCustomAllocMemGuards=ON"; TGT="--target refine refine_mpi" ;;
+diag) B=$T/builds/A2b-diag; CFG="-DCMAKE_BUILD_TYPE=Benchmarking -DDoublePrec_ACC=OFF -DCustomAllocMemGuards=ON -DCMAKE_CXX_FLAGS=-DRELION_ALLOCATOR_LEAK_CHECK"; TGT="--target refine refine_mpi" ;;
 dp)   B=$T/builds/A2b-dpacc; CFG="-DCMAKE_BUILD_TYPE=Benchmarking -DDoublePrec_ACC=ON"; TGT="--target relion_gpu_util" ;;
 *) echo "unknown $what" >&2; exit 2 ;;
 esac

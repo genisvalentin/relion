@@ -1762,7 +1762,7 @@ void MlOptimiserMpi::expectation()
 					((MlDeviceBundle*)accDataBundles[i])->allocator->syncReadyEvents();
 					((MlDeviceBundle*)accDataBundles[i])->allocator->freeReadyAllocs();
 
-#if defined DEBUG_CUDA || defined DEBUG_HIP
+#if defined DEBUG_CUDA || defined DEBUG_HIP || defined RELION_ALLOCATOR_LEAK_CHECK   // leak check alone: -DRELION_ALLOCATOR_LEAK_CHECK
 					if (((MlDeviceBundle*) accDataBundles[i])->allocator->getNumberOfAllocs() != 0)
 					{
 						printf("DEBUG_ERROR: Non-zero allocation count encountered in custom allocator between iterations.\n");

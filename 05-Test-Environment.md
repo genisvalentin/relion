@@ -37,3 +37,64 @@ At the user's request, `/opt/relion-opt-tools` was cleaned from 98% to 72% full:
 ## Screening vs claims (2026-11-25)
 
 [[FIX-BG-L3]] run-to-run spread on the current head is low: identical-config arms within ~0.4% ([[EXP-J8]]). **Screen a change with 1–2 alternating pairs** using `tests/l3_pairs.sh` (branch `bench/harness`: env/thread arms on one build, relopt scoring, maps removed after scoring). Extend to ≥ 3 pairs only for a performance claim ([[POL-GATES]]) or when the screen is within the spread. Quality gates apply to every run.
+
+## Profiling: nsys and perf (2026-11-25)
+
+CPU sampling (perf, `nsys --sample`) and CUDA call stacks (`nsys --cudabacktrace`) work in the testbed sandbox once the host and container are set up as below. All four container settings are required; each one was found missing the hard way.
+
+### Host setup (one time, Podman on Ubuntu 26.04)
+
+1. **GPU through CDI:** `sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml`. Check with `podman run --rm --device nvidia.com/gpu=all --security-opt=label=disable <image> nvidia-smi -L`.
+2. **Container flags** (Hermes: `hermes --profile <profile> config set terminal.docker_extra_args '[...]'`; plain Podman: add them to `podman run`):
+
+   | Flag | Why |
+   |---|---|
+   | `--device nvidia.com/gpu=all`, `--security-opt=label=disable` | GPU in the container. `--gpus=all` silently does nothing under Podman. |
+   | `--cap-add=PERFMON` | Allows `perf_event_open`. It also bypasses `kernel.perf_event_paranoid`, so the host can stay at 4. |
+   | `--security-opt=seccomp=unconfined` | Podman's default seccomp profile blocks `perf_event_open` (EPERM) **even with PERFMON**. |
+   | `--security-opt=apparmor=unconfined` | Ubuntu 26.04 stacks a `crun` AppArmor profile that denies signals between container processes (`kill` → EACCES). nsys starts its target suspended and resumes it with a signal, so **every** `nsys profile` fails with `Failed to resume the process`. `label=disable` only affects SELinux. |
+
+   `SYS_PTRACE` is not needed. After changing the flags, restart Hermes completely (it reads the flags only at startup) and remove the old sandbox container so a new one is created.
+3. **Optional:** `sudo sysctl -w kernel.kptr_restrict=0` (kernel symbol addresses). Kernel frames still show as raw addresses in the sandbox; RELION's host time is in user space, so this does not matter here.
+4. **perf binary.** The sandbox image (Debian 13) has no perf, and the host's Ubuntu perf needs a newer glibc. Install Debian's perf from a throwaway container of the same image into the shared `/opt`, with its libraries and a wrapper:
+
+   ```bash
+   P=podman   # or the Hermes podman shim
+   IMG=nousresearch/hermes-sandbox:desktop
+   DEST=/opt/relion-opt-tools/perf
+   sudo rm -rf $DEST && sudo mkdir -p $DEST
+   $P run --rm -u 0 -v /opt:/opt $IMG bash -ec '
+     apt-get update -qq && apt-get install -y linux-perf | tail -2
+     BIN=/usr/bin/perf                      # trixie ships the ELF here, not perf_<ver>
+     D='"$DEST"'; mkdir -p $D/bin $D/lib
+     cp -L $BIN $D/bin/perf.real
+     ldd $BIN | awk "/=> \\//{print \$3}" | grep -vE "/(libc|libm|libpthread|libdl|librt|ld-linux)[.-]" | xargs -r -I{} cp -L {} $D/lib/
+     for x in /usr/libexec/perf-core /usr/lib/perf-core; do [ -d $x ] && cp -r $x $D/perf-core && break; done
+     printf "#!/bin/sh\nD=\$(dirname \"\$(readlink -f \"\$0\")\")/..\nLD_LIBRARY_PATH=\$D/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH} PERF_EXEC_PATH=\$D/perf-core exec \$D/bin/perf.real \"\$@\"\n" > $D/bin/perf
+     chmod +x $D/bin/perf && $D/bin/perf --version'
+   ```
+
+   Installed: perf 6.12.118 at `/opt/relion-opt-tools/perf/bin/perf`. An older perf than the kernel is fine for user-space sampling.
+
+### Preflight inside the sandbox (seconds; run before planning a profile)
+
+```bash
+grep -E "CapEff|Seccomp:" /proc/self/status   # Seccomp: 0; CapEff includes bit 38 (PERFMON), e.g. 00000040000000cb
+cat /proc/self/attr/current                    # must not show a stacked containers-default//&crun profile
+nvidia-smi -L                                  # GPU visible
+/opt/cuda/current/bin/nsys status -e           # "perf_event_open syscall available: OK", process-tree OK
+/opt/relion-opt-tools/perf/bin/perf --version
+```
+
+A sandbox reconfiguration can silently drop flags: if any line fails, fix the host rather than working around it.
+
+### Recipes
+
+- **nsys with CPU samples and CUDA call stacks:**
+  `nsys profile -t cuda,osrt --sample=process-tree --backtrace=fp --cpuctxsw=process-tree --cudabacktrace=all:0 -o <out> <cmd>`.
+  `--backtrace=dwarf` is reported unsupported in the sandbox and then disables all sampling; use `fp`. Export with `SQLITE_TMPDIR=<disk dir> nsys export -t sqlite …` (`/tmp` is a 512 MB tmpfs). The sqlite contains `SAMPLING_CALLCHAINS`, `SCHED_EVENTS` and `CUDA_CALLCHAINS` (runtime calls carry `callchainId`).
+- **Frame-pointer stacks need frame pointers:** build diagnostic RELION builds with `-fno-omit-frame-pointer` (host C++ and `-Xcompiler` for nvcc) and `-g` for file:line. Keep these builds out of timed comparisons.
+- **perf:** `/opt/relion-opt-tools/perf/bin/perf record -g -F 999 -o <out>/perf.data <cmd>`; `perf report -i … --stdio --no-children`.
+- **MPI:** wrap each rank (`RANK_WRAPPER="nsys profile … -o <dir>/r%q{OMPI_COMM_WORLD_RANK}"`) and set `TMPDIR` to disk. Tracing roughly doubles L3 wall time; profiles are diagnostic only, never timing evidence.
+- **nsys debug log** when a capture fails without a clear error: copy `/opt/nvidia/nsight-systems/2025.6.3/target-linux-x64/nvlog.config.template`, point its `$` line to a file, and run with `NVLOG_CONFIG_FILE=<copy>`. This is how the AppArmor `kill` → EACCES cause was found.
+- **Without sampling** (e.g. a host where the flags cannot be granted): the LD_PRELOAD copy/event census on `wp/I53-host-api` (`tests/cuda_copy_census.c`, `census_report.py --lines`) attributes CUDA call *counts* per source line at ~3% overhead.

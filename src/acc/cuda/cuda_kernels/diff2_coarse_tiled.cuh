@@ -51,8 +51,11 @@ inline int forcedKsplit() { static const int v = envInt("RELION_D2C_KSPLIT", 0);
 inline int checkMode() { static const int v = envInt("RELION_D2C_CHECK", 0); return v; }
 inline int dbgMode() { static const int v = envInt("RELION_D2C_DBG", 0); return v; }   // tuning only: 1 = skip projection, 2 = skip FMA loop
 
-// Scratch layout (in XFLOATs): [ img_t : float2[P][T] ][ fp : P ][ pxy : int P (x | y<<16) ][ Bt : T ]
-inline size_t scratchFloats(size_t T, size_t P) { return 2*T*P + 2*P + T + 8; }
+// Scratch layout (in XFLOATs): [ img_t : float2[P][T] ][ pxy : float2[P] (x, y as exact floats) ][ fp : P ][ Bt : T ]
+// pxy follows img_t (2*T*P floats, always even) so it is 8-byte aligned for any P. A3: float coordinates remove the
+// per-projection int16 unpack + I2F (XU pipe) chain that the v3 kernel stalled on; x, y are small integers, so
+// float(x) is exact and every projection is bitwise identical.
+inline size_t scratchFloats(size_t T, size_t P) { return 2*T*P + 3*P + T + 8; }
 
 // Geometry of the last tiled launch issued by this host thread (I21 capture/replay provenance).
 struct LaunchRecord { int cfg = -1, grid_x = 0, grid_y = 0, grid_z = 0, threads = 0, cps = 0, blocks_per_sm = 0, num_sms = 0; };
@@ -73,7 +76,7 @@ __global__ void __launch_bounds__(128) prep_kernel(
 		float2 *__restrict__ img_t,
 		XFLOAT *__restrict__ fp,
 		XFLOAT *__restrict__ Bt,
-		int *__restrict__ pxy,
+		float2 *__restrict__ pxy,
 		int T, int P, int imgX, int imgY, int maxR)
 {
 	int p = blockIdx.x * blockDim.x + threadIdx.x;
@@ -91,7 +94,7 @@ __global__ void __launch_bounds__(128) prep_kernel(
 		c2 = g_corr[p] / 2;
 		f = EXPANDED ? g_corr[p] : sqrtf(c2);
 		fp[p] = EXPANDED ? c2 : f;
-		pxy[p] = (x & 0xffff) | (y << 16);
+		pxy[p] = make_float2((XFLOAT)x, (XFLOAT)y);
 	}
 	for (int t = 0; t < T; t++)
 	{
@@ -121,23 +124,27 @@ __global__ void __launch_bounds__(128) prep_kernel(
  * the Hermitian-conjugate case is handled with a sign factor instead of an if/else, so a warp issues 2 instead of
  * 4 (predicated) texture instructions per projection. Results are bitwise identical (negation is exact).
  */
-__device__ __forceinline__ void project3D_bf(const AccProjectorKernel &pk, int x, int y,
-		XFLOAT e0, XFLOAT e1, XFLOAT e3, XFLOAT e4, XFLOAT e6, XFLOAT e7, XFLOAT &real, XFLOAT &imag)
+// A3: deferred form. Returns the raw texture value and the Hermitian sign without consuming the fetch, so a
+// software-pipelined caller can apply imag = sg * raw.y after independent work (the v3 kernel stalled ~30% of its
+// samples on that multiply issued right behind the TEX). real = raw.x, imag = sg * raw.y is exactly what
+// project3D_bf computes: outside the radius raw = (0, 0) and sg = 1, giving +0 for both.
+__device__ __forceinline__ void project3D_bf_deferred(const AccProjectorKernel &pk, XFLOAT fx, XFLOAT fy,
+		XFLOAT e0, XFLOAT e1, XFLOAT e3, XFLOAT e4, XFLOAT e6, XFLOAT e7, float2 &raw, XFLOAT &sg)
 {
+	raw = make_float2((XFLOAT)0, (XFLOAT)0);
+	sg = (XFLOAT)1;
 #ifdef PROJECTOR_NO_TEXTURES
-	pk.project3Dmodel(x, y, e0, e1, e3, e4, e6, e7, real, imag);
+	pk.project3Dmodel((int)fx, (int)fy, e0, e1, e3, e4, e6, e7, raw.x, raw.y);
 #else
 	// explicit rounding/contraction (instead of leaving FMA contraction to the compiler, which may choose
 	// differently per kernel): r2 is truncated to int and texture weights are quantised, so 1-ulp coordinate
 	// differences can change results; this order reproduces the original kernel's SASS.
-	const XFLOAT fx = (XFLOAT)x, fy = (XFLOAT)y;
+	// fx, fy are integer-valued pixel coordinates (exact in XFLOAT).
 	XFLOAT xp = __fmul_rn(__fmaf_rn(e0, fx, __fmul_rn(e1, fy)), pk.padding_factor);
 	XFLOAT yp = __fmul_rn(__fmaf_rn(e3, fx, __fmul_rn(e4, fy)), pk.padding_factor);
 	XFLOAT zp = __fmul_rn(__fmaf_rn(e6, fx, __fmul_rn(e7, fy)), pk.padding_factor);
 	int r2 = D2C_R2_VARIANT ? (int)__fmaf_rn(zp, zp, __fmaf_rn(xp, xp, __fmul_rn(yp, yp)))
 	                        : (int)__fmaf_rn(zp, zp, __fmaf_rn(yp, yp, __fmul_rn(xp, xp)));
-	real = (XFLOAT)0;
-	imag = (XFLOAT)0;
 	if (r2 <= pk.maxR2_padded)
 	{
 		XFLOAT sgn = (xp < 0) ? (XFLOAT)-1 : (XFLOAT)1;
@@ -146,19 +153,32 @@ __device__ __forceinline__ void project3D_bf(const AccProjectorKernel &pk, int x
 		zp *= sgn;
 		yp -= pk.mdlInitY;
 		zp -= pk.mdlInitZ;
+		sg = sgn;
 		if (pk.mdlCplx)
-		{   // one float2 fetch; bitwise identical to the two float fetches (same filter weights per channel)
-			float2 v = tex3D<float2>(pk.mdlCplx, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
-			real = v.x;
-			imag = sgn * v.y;
-		}
+			// one float2 fetch; bitwise identical to the two float fetches (same filter weights per channel)
+			raw = tex3D<float2>(pk.mdlCplx, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
 		else
 		{
-			real =       tex3D<XFLOAT>(pk.mdlReal, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
-			imag = sgn * tex3D<XFLOAT>(pk.mdlImag, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+			raw.x = tex3D<XFLOAT>(pk.mdlReal, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+			raw.y = tex3D<XFLOAT>(pk.mdlImag, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
 		}
 	}
 #endif
+}
+
+__device__ __forceinline__ void project3D_bf(const AccProjectorKernel &pk, XFLOAT fx, XFLOAT fy,
+		XFLOAT e0, XFLOAT e1, XFLOAT e3, XFLOAT e4, XFLOAT e6, XFLOAT e7, XFLOAT &real, XFLOAT &imag)
+{
+	float2 raw; XFLOAT sg;
+	project3D_bf_deferred(pk, fx, fy, e0, e1, e3, e4, e6, e7, raw, sg);
+	real = raw.x;
+	imag = sg * raw.y;
+}
+
+__device__ __forceinline__ void project3D_bf(const AccProjectorKernel &pk, int x, int y,
+		XFLOAT e0, XFLOAT e1, XFLOAT e3, XFLOAT e4, XFLOAT e6, XFLOAT e7, XFLOAT &real, XFLOAT &imag)
+{
+	project3D_bf(pk, (XFLOAT)x, (XFLOAT)y, e0, e1, e3, e4, e6, e7, real, imag);
 }
 
 /*
@@ -401,7 +421,7 @@ __global__ void __launch_bounds__(TO*TT*G) diff2_coarse_v3_kernel(
 		const float2 *__restrict__ img_t,
 		const XFLOAT *__restrict__ fp,
 		const XFLOAT *__restrict__ Bt,
-		const int *__restrict__ pxy,
+		const float2 *__restrict__ pxy,
 		AccProjectorKernel projector,
 		XFLOAT *__restrict__ g_diff2s,
 		int O, int T, int P, int chunks_per_split, int dbg)
@@ -460,6 +480,7 @@ __global__ void __launch_bounds__(TO*TT*G) diff2_coarse_v3_kernel(
 	const int pend = min(P, pbeg + chunks_per_split * SPC);
 
 	float2 pre[NPROJ];
+	XFLOAT psg[NPROJ];
 	float2 pim[NIMG];
 
 	const int pq = tid & 7;
@@ -474,15 +495,13 @@ __global__ void __launch_bounds__(TO*TT*G) diff2_coarse_v3_kernel(
 		{
 			int pl = (mg_me * NPROJ + q) * 8 + pq;
 			int p = pc + pl;
-			XFLOAT re = 0.f, im = 0.f;
+			pre[q] = make_float2(0.f, 0.f);
+			psg[q] = 1.f;
 			if (o_ok && p < pend)
 			{
-				int xy = pxy[p];
-				int x = (short)(xy & 0xffff);
-				int y = xy >> 16;
-				project3D_bf(projector, x, y, me0, me1, me2, me3, me4, me5, re, im);
+				const float2 c = pxy[p];
+				project3D_bf_deferred(projector, c.x, c.y, me0, me1, me2, me3, me4, me5, pre[q], psg[q]);
 			}
-			pre[q] = make_float2(re, im);
 		}
 #pragma unroll
 		for (int q = 0; q < NIMG; q++)
@@ -504,7 +523,7 @@ __global__ void __launch_bounds__(TO*TT*G) diff2_coarse_v3_kernel(
 			int pl = (mg_me * NPROJ + q) * 8 + pq;
 			int p = pc + pl;
 			XFLOAT f = (p < pend) ? fp[p] : (XFLOAT)0;
-			float2 v = pre[q];
+			float2 v = make_float2(pre[q].x, psg[q] * pre[q].y);   // deferred Hermitian sign (see project3D_bf_deferred)
 			if (EXPANDED)
 				s_w[pl * OBP + ol_me] = f * (v.x * v.x + v.y * v.y);
 			else
@@ -668,14 +687,14 @@ template<int V, int RO, int RT, int TO, int TT, int PC, int G, bool EXPANDED> st
 template<int RO, int RT, int TO, int TT, int PC, int G, bool EXPANDED> struct KSel<0, RO, RT, TO, TT, PC, G, EXPANDED>
 {
 	static constexpr auto fn = diff2_coarse_tiled_kernel<RO, RT, TO, TT, PC, G, EXPANDED>;
-	static void launch(dim3 grid, int nt, cudaStream_t st, const XFLOAT *e, const float2 *it, const XFLOAT *fp, const XFLOAT *Bt, const int *pxy,
+	static void launch(dim3 grid, int nt, cudaStream_t st, const XFLOAT *e, const float2 *it, const XFLOAT *fp, const XFLOAT *Bt, const float2 *pxy,
 			AccProjectorKernel &pk, XFLOAT *d, int O, int T, int P, int cps, int dbg)
 	{ fn<<<grid, nt, 0, st>>>(e, it, fp, Bt, pk, d, O, T, P, cps, dbg); }
 };
 template<int RO, int RT, int TO, int TT, int PC, int G, bool EXPANDED> struct KSel<2, RO, RT, TO, TT, PC, G, EXPANDED>
 {
 	static constexpr auto fn = diff2_coarse_v3_kernel<RO, RT, TO, TT, PC, G, EXPANDED>;
-	static void launch(dim3 grid, int nt, cudaStream_t st, const XFLOAT *e, const float2 *it, const XFLOAT *fp, const XFLOAT *Bt, const int *pxy,
+	static void launch(dim3 grid, int nt, cudaStream_t st, const XFLOAT *e, const float2 *it, const XFLOAT *fp, const XFLOAT *Bt, const float2 *pxy,
 			AccProjectorKernel &pk, XFLOAT *d, int O, int T, int P, int cps, int dbg)
 	{ fn<<<grid, nt, 0, st>>>(e, it, fp, Bt, pxy, pk, d, O, T, P, cps, dbg); }
 };
@@ -694,7 +713,7 @@ inline int numSMs()
 }
 
 template<int RO, int RT, int TO, int TT, int PC, int G, int PIPE, bool EXPANDED>
-void launchCfg(const XFLOAT *eulers, const float2 *img_t, const XFLOAT *fp, const XFLOAT *Bt, const int *pxy,
+void launchCfg(const XFLOAT *eulers, const float2 *img_t, const XFLOAT *fp, const XFLOAT *Bt, const float2 *pxy,
 		AccProjectorKernel &projector, XFLOAT *diff2s, int O, int T, int P, cudaStream_t stream)
 {
 	constexpr int NT = TO * TT * G, OB = TO * RO, TB = TT * RT, SPC = PC * G;
@@ -729,7 +748,7 @@ void launchCfg(const XFLOAT *eulers, const float2 *img_t, const XFLOAT *fp, cons
 }
 
 template<bool EXPANDED>
-void launchAll(int cfg, const XFLOAT *eulers, const float2 *img_t, const XFLOAT *fp, const XFLOAT *Bt, const int *pxy,
+void launchAll(int cfg, const XFLOAT *eulers, const float2 *img_t, const XFLOAT *fp, const XFLOAT *Bt, const float2 *pxy,
 		AccProjectorKernel &projector, XFLOAT *diff2s, int O, int T, int P, cudaStream_t stream)
 {
 	if (cfg < 0)
@@ -784,9 +803,9 @@ inline void prepare(XFLOAT *scratch, const XFLOAT *trans_x, const XFLOAT *trans_
 		int T, int P, const AccProjectorKernel &projector, cudaStream_t stream, bool expanded)
 {
 	float2 *img_t = reinterpret_cast<float2 *>(scratch);
-	XFLOAT *fp = scratch + 2 * (size_t)T * P;
-	int *pxy = reinterpret_cast<int *>(fp + P);
-	XFLOAT *Bt = fp + 2 * (size_t)P;
+	float2 *pxy = reinterpret_cast<float2 *>(scratch + 2 * (size_t)T * P);
+	XFLOAT *fp = scratch + 2 * (size_t)T * P + 2 * (size_t)P;
+	XFLOAT *Bt = fp + (size_t)P;
 	int blocks = (P + 127) / 128;
 	if (expanded)
 	{
@@ -823,9 +842,9 @@ inline bool run(XFLOAT *scratch, AccProjectorKernel &projector,
 	int O = (int)orientation_num, T = (int)translation_num, P = (int)image_size;
 	prepare(scratch, trans_x, trans_y, Fimg_real, Fimg_imag, corr_img, T, P, projector, stream, expanded);
 	const float2 *img_t = reinterpret_cast<const float2 *>(scratch);
-	const XFLOAT *fp = scratch + 2 * (size_t)T * P;
-	const int *pxy = reinterpret_cast<const int *>(fp + P);
-	const XFLOAT *Bt = fp + 2 * (size_t)P;
+	const float2 *pxy = reinterpret_cast<const float2 *>(scratch + 2 * (size_t)T * P);
+	const XFLOAT *fp = scratch + 2 * (size_t)T * P + 2 * (size_t)P;
+	const XFLOAT *Bt = fp + (size_t)P;
 	if (expanded)
 		launchAll<true>(forcedCfg(), eulers, img_t, fp, Bt, pxy, projector, diff2s, O, T, P, stream);
 	else

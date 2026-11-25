@@ -107,3 +107,9 @@ Earlier tools (census, profilers) are on `wp/I53-host-api` @ `d3a3a03f`.
 Re-profile the merged head before choosing.
 <!-- relopt:end slice1 -->
 
+<!-- relopt:begin slice2 -->
+**Slice 2 parked (2026-11-25):** `min_diff2` fold plus device fine max ([[EXP-Q5B-S2]]). Parity and engagement pass (−2 blocking copies per particle), but the L3 screen was within spread (median −0.45%, 2 pairs). Branch kept: `wp/Q5b-s2-scalars` @ `064384c5`.
+
+**Next:** rank the remaining sites by measured host *wait*, not counts. In particular, test whether the image normalise/transform round trip (:527/:703) and the `spectrumAndXi2` readback block on in-flight GPU work. G3's remaining cost is the GPU-bound coarse scorer ([[A3-SINGLE]] territory).
+<!-- relopt:end slice2 -->
+

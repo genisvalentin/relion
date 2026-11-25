@@ -20,15 +20,18 @@ cmake --build "$B" --target refine refine_mpi --parallel 12
 $NVCC -std=c++17 -O2 --generate-code=arch=compute_89,code=[compute_89,sm_89] --default-stream per-thread \
     -Xcompiler -fopenmp -DACC_CPU=1 -DACC_CUDA=2 -DACC_HIP=3 -DHAVE_SINCOS -D_CUDA_ENABLED \
     -I"$S" -I"$B" "$S/tests/i21_replay.cu" -o "$B/bin/i21_replay"
+$NVCC -std=c++17 -O2 --generate-code=arch=compute_89,code=[compute_89,sm_89] --default-stream per-thread \
+    -Xcompiler -fopenmp -DACC_CPU=1 -DACC_CUDA=2 -DACC_HIP=3 -DHAVE_SINCOS -D_CUDA_ENABLED \
+    -I"$S" -I"$B" "$S/tests/i23_edge.cu" -o "$B/bin/i23_edge"
 c++ -std=c++17 -O2 -Wall -Wextra -Werror -I"$S" "$S/tests/i21_capture_format_test.cpp" -o "$B/bin/i21_capture_format_test"
 "$B/bin/i21_capture_format_test"
 } > "$R/build.log" 2>&1
 grep -Fq -- '-D_CUDA_ENABLED' "$B/src/apps/CMakeFiles/relion_gpu_util.dir/flags.make"
 grep -Fq -- '-O3' "$B/src/apps/CMakeFiles/relion_gpu_util.dir/flags.make"  # I54: host -O3 must come from the CMake default
-for e in relion_refine relion_refine_mpi i21_replay; do
+for e in relion_refine relion_refine_mpi i21_replay i23_edge; do
     $(dirname $NVCC)/cuobjdump --list-elf "$B/bin/$e" > "$R/cubins-$e.txt"
     grep -Fq sm_89.cubin "$R/cubins-$e.txt"
 done
-sha256sum "$B/bin/relion_refine" "$B/bin/relion_refine_mpi" "$B/bin/i21_replay" > "$R/executables.sha256"
+sha256sum "$B/bin/relion_refine" "$B/bin/relion_refine_mpi" "$B/bin/i21_replay" "$B/bin/i23_edge" > "$R/executables.sha256"
 printf '%s\n' "$SHA" > "$R/source.sha"
 printf 'NATIVE_PASS %s\n' "$SHA" | tee "$R/native.pass"

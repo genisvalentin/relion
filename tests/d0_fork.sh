@@ -6,7 +6,8 @@
 set -euo pipefail
 T=/opt/relion-opt-tools/testbed; S=$(realpath "$(dirname "${BASH_SOURCE[0]}")")
 B=$1; REF=$2; C=$3; shift 3
-MASK=/workspace/projects/RELION-opt/benchmark-dataset/PrecalculatedResults/MaskCreate/job020/mask.mrc
+MASK=${MASK:-/workspace/projects/RELION-opt/benchmark-dataset/PrecalculatedResults/MaskCreate/job020/mask.mrc}; ANGPIX=${ANGPIX:-1.244}
+FIXTURE=${FIXTURE:-L3.sh}; POSTPROC=${POSTPROC:-postproc.sh}  # HA-50K: FIXTURE=HA50K.sh POSTPROC=postproc_ha50k.sh MASK=... ANGPIX=1.31
 mkdir -p "$C"
 for spec in "$@"; do
     name=${spec%%:*}; envs=${spec#*:}; D=$C/$name
@@ -17,11 +18,11 @@ for spec in "$@"; do
         IFS=',' read -ra kv <<< "$envs"; for x in "${kv[@]}"; do [[ -n $x ]] && export "$x"; done
         unset GPU_LOCK_ALLOW_BUSY
         cd /tmp && flock /tmp/relion-opt-build-or-bench.lock "$T/gpu_lock.sh" env RELION_BIN=$T/$B/bin OUTDIR=$D/run TMPDIR=$D/tmp \
-            OPENBLAS_NUM_THREADS=1 LD_LIBRARY_PATH=/opt/cuda/current/lib64 bash "$T/fixtures/L3.sh"
+            OPENBLAS_NUM_THREADS=1 LD_LIBRARY_PATH=/opt/cuda/current/lib64 bash "$T/fixtures/$FIXTURE"
     ) > "$D/run.log" 2>&1
     grep -q "EXIT_CODE 0" "$D/run.log"
-    python3 "$S/d0_inventory.py" "$D/run" "$D/inventory" --mask "$MASK" --angpix 1.244 --run-log "$D/run.log" --jobs 10 > /dev/null
-    bash "$T/tools/postproc.sh" "$D/run" > "$D/postproc.txt"
+    python3 "$S/d0_inventory.py" "$D/run" "$D/inventory" --mask "$MASK" --angpix "$ANGPIX" --run-log "$D/run.log" --jobs 10 > /dev/null
+    bash "$T/tools/$POSTPROC" "$D/run" > "$D/postproc.txt"
     python3 - "$REF" "$D/run" "$name" <<'E' | tee -a "$C/summary.md"
 import sys, json
 sys.path.insert(0, '/workspace/projects/RELION-opt/RELION-CUDA-Development/tools')

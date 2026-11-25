@@ -477,7 +477,7 @@ void stageA(MlClass *myInstance, Member &m, int thread_id, AccPtrFactory ptrFact
 
 	m.gemmCapable = m.d2c_scratch.getSize() > 0 && d2c_tiled::impl() == 1 && !d2c_tiled::dbgMode() && !d2c_tiled::checkMode();
 	for (int iclass : classes)
-		if (accMLO->bundle->projectors[iclass].mdlZ == 0)
+		if (makeProjKernel(accMLO, m, iclass).mdlZ == 0)
 			m.gemmCapable = false;
 	if (!m.gemmCapable)
 	{

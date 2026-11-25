@@ -96,3 +96,14 @@ The filter count stays because cub needs a host `num_items`.
 Earlier tools (census, profilers) are on `wp/I53-host-api` @ `d3a3a03f`.
 <!-- relopt:end status -->
 
+<!-- relopt:begin slice1 -->
+**Slice 1 merged (2026-11-25):** fused significance finalisation, [[EXP-Q5B-S1]]. Per particle it removes 6 D2H and 2 H2D copies plus their syncs. [[FIX-BG-L3]] **−3.34% wall vs v2** (3 cross-binary pairs, range −3.25 to −3.85%), quality strict-pass. `opt/int3` @ `0542a97a`; opt-out `RELION_SIGFINAL=0`.
+
+**Next slice candidates**, from [[EXP-Q5B-PROF]], each with a written design in `testbed/reports/Q5-sync-inventory.md`:
+- Q5-6 dead/duplicate transfers;
+- Q5-8 batched end-of-particle transfers, including the `storeWeightedSums` readback (82 µs traced per particle, the largest single CUDA cost);
+- allocator traffic (12.5% of samples).
+
+Re-profile the merged head before choosing.
+<!-- relopt:end slice1 -->
+

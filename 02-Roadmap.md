@@ -6,7 +6,7 @@ Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely b
 
 ## Now — cut per-particle host CUDA call overhead ([[Q5b]])
 
-[[EXP-P1]] shows the head is **host-bound** on [[FIX-BG-L3]]: the GPU is busy ~14% per follower, and the coarse scorer is only ~25% of kernel time. Faster kernels therefore move wall time little, while the per-particle CUDA call volume dominates. [[EXP-I53-BENCH]] sizes it: the tiny pageable copies cost ~9% of a pass and the allocator events ~3%; pinning is counterproductive. [[EXP-J8]]: more host threads don't help. [[Q5b]] (merged with I53) owns the work: pack the tiny copies first, then the allocator.
+[[EXP-P1]] shows the head is **host-bound** on [[FIX-BG-L3]]: the GPU is busy ~14% per follower, and the coarse scorer is only ~25% of kernel time. Faster kernels therefore move wall time little, while the per-particle CUDA call volume dominates. [[EXP-I53-BENCH]] sizes it: the tiny pageable copies cost ~9% of a pass and the allocator events ~3%; pinning is counterproductive. [[EXP-J8]]: more host threads don't help. [[Q5b]] (merged with I53) owns the work. **Slice 1 (fused significance finalisation) is merged: −3.34% on L3 vs v2** ([[EXP-Q5B-S1]]). Next: re-profile the merged head ([[EXP-Q5B-PROF]] method) and take the next costliest site: end-of-particle readbacks, dead transfers, the allocator.
 
 [[Q6]] is resolved for now: [[I52]] is merged **opt-in** ([[EXP-I52]]); a default change is parked.
 

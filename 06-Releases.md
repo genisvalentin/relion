@@ -22,7 +22,9 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 ## Unreleased
 
-Nothing merged after v2 yet.
+Merged into `opt/int3` after v2, not yet tagged:
+
+- **Fused significance finalisation (default on, [[Q5b]] slice 1).** Each particle's coarse and fine significance scalars (sum of weights, threshold, significant weight, best orientation) are now computed on the GPU and read back once per pass, instead of through several separate blocking transfers. Measured on beta-gal L3: **−3.34% wall time vs v2** (3 alternating cross-binary pairs, −3.25 to −3.85%), with quality within the strict FSC limits. Disable with `RELION_SIGFINAL=0`. Evidence: [[EXP-Q5B-S1]]. Commit `0542a97a`.
 
 ---
 

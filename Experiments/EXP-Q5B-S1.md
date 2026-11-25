@@ -4,16 +4,17 @@ id: "EXP-Q5B-S1"
 title: "Q5b slice 1: fused significance finalisation (parity, engagement, L3 screen)"
 issues: ["[[Q5b]]"]
 kind: "comparison"
-test_layer: "L2"
-fixture_id: "FIX-BG-L2"
+test_layer: "L3"
+fixture_id: "FIX-BG-L3"
 policy_id: "POL-GATES"
 execution_state: "planned"
-quality_verdict: "pending"
-performance_verdict: "pending"
+quality_verdict: "pass"
+performance_verdict: "gain"
 provenance: "measured"
 source_shas: ["8abcd77f813ddf14c3e6f3acd19bef328e96527d"]
 harness_shas: []
 artifact_paths: ["runs/Q5b/build", "runs/Q5b/parity-1", "runs/Q5b/calls-1", "runs/Q5b/l3-screen-1", "runs/Q5b/l3-qualify-1", "runs/Q5b/l3-vs-v2-1"]
+paired_n: 3
 ---
 
 # Q5b slice 1: fused significance finalisation (parity, engagement, L3 screen)
@@ -52,7 +53,11 @@ The size is uncertain. Pair 2's control (244.2 s) is ~8 s slower than the other 
 
 **Gate 5 (same-binary qualification, 3 pairs): faster in all pairs, quality pass.** Wall −2.05/−3.78/−5.27% (median **−3.78%**), matched E-step −2.58/−4.62/−6.06%; strict-pass, max |Δ0.143| 0.0005 Å. Across all 5 same-binary pairs the sign is negative every time.
 
-**Caveat, checked next.** The fused-path arms are tight (233.6–236.4 s), while the switched-off arms vary 236.1–246.6 s and are slower than historical v2 runs (234–235 s). Either the original path's extra blocking syncs expose it to host jitter (a genuine effect), or the off path in this binary is slower than v2 (an artifact). Since the claim must be new default vs v2 default, a cross-binary run follows: `runs/Q5b/l3-vs-v2-1`, 3 pairs, `builds/I52` vs `builds/Q5b`, harness `68e86aec`.
+**Caveat, checked next.** The fused-path arms are tight (233.6–236.4 s), while the switched-off arms vary 236.1–246.6 s and are slower than historical v2 runs (234–235 s). Either the original path's extra blocking syncs expose it to host jitter (a genuine effect), or the off path in this binary is slower than v2 (an artifact). Since the claim must be new default vs v2 default, a cross-binary run follows: `runs/Q5b/l3-vs-v2-1`, 3 pairs, `builds/I52` vs `builds/Q5b`, harness `68e86aec` (setup fix `14535100`).
+
+**Cross-binary qualification vs v2 (3 pairs): PASS, gain established.** v2 `builds/I52` (source `589e29a5`, `src/` identical to tag `relion-opt-v2`) vs new default `builds/Q5b` (`8abcd77f`): wall **−3.25/−3.85/−3.34%, median −3.34%**, same sign in all pairs, both orders; matched E-step −2.42/−4.34/−4.12%. Every arm is strict-pass at 0.10 Å against its control and the pinned reference (max |Δ0.143| 0.0031 Å, |Δ0.5| 0.0011 Å). The v2 arms (233.5–239.8 s) match historical v2, so the gain is real, not an artifact of the switched-off path.
+
+**Decision: merged as default** into `opt/int3` (fast-forward to `0542a97a`) under [[POL-INTEGRATION]]: correctness gates pass, the same-binary fallback is `RELION_SIGFINAL=0`, and the qualified tree is exactly the merged tree. Scope: CUDA builds; HIP/SYCL/CPU unchanged. Not yet in a release ([[06-Releases]] Unreleased).
 
 <!-- relopt:begin parity -->
 | regime | ang p95 (°) | frac >1° | shift max (Å) | |Δpmax| max | |ΔLL| max | nr-sig ratio min/max | map FSC min | verdict |
@@ -92,4 +97,18 @@ Fixture `FIX-BG-L3`; control **off**, candidate **on**; pinned reference `/opt/r
 - **Quality:** all pairs pass 0.10 Å: yes; strict: yes; max |Δ0.143| 0.0005 Å, max |Δ0.5| 0.0004 Å.
 - **Pinned reference:** every arm passes 0.10 Å vs pinned: yes.
 <!-- relopt:end qualify -->
+
+<!-- relopt:begin vs-v2 -->
+Fixture `FIX-BG-L3`; control **v2**, candidate **q5b**; pinned reference `/opt/relion-opt-tools/testbed/runs/L3/baseline_pad1`.
+
+| Pair | First | Control wall (s) | Candidate wall (s) | Δ wall | Expectations (ctl/cand) | Matched E-step Δ | FSC vs control (Δ0.143 / Δ0.5 Å) | 0.10 Å | strict |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | v2 | 239.8 | 232.0 | -3.25% | 21/21 | -2.42% (21 it) | -0.0031 / -0.0011 | PASS | PASS |
+| 2 | q5b | 233.9 | 224.9 | -3.85% | 21/21 | -4.34% (21 it) | +0.0017 / +0.0000 | PASS | PASS |
+| 3 | v2 | 233.5 | 225.7 | -3.34% | 21/21 | -4.12% (21 it) | +0.0001 / +0.0003 | PASS | PASS |
+
+- **Wall:** n = 3, median -3.34%, range -3.85% to -3.25%; same sign in all pairs: yes; order balanced: yes.
+- **Quality:** all pairs pass 0.10 Å: yes; strict: yes; max |Δ0.143| 0.0031 Å, max |Δ0.5| 0.0011 Å.
+- **Pinned reference:** every arm passes 0.10 Å vs pinned: yes.
+<!-- relopt:end vs-v2 -->
 

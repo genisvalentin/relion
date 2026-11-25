@@ -2,6 +2,6 @@
 
 Imported results are prior records, not new validation. A positive scientific gate is not a wall gain or release approval; a negative run may still close a question. Compare only matching fixture/regime, protocol, and accounting class. An empty metric means not represented as a comparable scalar; see the evidence note and its receipt. Historical incomplete provenance is explicit.
 
-**Fast paths:** [[EXP-Q6-BG]] vs [[EXP-Q6-RIB]] vs [[EXP-Q6-GRID]]; [[EXP-Q5-CORRECT]]; [[EXP-T1-ACCURACY]]; [[EXP-S-COMBINED]], [[EXP-S1-RIB]], [[EXP-S2-RIB]]; [[06-Releases#v1 — relion-opt-v1|REL-v1]].
+**Fast paths:** [[EXP-Q5B-S1]] (−3.34% vs v2); [[EXP-Q6-BG]] vs [[EXP-Q6-RIB]] vs [[EXP-Q6-GRID]]; [[EXP-Q5-CORRECT]]; [[EXP-T1-ACCURACY]]; [[EXP-S-COMBINED]], [[EXP-S1-RIB]], [[EXP-S2-RIB]]; [[06-Releases#v1 — relion-opt-v1|REL-v1]].
 
 ![[Experiments.base]]

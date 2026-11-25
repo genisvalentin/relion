@@ -72,16 +72,27 @@ Allocator alternative: keep pending deferred frees in their own list, recorded u
 No new decision in this migration. See linked reports, if any, for existing limitations.
 
 <!-- relopt:begin evidence-links -->
-Evidence: [[EXP-P1]]
+Evidence: [[EXP-P1]] · [[EXP-Q5B-PROF]]
 <!-- relopt:end evidence-links -->
 
 <!-- relopt:begin status -->
-**Status (2026-11-25): paused at the user's request**; they will enable perf and nsys backtraces in the container.
+**Status (2026-11-25): resumed** after profiling was enabled. [[EXP-Q5B-PROF]] (line-level CPU sampling + CUDA call stacks, L5) selects slice 1.
 
-State to resume from:
-- **Census tool:** `wp/I53-host-api` @ `dea685ea`: LD_PRELOAD shim `tests/cuda_copy_census.c`, resolver `tests/census_report.py` (`--lines` gives file:line on `-g` builds), runner `tests/census_l3.sh`, debug-info build script `tests/build_debuginfo.sh`.
-- **`runs/I53/census-1`** (`builds/I52`, function-level): per particle-pass 21.5 tiny H2D, 14.9 tiny D2H and 79 event records. Main sources: AccPtr destructors in the coarse path (45.7 event records), `storeWeightedSums` uploads (13.2 tiny; some are image-sized arrays that are only tiny at small `current_size`), and `getFourierTransformsAndCtfs` readbacks (8.6 tiny). Inlining makes this attribution approximate: `runs/I53/census-1/census-report.md`.
-- **`runs/I53/census-2`**: collected on the debug-info build `builds/I52-g` (src = tested I52), **not yet resolved**. Run `census_report.py census --passes 47859 --lines` (drop the leader's near-empty TSV).
-- **With perf and nsys backtraces available:** attribute host time (not just call counts) per call site, then pick the first packing slice. No RELION code has been changed for Q5b yet.
+**Slice 1 — fused significance finalisation (design Q5-5 in `testbed/reports/Q5-sync-inventory.md`, never implemented).** Per pass, replace the chain of blocking scalar readbacks in `convertAllSquaredDifferencesToWeights`:
+- **Coarse pass:** `sum_weight`, threshold index, significant weight and the unused coarse argmax. Compute them with small device kernels and read back one struct, together with the existing `Mcoarse_significant` copy and its sync.
+- **Fine pass:** the same, plus argmax on the device, covered by the existing fine sync.
+
+The filter count stays because cub needs a host `num_items`.
+- **Expected:** −8 syncs, −6 D2H, −2 H2D per particle; numerics bitwise (same scan, same `__dmul_rn` threshold product, same argmax).
+- **Branch:** `wp/Q5b-sigfinal` from `opt/int3` @ `c1424c86` (v2). Same-binary control: `RELION_SIGFINAL=0` selects the original path.
+- **Gates, in order:**
+  1. native build;
+  2. L2 bitwise: identical `run_it001_data.star` and model files for switch on vs off, on L5, G3, L4 and G2;
+  3. untraced census showing the call reduction;
+  4. [[FIX-BG-L3]] screen of 1–2 pairs (on vs off), FSC gate;
+  5. ≥ 3 pairs before any claim ([[POL-GATES]]).
+- **Stop** if parity fails, or if the screen is within the ~0.4% spread (record as no established gain).
+
+Earlier tools (census, profilers) are on `wp/I53-host-api` @ `d3a3a03f`.
 <!-- relopt:end status -->
 

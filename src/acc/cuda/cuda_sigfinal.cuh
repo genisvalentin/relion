@@ -113,4 +113,22 @@ static void sigfinalOverThreshold(AccPtr<T> &data, AccPtr<bool> &passed, const S
 	LAUNCH_HANDLE_ERROR(cudaGetLastError());
 }
 
+
+// ---- Q5b slice 2: remaining per-particle scalar readbacks.
+// RELION_SCALAR_BATCH=0 selects the original code in the same binary.
+static inline bool scalarBatchEnabled()
+{
+	static const bool on = []() {
+		const char *e = std::getenv("RELION_SCALAR_BATCH");
+		return !(e != NULL && std::strcmp(e, "0") == 0);
+	}();
+	return on;
+}
+
+// Same arithmetic as cuda_kernel_update_min_diff2_byval, with the maximum read from device memory.
+__global__ void cuda_kernel_update_min_diff2_ptr(const XFLOAT *wmax, double *min_diff2)
+{
+	*min_diff2 += (double)((XFLOAT)50 - *wmax);
+}
+
 #endif

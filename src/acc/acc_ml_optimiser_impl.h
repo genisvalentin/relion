@@ -2495,6 +2495,15 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
 #endif
 
             XFLOAT weights_max = std::numeric_limits<XFLOAT>::lowest();
+#ifdef _CUDA_ENABLED
+            // Q5b slice 2: with a single active class (every 3D auto-refine) the maximum stays on the device and the
+            // exponentiation and min_diff2 update read it there, so no blocking readback is needed.
+            int nr_active_fine_classes = 0;
+            for (unsigned long exp_iclass = sp.iclass_min; exp_iclass <= sp.iclass_max; exp_iclass++)
+                if ((baseMLO->mymodel.pdf_class[exp_iclass] > 0.) && (FPCMasks[exp_iclass].weightNum > 0))
+                    nr_active_fine_classes++;
+            const bool fine_max_on_device = scalarBatchEnabled() && nr_active_fine_classes == 1;
+#endif
 
             for (unsigned long exp_iclass = sp.iclass_min; exp_iclass <= sp.iclass_max; exp_iclass++) // TODO could use classStreams
             {
@@ -2545,10 +2554,17 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
                             FPCMasks[exp_iclass].jobNum,
                             accMLO->classStreams[exp_iclass]);
 
+#ifdef _CUDA_ENABLED
+                    if (fine_max_on_device)
+                        AccUtilities::maxToDevice<XFLOAT>(thisClassPassWeights.weights, &(accMLO->devScalars->fine_wmax));
+                    else
+#endif
+                    {
                     XFLOAT m = AccUtilities::getMaxOnDevice<XFLOAT>(thisClassPassWeights.weights);
 
                     if (m > weights_max)
                         weights_max = m;
+                    }
                 }
             }
 
@@ -2564,6 +2580,11 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
                      * We still want as high numbers as possible to utilize most of the single precision span.
                      * Dari - 201710
                     */
+#ifdef _CUDA_ENABLED
+                    if (fine_max_on_device)
+                        AccUtilities::kernel_exponentiate_ptr<XFLOAT>(thisClassPassWeights.weights, &(accMLO->devScalars->fine_wmax));
+                    else
+#endif
                     AccUtilities::kernel_exponentiate( thisClassPassWeights.weights, 50 - weights_max );
                 }
             }
@@ -2577,6 +2598,9 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
             DEBUG_HANDLE_ERROR(hipStreamSynchronize(hipStreamPerThread));
 #elif _CUDA_ENABLED
             accMLO->joinFromClassStreams(sp.iclass_min, sp.iclass_max);
+            if (fine_max_on_device)
+                cuda_kernel_update_min_diff2_ptr<<<1,1,0,cudaStreamPerThread>>>(&(accMLO->devScalars->fine_wmax), &(accMLO->devScalars->min_diff2));
+            else
             cuda_kernel_update_min_diff2_byval<<<1,1,0,cudaStreamPerThread>>>(weights_max, &(accMLO->devScalars->min_diff2));
 #elif defined(_SYCL_ENABLED) && defined(USE_ONEDPL)
 			if (accMLO->useStream())
@@ -3287,6 +3311,12 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 			CUSTOM_ALLOCATOR_REGION_NAME("wdiff2s");
 
 			size_t wdiff2s_buf = (size_t)(baseMLO->mymodel.nr_classes*image_size)*2+(size_t)image_size;
+#ifdef _CUDA_ENABLED
+			// Q5b slice 2: two extra XFLOATs carry the device min_diff2 (8 bytes) in the same readback as wdiff2s.
+			const size_t wdiff2s_md2 = wdiff2s_buf;
+			const bool md2_in_wdiff2s = scalarBatchEnabled() && sizeof(double) == 2 * sizeof(XFLOAT);
+			if (md2_in_wdiff2s) wdiff2s_buf += 2;
+#endif
 			size_t AA_offset =  0*(size_t)(baseMLO->mymodel.nr_classes*image_size);
 			size_t XA_offset =  1*(size_t)(baseMLO->mymodel.nr_classes*image_size);
 			size_t sum_offset = 2*(size_t)(baseMLO->mymodel.nr_classes*image_size);
@@ -3605,10 +3635,21 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
     #elif _CUDA_ENABLED
 			accMLO->joinFromClassStreams(sp.iclass_min, sp.iclass_max);
 
+			if (md2_in_wdiff2s)
+			{
+				DEBUG_HANDLE_ERROR(cudaMemcpyAsync(&(~wdiff2s)[wdiff2s_md2], &(accMLO->devScalars->min_diff2), sizeof(double),
+						cudaMemcpyDeviceToDevice, cudaStreamPerThread));
+				wdiff2s.cpToHost();
+				DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
+				std::memcpy(&op.min_diff2, &wdiff2s[wdiff2s_md2], sizeof(double));
+			}
+			else
+			{
 			wdiff2s.cpToHost();
 			DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
 			// Q5-4: fetch device-resident min_diff2 for the dLL computation below
 			cudaMemcpy(&op.min_diff2, &(accMLO->devScalars->min_diff2), sizeof(double), cudaMemcpyDeviceToHost);
+			}
 	#elif _SYCL_ENABLED
 			if (accMLO->useStream())
 				for (unsigned long exp_iclass = sp.iclass_min; exp_iclass <= sp.iclass_max; exp_iclass++)

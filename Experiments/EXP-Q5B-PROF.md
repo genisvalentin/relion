@@ -146,3 +146,25 @@ CPU samples 11484; charged to acc_ml_optimiser_impl.h,acc_helper_functions_impl.
 | `cudaMemcpyAsync` | `acc_ml_optimiser_impl.h:2387` | 1,000 | 12.8 | 12.8 |
 <!-- relopt:end lines -->
 
+
+## Re-profile on the current head (2026-11-25)
+
+**Setup:** `builds/A2-fp`, which is A2 slice 1 source with `RELION_A2_BATCH` unset, so the production path runs. Host `-O3` (corrected [[I54]] build script, harness `e38c31a8`), frame pointers, nsys CPU sampling. Artifacts: `runs/HOSTPROF/{L5,RL5,G3}/lines.md`.
+
+**Host-sample share by stage (%):**
+
+| stage | L5 (BG local) | RL5 (RIB local) | G3 (BG global) |
+|---|---|---|---|
+| outside the E-step (FFTW, I/O, M-step) | 44.9 | 54.0 | 21.4 |
+| convertAllSquaredDifferencesToWeights | 15.3 | 10.2 | **40.6** |
+| getFourierTransformsAndCtfs | 12.5 | 12.1 | 12.9 |
+| storeWeightedSums | 8.5 | 7.2 | 10.3 |
+| coarse + fine diff2 (host side) | 11.7 | 10.1 | 4.5 |
+
+**Findings:**
+- **Local phases are flat.** In RL5 no source line exceeds 1.8% of samples, and the stage totals are mostly profiler, driver and launch overhead spread across many lines. No host target is worth one code change. The largest block is outside the E-step: FFTW and M-step, the reconstruction side ([[I49]]).
+- **The global phase concentrates in host waits on GPU work.**
+  - `acc_ml_optimiser_impl.h:2317` (`filterGreaterZeroOnDevice` over the O×T coarse weights) holds 19.0% of samples, and 27.1% of samples are in the CUDA driver inside `convertAllSquaredDifferencesToWeights`. These are blocking synchronizations, so the samples measure waits on the preceding coarse kernel and the CUB filter/sort, not host computation.
+  - `getArgMaxOnDevice` (`:2717`) adds 5.9% and the significance readback (`:2368`) 3.6%.
+  - With A2 the coarse kernel shrinks, and what is left is the coarse weight pipeline: filter, sort, cumulative sum and readback over 774k entries per particle.
+- **Next candidate (new, unmeasured):** a fused coarse-significance pass on the device (threshold search without a full sort). Profile its GPU share on A2 B=8 before designing anything.

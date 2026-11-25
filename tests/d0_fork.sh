@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# D0 step 2 fork runner (beta-gal L3): one full run per arm with every iteration's half-maps kept, then the per-update
+# inventory (d0_inventory.py), acceptance postprocessing of the final map (tools/postproc.sh) and the FSC gate against a
+# reference run directory. Arms are "name:ENV=VAL[,ENV=VAL]" (env vars for the fixture/RELION).
+# Usage: d0_fork.sh BUILD(builds/X) REFERENCE_RUN_DIR CAMPAIGN_DIR arm [arm ...]
+set -euo pipefail
+T=/opt/relion-opt-tools/testbed; S=$(realpath "$(dirname "${BASH_SOURCE[0]}")")
+B=$1; REF=$2; C=$3; shift 3
+MASK=/workspace/projects/RELION-opt/benchmark-dataset/PrecalculatedResults/MaskCreate/job020/mask.mrc
+mkdir -p "$C"
+for spec in "$@"; do
+    name=${spec%%:*}; envs=${spec#*:}; D=$C/$name
+    [[ -e $D ]] && { echo "$D exists" >&2; exit 2; }
+    mkdir -p "$D/tmp"; cp "$T/$B/source.sha" "$D/source.sha"; echo "$envs" > "$D/arm_env.txt"
+    (
+        for v in ${!RELION_@}; do unset "$v"; done
+        IFS=',' read -ra kv <<< "$envs"; for x in "${kv[@]}"; do [[ -n $x ]] && export "$x"; done
+        unset GPU_LOCK_ALLOW_BUSY
+        cd /tmp && flock /tmp/relion-opt-build-or-bench.lock "$T/gpu_lock.sh" env RELION_BIN=$T/$B/bin OUTDIR=$D/run TMPDIR=$D/tmp \
+            OPENBLAS_NUM_THREADS=1 LD_LIBRARY_PATH=/opt/cuda/current/lib64 bash "$T/fixtures/L3.sh"
+    ) > "$D/run.log" 2>&1
+    grep -q "EXIT_CODE 0" "$D/run.log"
+    python3 "$S/d0_inventory.py" "$D/run" "$D/inventory" --mask "$MASK" --angpix 1.244 --run-log "$D/run.log" --jobs 10 > /dev/null
+    bash "$T/tools/postproc.sh" "$D/run" > "$D/postproc.txt"
+    python3 - "$REF" "$D/run" "$name" <<'E' | tee -a "$C/summary.md"
+import sys, json
+sys.path.insert(0, '/workspace/projects/RELION-opt/RELION-CUDA-Development/tools')
+from relopt.artifacts import fsc_metrics, fsc_gate
+ref, run, name = sys.argv[1:]
+m = fsc_metrics(run); g = fsc_gate(ref, run)
+wall = [l.split()[1] for l in open(run.rsplit('/run', 1)[0] + '/run.log') if l.startswith('WALL_SECONDS')][0]
+traj = json.load(open(run.rsplit('/run', 1)[0] + '/inventory/trajectory.json'))
+print(f"| {name} | {len(traj) - 1} | {''.join(str(r['healpix_order']) for r in traj[1:])} | {wall} | {m['masked_0143']:.3f} | {m['masked_05']:.3f} | "
+      f"{m['mean_fsc_60_120']:.4f} | {g['delta_0143']:+.4f} | {g['delta_05']:+.4f} | {g['delta_mean_fsc']:+.4f} | "
+      f"{'PASS' if g['pass_010'] else 'FAIL'} | {'PASS' if g['pass_strict'] else 'FAIL'} |")
+E
+done

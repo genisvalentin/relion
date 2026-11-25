@@ -5,6 +5,7 @@
 - **Performance:** warm-up excluded; matched pinned flags/layout for code-only comparisons; ≥3 scored alternating/reversed pairs for a full-refinement performance claim; report paired estimator, spread, host load, exact executable and scope. A single pair is a screen. Reject invalid run conditions independently from scientific verdict. Exclude setup changes from code-only ledger and identify schedule/flag policies separately.
 
 - **Run budget (user direction, 2026-11-25):** three alternating pairs are usually unnecessary. Default for a code change: **two candidate runs** compared with **existing reference runs of the base commit**: the same fixture, build recipe, layout and host-load conditions, recorded in a campaign directory. Re-run the base only if it is stale (different commit, build recipe or host conditions) or if the two candidate runs disagree beyond the known run-to-run spread (≈0.5–1% wall on [[FIX-BG-L3]]). Quality gates are unchanged.
+- **HA-50K use (user direction, 2026-11-25):** [[FIX-HA-50K]] (~30 min/run) is too slow for iterative development. Use it only when strictly necessary, with a written justification, e.g. a final transfer/quality check of a candidate already settled on [[FIX-BG-L3]], or a mechanism that beta-gal cannot exercise. Minimise full HA runs, and prefer beta-gal and replay/partial diagnostics.
 - **Merge vs. performance claim:** see [[POL-INTEGRATION]]. Full-refinement timing is reported as measured; a credible local win does not need a full-refinement wall win to justify integration.
 
 ## Research gates

@@ -12,7 +12,7 @@ if [[ ${A2_LOCKED:-} != 1 ]]; then
   export A2_LOCKED=1
   exec flock /tmp/relion-opt-build-or-bench.lock "$T/gpu_lock.sh" bash "$0" "$@"
 fi
-C=$1; REG=$2; NREP=$3; shift 3; ARMS=("$@")
+C=$(realpath -m "$1"); REG=$2; NREP=$3; shift 3; ARMS=("$@")
 mkdir -p "$C"
 export LD_LIBRARY_PATH=/opt/cuda/current/lib64:${LD_LIBRARY_PATH:-} OPENBLAS_NUM_THREADS=1
 for a in "${ARMS[@]}"; do

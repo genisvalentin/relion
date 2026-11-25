@@ -1,0 +1,61 @@
+---
+type: "experiment"
+id: "EXP-Q5B-S1"
+title: "Q5b slice 1: fused significance finalisation (parity, engagement, L3 screen)"
+issues: ["[[Q5b]]"]
+kind: "comparison"
+test_layer: "L2"
+fixture_id: "FIX-BG-L2"
+policy_id: "POL-GATES"
+execution_state: "planned"
+quality_verdict: "pending"
+performance_verdict: "pending"
+provenance: "measured"
+source_shas: ["8abcd77f813ddf14c3e6f3acd19bef328e96527d"]
+harness_shas: []
+artifact_paths: ["runs/Q5b/parity-1", "runs/Q5b/calls-1", "runs/Q5b/l3-screen-1"]
+---
+
+# Q5b slice 1: fused significance finalisation (parity, engagement, L3 screen)
+
+**Issues:** [[Q5b]]
+
+## Plan (predeclared before any run)
+
+Change: [[Q5b]] slice 1 (design Q5-5), branch `wp/Q5b-sigfinal` @ `8abcd77f` from v2 `c1424c86`. Same-binary control `RELION_SIGFINAL=0`. Gates in order:
+1. native build;
+2. L2 parity, off vs on, on L5/G3/L4/G2 within `fixtures/thresholds_pad1.json` exact_thresholds;
+3. engagement: CUPTI copy counts −6 D2H and −2 H2D per particle;
+4. [[FIX-BG-L3]] screen of 2 alternating pairs with the FSC gate;
+5. ≥ 3 pairs before any claim.
+
+Stop on parity failure, or if the screen is within the ~0.4% spread.
+
+## Run receipts
+
+- **Build** `builds/Q5b`: source `8abcd77f` (clean), Benchmarking, CUDA 13.2, native sm_89 (6 cubins), `executables.sha256`.
+- **Parity** `runs/Q5b/parity-1` (`tests/q5b_parity.sh` @ `0542a97a`).
+- **Engagement** `runs/Q5b/calls-1`: L5 under `nsys -t cuda`, counting only, not timing.
+- **Screen** `runs/Q5b/l3-screen-1` (`bench/harness` `l3_pairs.sh`).
+
+## Comparison and conclusion
+
+**Gate 1 (build): PASS.**
+
+**Gate 2 (L2 parity): PASS** in all four regimes. Poses and shifts are identical (all 0.000); `rlnNrOfSignificantSamples` matches for every particle (ratio exactly 1); map FSC is 1.0000000. The remaining |Δpmax| ≤ 4.1e-4 is at the same-code repeat floor (4.5e-4, L5), from atomics upstream. Table below.
+
+**Gate 3 (engagement): PASS.** CUPTI copy records on L5 (1,000 particles): D2H 19,003 → 13,005 (−6.0 per particle), H2D 35,039 → 33,041 (−2.0 per particle), matching the design. The path engages; no silent fallback.
+
+**Gate 4 (L3 screen):** pending.
+
+<!-- relopt:begin parity -->
+| regime | ang p95 (°) | frac >1° | shift max (Å) | |Δpmax| max | |ΔLL| max | nr-sig ratio min/max | map FSC min | verdict |
+|---|---|---|---|---|---|---|---|---|
+| L5 | 0.000 | 0.0000 | 0.000 | 4.08e-04 | 0.000 | 1.0000/1.0000 | 1.0000000 | PASS |
+| G3 | 0.000 | 0.0000 | 0.000 | 1.16e-04 | 0.000 | 1.0000/1.0000 | 1.0000000 | PASS |
+| L4 | 0.000 | 0.0000 | 0.000 | 1.23e-04 | 0.001 | 1.0000/1.0000 | 1.0000000 | PASS |
+| G2 | 0.000 | 0.0000 | 0.000 | 4.60e-05 | 0.000 | 1.0000/1.0000 | 1.0000000 | PASS |
+
+Thresholds: `fixtures/thresholds_pad1.json` exact_thresholds per regime. Overall: **PASS**
+<!-- relopt:end parity -->
+

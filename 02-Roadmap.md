@@ -33,7 +33,7 @@ Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely b
 4. **Representation screens** (cheap, each can close fast): [[B3]] PCA rank, [[B1]] polar psi-FFT recall, [[B2]], [[B4]]; [[K3]] projection library (overlaps item 1).
 5. **Weighted sums and backprojection:** [[I51]] capture → [[A6]] / [[A6-BIN]]; [[A5]] fine-stage MMA.
 6. **Specialisation and precision:** [[A7]], [[Q1]], [[G0]] / [[I22]] graphs, [[I50]] / [[A0]] reduced precision (FP32 first).
-7. **Low expected value at these layouts (screen, then likely close):** [[I49]] GPU reconstruction, [[T1]], [[T2]], [[I46]], [[X1]].
+7. **Low expected value at these layouts:** [[T1]], [[T2]] and [[A6-BIN]] are **closed by upper bound** (≤1.2–3.6%, 0 s and ≤1.6% of wall). Still to screen: [[I49]] GPU reconstruction (M-step: 8% of BG wall, 2.6% RIB, 0.6% HA), [[I46]], [[X1]].
 8. **Iteration count:** [[D4]] runs in parallel when GPU time allows (instrumented BG diagnostic run next), with [[D0]] as the outcome tracker.
 
 ## Background — cut per-particle host CUDA call overhead ([[Q5b]])

@@ -4,8 +4,8 @@ id: "A6-BIN"
 title: "Screen orientation-sharing factor before backprojection binning"
 aliases: ["M5"]
 area: "science"
-state: "backlog"
-decision: "pending"
+state: "closed"
+decision: "reject"
 milestone: "later"
 priority: 3
 owner: "unassigned"
@@ -57,5 +57,7 @@ Model: BP scatter operations ÷ s, with s = #(particle, orientation) pairs / #di
 - **Test environment:** [[05-Test-Environment]] · [[FIX-BG-L2]]. Count exactly shared effective transformations and destinations, and report validity and sharing as well as cost. Only attempt binning if the M5 result justifies it under the tested geometry. [[A6]] can evaluate non-binned work independently.
 
 ## Evidence and decision
+
+**Closed by upper bound (2026-11-25, current head `4e887dad`):** after [[K2]], backprojection costs 17–29 µs per particle. On [[FIX-BG-L3]] that is at most ≈4501 × 20 updates × 30 µs ≈ 2.7 s of 168.7 s, **≤1.6% of wall**. On HA and the ribosome the per-particle E-step costs milliseconds, so the share is smaller still. Orientation sharing can only remove part of that. No experiment can pay back the complexity. **Reject.** Reopen only if a batched E-step ([[A6]]) makes backprojection a measured bottleneck.
 
 No new decision in this migration. See linked reports, if any, for existing limitations.

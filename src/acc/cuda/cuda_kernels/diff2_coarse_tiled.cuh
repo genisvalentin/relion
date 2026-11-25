@@ -415,8 +415,12 @@ __global__ void __launch_bounds__(TO*TT*G) diff2_coarse_tiled_kernel(
  * super-chunk n+1 are issued into registers before the FMA loop of super-chunk n, so texture latency/throughput and
  * FP32 work overlap inside every thread; shared memory is double-buffered (one __syncthreads per super-chunk).
  */
+// A3 slice 2: the expanded form (RELION_D2C_IMPL=2) is register- and smem-limited to 1 block/SM at 108 registers;
+// ask for 2 resident blocks (<= 85 registers) so it matches the direct form's occupancy. The direct form keeps
+// __launch_bounds__(NT) exactly as before (minBlocks only for EXPANDED).
+template<bool EXPANDED> struct V3MinBlocks { static constexpr int value = EXPANDED ? 2 : 1; };
 template<int RO, int RT, int TO, int TT, int PC, int G, bool EXPANDED>
-__global__ void __launch_bounds__(TO*TT*G) diff2_coarse_v3_kernel(
+__global__ void __launch_bounds__(TO*TT*G, V3MinBlocks<EXPANDED>::value) diff2_coarse_v3_kernel(
 		const XFLOAT *__restrict__ g_eulers,
 		const float2 *__restrict__ img_t,
 		const XFLOAT *__restrict__ fp,
@@ -723,6 +727,8 @@ void launchCfg(const XFLOAT *eulers, const float2 *img_t, const XFLOAT *fp, cons
 		auto kfn = KSel<PIPE, RO, RT, TO, TT, PC, G, EXPANDED>::fn;
 		if (envInt("RELION_D2C_CARVEOUT", -1) >= 0)
 			cudaFuncSetAttribute(kfn, cudaFuncAttributePreferredSharedMemoryCarveout, envInt("RELION_D2C_CARVEOUT", -1));
+		else if (EXPANDED && PIPE == 2)   // A3 slice 2: room for 2 blocks of the expanded v3 kernel (2 x ~39 KB static smem)
+			cudaFuncSetAttribute(kfn, cudaFuncAttributePreferredSharedMemoryCarveout, (int)cudaSharedmemCarveoutMaxShared);
 		cudaOccupancyMaxActiveBlocksPerMultiprocessor(&bps, kfn, NT, 0);
 		if (bps <= 0) bps = 1;
 	}

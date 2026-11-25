@@ -19,6 +19,7 @@
  ***************************************************************************/
 #include "src/acc/acc_ctf_cache_job.h"
 #include "src/ml_optimiser_mpi.h"
+static int d3_saved_oversampling = -1;  // testbed D3 probe
 #include "src/ml_optimiser.h"
 #ifdef _CUDA_ENABLED
 	#include "src/acc/cuda/cuda_ml_optimiser.h"
@@ -1129,6 +1130,21 @@ void MlOptimiserMpi::expectation()
 		node->relion_MPI_Bcast(&mymodel.sigma2_psi, 1, MY_MPI_DOUBLE, first_follower, MPI_COMM_WORLD);
 		node->relion_MPI_Bcast(&mymodel.sigma2_offset, 1, MY_MPI_DOUBLE, first_follower, MPI_COMM_WORLD);
 		node->relion_MPI_Bcast(&mymodel.orientational_prior_mode, 1, MPI_INT, first_follower, MPI_COMM_WORLD);
+	}
+
+	// testbed D3 (diagnostic probe, not a product option): RELION_D3_DEEPEN_ITER=k searches one extra adaptive-oversampling
+	// level (angles and offsets) in iteration k only. Set after the sampling update and its broadcasts so the schedule
+	// gates see the native oversampling; restored in iterate() right after this expectation.
+	{
+		static const int d3_iter = [] { const char *e = getenv("RELION_D3_DEEPEN_ITER"); return e ? atoi(e) : -1; }();
+		static const int d3_extra = [] { const char *e = getenv("RELION_D3_DEEPEN_LEVELS"); return e ? atoi(e) : 1; }();
+		if (d3_iter > 0 && iter == d3_iter)
+		{
+			d3_saved_oversampling = adaptive_oversampling;
+			adaptive_oversampling += d3_extra;
+			if (node->rank == 1)
+				std::cout << " D3 probe: iteration " << iter << " searches with adaptive_oversampling= " << adaptive_oversampling << std::endl;
+		}
 	}
 
 	// For multi-body refinement: check if all bodies are fixed. If so, don't loop over all particles, but just return
@@ -3936,6 +3952,7 @@ void MlOptimiserMpi::iterate()
 
 		expectation();
 		acc_ctf_cache::Job::end_expectation();
+		if (d3_saved_oversampling >= 0) { adaptive_oversampling = d3_saved_oversampling; d3_saved_oversampling = -1; }
 #ifdef DEBUG
 		std::cerr << " finished expectation..." << std::endl;
 #endif

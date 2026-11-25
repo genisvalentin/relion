@@ -259,7 +259,7 @@ void makeNoiseImage(XFLOAT sigmaFudgeFactor,
     LAUNCH_PRIVATE_ERROR(cudaGetLastError(),accMLO->errorStatus);
 
     // Initialize randomization by particle ID, like on the CPU-side
-    cuda_kernel_initRND<<<RND_BLOCK_NUM,RND_BLOCK_SIZE>>>(
+    cuda_kernel_initRND<<<RND_BLOCK_NUM,RND_BLOCK_SIZE,0,accMLO->transformer1.fouriers.getStream()>>>(
                                      seed,
                                     ~RandomStates);
     LAUNCH_PRIVATE_ERROR(cudaGetLastError(),accMLO->errorStatus);
@@ -267,7 +267,7 @@ void makeNoiseImage(XFLOAT sigmaFudgeFactor,
     // Create noise image with the correct spectral profile
     if(is3D)
     {
-    	cuda_kernel_RNDnormalDitributionComplexWithPowerModulation3D<<<RND_BLOCK_NUM,RND_BLOCK_SIZE>>>(
+    	cuda_kernel_RNDnormalDitributionComplexWithPowerModulation3D<<<RND_BLOCK_NUM,RND_BLOCK_SIZE,0,accMLO->transformer1.fouriers.getStream()>>>(
                                     ~accMLO->transformer1.fouriers,
                                     ~RandomStates,
 									accMLO->transformer1.xFSize,
@@ -276,7 +276,7 @@ void makeNoiseImage(XFLOAT sigmaFudgeFactor,
     }
     else
     {
-    	cuda_kernel_RNDnormalDitributionComplexWithPowerModulation2D<<<RND_BLOCK_NUM,RND_BLOCK_SIZE>>>(
+    	cuda_kernel_RNDnormalDitributionComplexWithPowerModulation2D<<<RND_BLOCK_NUM,RND_BLOCK_SIZE,0,accMLO->transformer1.fouriers.getStream()>>>(
     	                                    ~accMLO->transformer1.fouriers,
     	                                    ~RandomStates,
     										accMLO->transformer1.xFSize,

@@ -255,6 +255,16 @@ void MlOptimiserCuda::resetData()
 
 	transformer1.clear();
 	transformer2.clear();
+
+	// I56: per-instance (per-thread) high-priority stream for the image-preparation stage; transformer1 is only
+	// used there (normalizeAndTransformImage, makeNoiseImage), so it follows that stream.
+	if (prepPriorityEnabled() && prepStream == cudaStreamPerThread)
+	{
+		int least = 0, greatest = 0;
+		HANDLE_ERROR(cudaDeviceGetStreamPriorityRange(&least, &greatest));
+		HANDLE_ERROR(cudaStreamCreateWithPriority(&prepStream, cudaStreamDefault, greatest));
+	}
+	transformer1.setStream(prepStream);
 };
 
 void MlOptimiserCuda::doThreadExpectationSomeParticles(int thread_id)

@@ -67,6 +67,18 @@ public:
 		CFallocator(allocator)
 	{};
 
+	// I56: re-point the transformer (buffers and any existing cuFFT plans) to another stream.
+	void setStream(cudaStream_t s)
+	{
+		reals.setStream(s);
+		fouriers.setStream(s);
+		if (planSet)
+		{
+			if (direction <= 0) HANDLE_CUFFT_ERROR(cufftSetStream(cufftPlanForward, s));
+			if (direction >= 0) HANDLE_CUFFT_ERROR(cufftSetStream(cufftPlanBackward, s));
+		}
+	}
+
 	void setAllocator(CudaCustomAllocator *allocator)
 	{
 		reals.setAllocator(allocator);

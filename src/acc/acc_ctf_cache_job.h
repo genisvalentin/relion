@@ -23,8 +23,9 @@ public:
     explicit Job(unsigned rank, bool worker = true) : rank(rank)
     {
         if (!worker) return;
+        // Q6: on by default (user decision 2026-11-25); RELION_CTF_CACHE=0 disables it.
         const char *enabled = std::getenv("RELION_CTF_CACHE");
-        if (!enabled || std::strcmp(enabled, "1") != 0) return;
+        if (enabled && std::strcmp(enabled, "0") == 0) return;
         // DIAGNOSTICS_DIR: recompute every hit and compare bytes (slow).
         // STATS_DIR: counters only; the cache behaves exactly as in production.
         dir = std::getenv("RELION_CTF_CACHE_DIAGNOSTICS_DIR");

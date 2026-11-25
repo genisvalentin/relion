@@ -43,4 +43,18 @@ Expose logical view/shift IDs and pixel extent independently of tile capacity. S
 
 ## Evidence and decision
 
+### Fixture adequacy check (2026-11-25): beta-gal is adequate
+
+Measured on the current default head `d90621db` (`builds/DEF1`, after the [[I54]] host `-O3` fix removed ~25% of host time). Artifacts: `runs/A3/adequacy-G3`, `runs/A3/adequacy-L5` (serial L2 regimes under nsys, diagnostic only).
+
+- **L2-G3 (global, the target):** GPU busy **73.6%** of the kernel span; `diff2_coarse_v3_kernel` is **88.8%** of kernel time (3.77 of 4.24 s, 1000 calls).
+- **L2-L5 (local control):** GPU busy 16.8%; the coarse scorer is 14.9% of kernel time (`diff2_fine` is 23.1%). Host-bound, as expected.
+- **L3 share:** in a [[FIX-BG-L3]] default-path run (`runs/DEF1/l3-qualify-1/pair1-def1`), iterations 1–10 run at HEALPix order 2–3 (global; locals start at order 4) and take ≈63 of 128 s of E-step time (≈38% of 166.7 s wall).
+- **Estimate:** the coarse scorer is about a quarter of L3 wall time. A scorer twice as fast would be worth roughly 10% of wall time, so a gain should show up on L3. **No need for [[FIX-HA-50K]] for this slice.**
+
+The old [[EXP-P1]] figures (GPU ~14% busy, coarse ~25% of kernels) were measured on the `-O0` host build and are superseded for this decision.
+
+Still blocked by [[I23]] (wider FP32 score/consumer replay coverage); [[I21]]'s replay `L2-K1-REPLAY` exists.
+
+
 Pending. [[EXP-A1]] and [[EXP-L1-LEGACY]] document what is known and are not acceptance evidence for this issue. The audit did not establish a speedup; new evidence must establish whether the slice pays.

@@ -9884,11 +9884,11 @@ void MlOptimiser::updateAngularSampling(bool myverb)
         // current order. Single-class, single-body only; local-search phases and convergence keep the native rules.
         bool d2_signal = false;
         {
-            static const bool d2_on = [] { const char *e = getenv("RELION_D2_SIGNAL_GATE"); return e != NULL && e[0] == '1'; }();
+            static const bool d2_on = [] { const char *e = getenv("RELION_D2_SIGNAL_GATE"); return !(e != NULL && e[0] == '0'); }();  // default ON (D2 slice 3 qualified); =0 restores native
             static const double d2_eps = [] { const char *e = getenv("RELION_D2_SIGNAL_EPS"); return e ? atof(e) : 0.02; }();
             // Slice 3 (RELION_D2_POSE_DELTA=d > 0): additionally require that the mean angle change of the previous update fell by
             // less than the fraction d relative to the update before it (poses no longer settling), within the same order.
-            static const double d2_pose_delta = [] { const char *e = getenv("RELION_D2_POSE_DELTA"); return e ? atof(e) : 0.; }();
+            static const double d2_pose_delta = [] { const char *e = getenv("RELION_D2_POSE_DELTA"); return e ? atof(e) : 0.15; }();  // default 0.15; <= 0 disables the pose condition (slice 2, not qualified)
             static double d2_prev_ang = -1.;
             static double d2_best = -1.;
             static int d2_order = -1, d2_n_at_order = 0;

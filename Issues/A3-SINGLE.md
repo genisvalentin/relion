@@ -4,14 +4,14 @@ id: "A3-SINGLE"
 title: "Evaluate one-particle all-shifts coarse scoring"
 aliases: []
 area: "kernels"
-state: "backlog"
+state: "active"
 decision: "pending"
-milestone: "next"
+milestone: "now"
 priority: 2
 owner: "unassigned"
 parent: "[[A0]]"
 discovered_in: null
-blocked_by: ["[[I23]]"]
+blocked_by: []
 work_packages: ["A3-SINGLE"]
 test_environment: "[[05-Test-Environment]]"
 test_ids: ["L2-G3", "L2-L5"]
@@ -54,7 +54,7 @@ Measured on the current default head `d90621db` (`builds/DEF1`, after the [[I54]
 
 The old [[EXP-P1]] figures (GPU ~14% busy, coarse ~25% of kernels) were measured on the `-O0` host build and are superseded for this decision.
 
-Still blocked by [[I23]] (wider FP32 score/consumer replay coverage); [[I21]]'s replay `L2-K1-REPLAY` exists.
+**Unblocked (2026-11-25):** [[I23]] closed and published the acceptance contract (see I23 Outcome); capture/replay is ported to the default head on `wp/I23-coverage`.
 
 
 Pending. [[EXP-A1]] and [[EXP-L1-LEGACY]] document what is known and are not acceptance evidence for this issue. The audit did not establish a speedup; new evidence must establish whether the slice pays.

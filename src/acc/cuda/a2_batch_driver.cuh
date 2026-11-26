@@ -137,6 +137,79 @@ inline bool geometryOk(long O, long P, long N)
 			(size_t)O * (size_t)N <= (size_t)UINT_MAX;   // rescoring list holds 32-bit entry indices (O*T <= O*N)
 }
 
+// Kept-column set of the compact K dimension (slice 2a). Structural, derived from the pixel table, the projector's
+// radius test and the Euler set only (never from map content):
+//   project3D_bf_deferred returns exactly (+0, +0) unless r2 = (int) fl(|M (x,y,0)|^2 pad^2) <= maxR2_padded, where
+//   M (x,y,0) uses the Euler columns a = (e0,e3,e6), b = (e1,e4,e7). Exactly, |M v|^2 >= lmin |v|^2 with lmin the
+//   smallest Gram eigenvalue over the orientation set (euler_gram_kernel). The FP32 evaluation (3 roundings per
+//   coordinate, 3 in the sum) perturbs r2 by at most ~10 u pad^2 |v|^2 F with F = max |a|^2 + |b|^2 (2 for a
+//   rotation); a margin of 1e-4 F pad^2 |v|^2 covers it ~800-fold. A pixel is dropped only if
+//       pad^2 (x^2 + y^2) (lmin - 1e-4 F) >= maxR2_padded + 1,
+//   i.e. its computed r2 is > maxR2_padded for every orientation and its projection is +0 in all of them.
+// For rotations (lmin = 1, F = 2) this keeps the half-disc x^2 + y^2 <= maxR^2 plus, at pad 1, the ring x^2 + y^2 =
+// maxR^2 + 1 (the int truncation of r2 lets some orientations through there). Anisotropic magnification (lmin < 1)
+// keeps more. Returns false (no compaction) if the bound is unusable.
+inline bool keptPixels(const AccProjectorKernel &pk, long P, float lmin, float F, std::vector<int> &kept)
+{
+	kept.clear();
+	const double s = (double)lmin - 1e-4 * (double)F;
+	if (!(s > 0.) || !std::isfinite(s))
+		return false;
+	const double pad2 = (double)pk.padding_factor * (double)pk.padding_factor;
+	const double lim = (double)pk.maxR2_padded + 1.;
+	for (long p = 0; p < P; p++)
+	{
+		long x = p % pk.imgX;
+		long y = p / pk.imgX;
+		if (y > pk.maxR)
+			y -= pk.imgY;
+		if (pad2 * (double)(x * x + y * y) * s < lim)
+			kept.push_back((int)p);
+	}
+	return true;
+}
+
+// Diagnostics (RELION_A2_KCHECK): project all P pixels for all orientations; returns the number of dropped pixels with
+// a nonzero Re or Im (must be 0) and reports the real dims that are identically zero.
+inline long kcheckBuild(MlOptimiserCuda *inst, int c, const ProjKey &key, const XFLOAT *d_eulers, AccProjectorKernel pk,
+		const std::vector<int> &kmap, long kept, float lmin, float F)
+{
+	cudaStream_t st = cudaStreamPerThread;
+	const int P = (int)key.P;
+	unsigned int *d_f = nullptr;
+	HANDLE_ERROR(cudaMalloc(&d_f, sizeof(unsigned int) * 2 * P));
+	HANDLE_ERROR(cudaMemsetAsync(d_f, 0, sizeof(unsigned int) * 2 * P, st));
+	const int pBlocks = (P + 127) / 128;
+	const long chunk = std::max(1L, std::min((long)projChunk(), (long)(INT_MAX / pBlocks)));
+	for (long o0 = 0; o0 < key.O; o0 += chunk)
+	{
+		const int nO = (int)std::min(chunk, key.O - o0);
+		kcheck_kernel<<<(unsigned)((long)nO * pBlocks), 128, 0, st>>>(pk, d_eulers, d_f, o0, nO, P, pBlocks);
+	}
+	LAUNCH_HANDLE_ERROR(cudaGetLastError());
+	std::vector<unsigned int> f(2 * (size_t)P);
+	HANDLE_ERROR(cudaMemcpyAsync(f.data(), d_f, sizeof(unsigned int) * 2 * P, cudaMemcpyDeviceToHost, st));
+	HANDLE_ERROR(cudaStreamSynchronize(st));
+	HANDLE_ERROR(cudaFree(d_f));
+	long nzDims = 0, nzPix = 0, droppedNz = 0, keptZeroPix = 0, imZeroKept = 0;
+	for (int p = 0; p < P; p++)
+	{
+		const bool nz = f[2 * p] || f[2 * p + 1];
+		nzDims += (f[2 * p] != 0) + (f[2 * p + 1] != 0);
+		nzPix += nz;
+		if (kmap[p] < 0 && nz) droppedNz++;
+		if (kmap[p] >= 0 && !nz) keptZeroPix++;
+		if (kmap[p] >= 0 && f[2 * p] && !f[2 * p + 1]) imZeroKept++;
+	}
+	std::fprintf(stderr, "A2_KCHECK device=%d class=%d O=%ld P=%d imgX=%ld imgY=%ld maxR=%ld maxR2_padded=%ld pad=%g lmin=%.9g F=%.9g "
+			"kept_pixels=%ld nonzero_pixels=%ld nonzero_real_dims=%ld of %d dropped_nonzero=%ld kept_allzero_pixels=%ld kept_imag_allzero=%ld\n",
+			inst->device_id, c, key.O, P, key.imgX, key.imgY, key.maxR, key.maxR2_padded, (double)pk.padding_factor, lmin, F,
+			kept, nzPix, nzDims, 2 * P, droppedNz, keptZeroPix, imZeroKept);
+	stats().kcheck_builds++;
+	stats().kcheck_dropped_nonzero += droppedNz;
+	return droppedNz;
+}
+
 // Returns the shared projection matrix for class c, building it if this is the first request in the expectation.
 // NULL => caller falls back to the production kernel.
 inline ProjEntry *getProj(MlOptimiserCuda *inst, int c, int nr_classes, const ProjKey &key, const XFLOAT *d_eulers,
@@ -152,8 +225,56 @@ inline ProjEntry *getProj(MlOptimiserCuda *inst, int c, int nr_classes, const Pr
 		return nullptr;
 	}
 	if (e.failed) return nullptr;
-	const size_t OP = (size_t)key.O * (size_t)key.P;
-	const size_t bytes = OP * (sizeof(float2) + sizeof(XFLOAT));
+	cudaStream_t st = cudaStreamPerThread;
+	const int P = (int)key.P;
+
+	// kept-column set (slice 2a); identity when compaction is off or not applicable
+	std::vector<int> kept;
+	float lmin = 0.f, F = 0.f;
+	bool compact = false;
+#ifndef PROJECTOR_NO_TEXTURES
+	if (kcompactOn())
+	{
+		unsigned int *d_g = nullptr, hg[2] = {0u, 0u};
+		HANDLE_ERROR(cudaMalloc(&d_g, 2 * sizeof(unsigned int)));
+		HANDLE_ERROR(cudaMemsetAsync(d_g, 0xff, sizeof(unsigned int), st));
+		HANDLE_ERROR(cudaMemsetAsync(d_g + 1, 0, sizeof(unsigned int), st));
+		euler_gram_kernel<<<64, 256, 0, st>>>(d_eulers, key.O, d_g);
+		LAUNCH_HANDLE_ERROR(cudaGetLastError());
+		HANDLE_ERROR(cudaMemcpyAsync(hg, d_g, sizeof(hg), cudaMemcpyDeviceToHost, st));
+		HANDLE_ERROR(cudaStreamSynchronize(st));
+		HANDLE_ERROR(cudaFree(d_g));
+		std::memcpy(&lmin, &hg[0], sizeof(float));
+		std::memcpy(&F, &hg[1], sizeof(float));
+		compact = keptPixels(pk, key.P, lmin, F, kept);
+	}
+#endif
+	std::vector<int> kmap((size_t)P, -1);
+	if (compact && kcheck())
+	{
+		for (size_t j = 0; j < kept.size(); j++) kmap[kept[j]] = (int)j;
+		if (kcheckBuild(inst, c, key, d_eulers, pk, kmap, (long)kept.size(), lmin, F) != 0)
+		{
+			compact = false;   // never observed; keeps the matrix exact if the structural bound were ever violated
+			std::fprintf(stderr, "A2: WARNING dropped pixels with nonzero projection (class %d); compaction disabled for this matrix\n", c);
+		}
+	}
+	if (!compact)
+	{
+		kept.resize((size_t)P);
+		for (int p = 0; p < P; p++) kept[p] = p;
+	}
+	const long nkept = (long)kept.size();
+	// GEMM columns: kept pixels padded with zero columns to a multiple of 4 (2Pk floats = 32-byte multiple ld)
+	const long Pk = compact ? ((nkept + 3) / 4) * 4 : (long)P;
+	std::vector<int> idx((size_t)Pk, -1);
+	std::fill(kmap.begin(), kmap.end(), -1);
+	for (long j = 0; j < nkept; j++) { idx[j] = kept[j]; kmap[kept[j]] = (int)j; }
+
+	auto al = [](size_t b) { return ((b + 255) / 256) * 256; };
+	const size_t OPk = (size_t)key.O * (size_t)Pk;
+	const size_t b_proj = al(OPk * sizeof(float2)), b_q = al(OPk * sizeof(XFLOAT)), b_idx = al((size_t)Pk * sizeof(int));
+	const size_t bytes = b_proj + b_q + b_idx + al((size_t)P * sizeof(int));
 	e.alloc = inst->allocator->tryAlloc(bytes, keepFreeBytes());
 	if (e.alloc == nullptr)
 	{
@@ -166,25 +287,29 @@ inline ProjEntry *getProj(MlOptimiserCuda *inst, int c, int nr_classes, const Pr
 		return nullptr;
 	}
 	e.proj = reinterpret_cast<float2 *>(e.alloc->getPtr());
-	e.q = reinterpret_cast<XFLOAT *>(e.alloc->getPtr() + OP * sizeof(float2));
-	cudaStream_t st = cudaStreamPerThread;
+	e.q = reinterpret_cast<XFLOAT *>(e.alloc->getPtr() + b_proj);
+	e.idx = reinterpret_cast<int *>(e.alloc->getPtr() + b_proj + b_q);
+	e.kmap = reinterpret_cast<int *>(e.alloc->getPtr() + b_proj + b_q + b_idx);
+	e.Pk = Pk;
+	e.kept = nkept;
+	HANDLE_ERROR(cudaMemcpyAsync(e.idx, idx.data(), (size_t)Pk * sizeof(int), cudaMemcpyHostToDevice, st));
+	HANDLE_ERROR(cudaMemcpyAsync(e.kmap, kmap.data(), (size_t)P * sizeof(int), cudaMemcpyHostToDevice, st));
 	cudaEvent_t e0, e1;
 	HANDLE_ERROR(cudaEventCreate(&e0));
 	HANDLE_ERROR(cudaEventCreate(&e1));
 	HANDLE_ERROR(cudaEventRecord(e0, st));
-	// 1D grid over (orientation, pixel chunk), launched in orientation chunks: no grid.y limit on O
-	const int P = (int)key.P;
-	const int pBlocks = (P + 127) / 128;
+	// 1D grid over (orientation, column chunk), launched in orientation chunks: no grid.y limit on O
+	const int pBlocks = (int)((Pk + 127) / 128);
 	const long chunk = std::max(1L, std::min((long)projChunk(), (long)(INT_MAX / pBlocks)));
 	int launches = 0;
 	for (long o0 = 0; o0 < key.O; o0 += chunk, launches++)
 	{
 		const int nO = (int)std::min(chunk, key.O - o0);
-		build_proj_kernel<<<(unsigned)((long)nO * pBlocks), 128, 0, st>>>(pk, d_eulers, e.proj, e.q, o0, nO, P, pBlocks);
+		build_proj_kernel<<<(unsigned)((long)nO * pBlocks), 128, 0, st>>>(pk, d_eulers, e.idx, e.proj, e.q, o0, nO, (int)Pk, pBlocks);
 	}
 	LAUNCH_HANDLE_ERROR(cudaGetLastError());
 	HANDLE_ERROR(cudaEventRecord(e1, st));
-	HANDLE_ERROR(cudaEventSynchronize(e1));   // other threads read the matrix after the mutex is released
+	HANDLE_ERROR(cudaEventSynchronize(e1));   // other threads read the matrix after the mutex is released; also retires the pageable idx/kmap uploads
 	float ms = 0.f;
 	HANDLE_ERROR(cudaEventElapsedTime(&ms, e0, e1));
 	HANDLE_ERROR(cudaEventDestroy(e0));
@@ -196,20 +321,25 @@ inline ProjEntry *getProj(MlOptimiserCuda *inst, int c, int nr_classes, const Pr
 	stats().proj_builds++;
 	stats().proj_bytes += bytes;
 	stats().proj_build_us += (unsigned long long)(ms * 1000.f);
+	stats().proj_P_total += (unsigned long long)P;
+	stats().proj_Pk_total += (unsigned long long)Pk;
 	if (verbose())
 	{
 		// content hash of [Proj | Q] (diagnostics: chunked and unchunked builds must agree bit for bit)
 		unsigned long long *d_h = nullptr, h = 0;
 		HANDLE_ERROR(cudaMalloc(&d_h, sizeof(unsigned long long)));
 		HANDLE_ERROR(cudaMemsetAsync(d_h, 0, sizeof(unsigned long long), st));
-		hash_kernel<<<256, 256, 0, st>>>(reinterpret_cast<const XFLOAT *>(e.alloc->getPtr()), OP * 3, d_h);
+		hash_kernel<<<256, 256, 0, st>>>(reinterpret_cast<const XFLOAT *>(e.proj), OPk * 2, d_h);
+		hash_kernel<<<256, 256, 0, st>>>(e.q, OPk, d_h);
 		LAUNCH_HANDLE_ERROR(cudaGetLastError());
 		HANDLE_ERROR(cudaMemcpyAsync(&h, d_h, sizeof(h), cudaMemcpyDeviceToHost, st));
 		HANDLE_ERROR(cudaStreamSynchronize(st));
 		HANDLE_ERROR(cudaFree(d_h));
-		std::fprintf(stderr, "A2_PROJ device=%d class=%d O=%ld P=%ld imgX=%ld imgY=%ld maxR=%ld hash=%016llx bytes=%zu build_ms=%.3f "
+		std::fprintf(stderr, "A2_PROJ device=%d class=%d O=%ld P=%ld imgX=%ld imgY=%ld maxR=%ld maxR2_padded=%ld pad=%g hash=%016llx "
+				"kcompact=%d lmin=%.9g F=%.9g kept=%ld Pk=%ld bytes=%zu build_ms=%.3f "
 				"launches=%d chunk=%ld proj_content_hash=%016llx allocator_total=%zu allocator_free_after=%zu\n",
-				inst->device_id, c, key.O, key.P, key.imgX, key.imgY, key.maxR, key.hash, bytes, ms, launches, chunk, h,
+				inst->device_id, c, key.O, key.P, key.imgX, key.imgY, key.maxR, key.maxR2_padded, (double)pk.padding_factor, key.hash,
+				(int)compact, lmin, F, nkept, Pk, bytes, ms, launches, chunk, h,
 				inst->allocator->getTotalSize(), inst->allocator->getTotalFreeSpace());
 	}
 	return &e;
@@ -603,6 +733,21 @@ void stageAAlloc(MlClass *myInstance, Member &m, int thread_id)
 	}
 }
 
+// Diagnostics (RELION_A2_DUMP_DIR): write one batched coarse diff2 class slice to disk (synchronous).
+static std::atomic<int> g_dump_count{0};
+inline void dumpSlice(int iter, long part_id, int c, const XFLOAT *d_out, size_t n, cudaStream_t st)
+{
+	if (g_dump_count.fetch_add(1) >= dumpMax()) return;
+	std::vector<XFLOAT> h(n);
+	HANDLE_ERROR(cudaMemcpyAsync(h.data(), d_out, n * sizeof(XFLOAT), cudaMemcpyDeviceToHost, st));
+	HANDLE_ERROR(cudaStreamSynchronize(st));
+	char fn[1024];
+	std::snprintf(fn, sizeof(fn), "%s/it%03d_p%07ld_c%02d.f32", dumpDir(), iter, part_id, c);
+	FILE *f = std::fopen(fn, "wb");
+	if (f) { std::fwrite(h.data(), sizeof(XFLOAT), n, f); std::fclose(f); }
+	else std::fprintf(stderr, "A2: WARNING cannot write %s\n", fn);
+}
+
 // ---------------------------------------------------------------- stage B
 template <class MlClass>
 void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFactory ptrFactory)
@@ -655,7 +800,8 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 			AccProjectorKernel pk = makeProjKernel(accMLO, m, c);
 			k.O = (long)m.projectorPlans[c * m.sp.nr_images + 0].orientation_num;
 			k.P = (long)m.image_size;
-			k.imgX = pk.imgX; k.imgY = pk.imgY; k.maxR = pk.maxR;
+			k.imgX = pk.imgX; k.imgY = pk.imgY; k.maxR = pk.maxR; k.maxR2_padded = pk.maxR2_padded;
+			std::memcpy(&k.padBits, &pk.padding_factor, sizeof(k.padBits));
 			k.hash = hashes[m.hashSlot[c]];
 			return k;
 		};
@@ -700,7 +846,8 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 			const bool rescore = rescoreOn() != 0;
 			const int cap = rescoreCap();
 			auto al = [](size_t floats) { return ((floats + 63) / 64) * 64; };   // 256-byte aligned sub-buffers
-			const size_t f_rhs = al(2 * (size_t)P * N), f_w = al((size_t)P * B), f_X = al(N * O), f_R = al((size_t)B * O), f_I = al(N);
+			const long Pk = pe->Pk;   // compact K (slice 2a); Pk == P without compaction
+			const size_t f_rhs = al(2 * (size_t)Pk * N), f_w = al((size_t)Pk * B), f_X = al(N * O), f_R = al((size_t)B * O), f_I = al(N);
 			const size_t f_u = rescore ? al(B) : 0, f_c = rescore ? al(B) : 0, f_l = rescore ? al((size_t)B * cap) : 0;
 			if (!ws.get(accMLO->allocator, (f_rhs + f_w + f_X + f_R + f_I + f_u + f_c + f_l) * sizeof(XFLOAT), keepFreeBytes() / 4, st))
 			{
@@ -728,16 +875,16 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 							&(~m.Fimg_)[0], &(~m.Fimg_)[m.image_size], ~m.corr_img, (int)T, (int)P, pk, st, false);
 					const float2 *img_t = reinterpret_cast<const float2 *>(scr);
 					const XFLOAT *fp = scr + 2 * (size_t)T * P + 2 * (size_t)P;
-					build_rhs_kernel<<<(P + 127) / 128, 128, 0, st>>>(img_t, fp, d_rhs, d_w, (int)T, (int)P, b);
+					build_rhs_kernel<<<(unsigned)((Pk + 127) / 128), 128, 0, st>>>(img_t, fp, pe->idx, d_rhs, d_w, (int)T, (int)Pk, b);
 					image_norm_kernel<<<T, 256, 0, st>>>(img_t, d_I, (int)T, (int)P, b);
 				}
 				LAUNCH_HANDLE_ERROR(cudaGetLastError());
 				const float one = 1.f, zero = 0.f;
-				cublasStatus_t s1 = cublasGemmEx(ts->h, CUBLAS_OP_T, CUBLAS_OP_N, (int)N, (int)O, (int)(2 * P), &one, d_rhs, CUDA_R_32F, (int)(2 * P),
-						pe->proj, CUDA_R_32F, (int)(2 * P), &zero, d_X, CUDA_R_32F, (int)N, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+				cublasStatus_t s1 = cublasGemmEx(ts->h, CUBLAS_OP_T, CUBLAS_OP_N, (int)N, (int)O, (int)(2 * Pk), &one, d_rhs, CUDA_R_32F, (int)(2 * Pk),
+						pe->proj, CUDA_R_32F, (int)(2 * Pk), &zero, d_X, CUDA_R_32F, (int)N, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
 				cublasStatus_t s2 = (s1 == CUBLAS_STATUS_SUCCESS) ?
-						cublasGemmEx(ts->h, CUBLAS_OP_T, CUBLAS_OP_N, B, (int)O, (int)P, &one, d_w, CUDA_R_32F, (int)P,
-							pe->q, CUDA_R_32F, (int)P, &zero, d_R, CUDA_R_32F, B, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) : s1;
+						cublasGemmEx(ts->h, CUBLAS_OP_T, CUBLAS_OP_N, B, (int)O, (int)Pk, &one, d_w, CUDA_R_32F, (int)Pk,
+							pe->q, CUDA_R_32F, (int)Pk, &zero, d_R, CUDA_R_32F, B, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) : s1;
 				if (s1 != CUBLAS_STATUS_SUCCESS || s2 != CUBLAS_STATUS_SUCCESS)
 				{
 					ok = false;   // allWeights still hold the seeds: the production kernel below gives the exact v3 result
@@ -765,9 +912,11 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 							const XFLOAT *fp = scr + 2 * (size_t)T * P + 2 * (size_t)P;
 							rescore_select_kernel<<<grid, 256, 0, st>>>(d_R, d_I, out, (int)O, (int)T, B, b, (int)P, m.seed,
 									rescoreWindow(), d_u, d_cnt, d_list, cap, ts->dstats);
-							rescore_kernel<<<128, 256, 0, st>>>(pe->proj, img_t, fp, out, (int)O, (int)T, (int)P, b, m.seed,
+							rescore_kernel<<<128, 256, 0, st>>>(pe->proj, pe->kmap, (int)Pk, img_t, fp, out, (int)O, (int)T, (int)P, b, m.seed,
 									d_cnt, d_list, cap, ts->dstats);
 						}
+						if (dumpDir())
+							dumpSlice(baseMLO->iter, m.part_id, c, out, (size_t)O * T, st);
 						m.pending[c] = 0;
 						m.usedGemm = true;
 					}

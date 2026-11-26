@@ -17,6 +17,11 @@
 // a mutex, and released explicitly at the end of the expectation. Every failure path falls back to the production
 // v3 kernel.
 // Prototype and numerics: wp/A3-gemm-screen tests/a3_gemm_screen.cu (layout 0).
+// Slice 2a (RELION_A2_KCOMPACT=1, default): Proj/Q hold only the pixels whose projection can be nonzero for some
+// orientation of the set (structural radius test, keptPixels() in a2_batch_driver.cuh; ~22% of the P = imgX*imgY
+// table lies outside the projector radius); the RHS/W columns are gathered in the same order and both SGEMMs run with
+// K' = 2Pk resp. Pk. I and the direct-form rescoring still run over all P pixels, so X differs from slice 1 only by
+// FP32 summation order (dropped terms are exact zeros) and rescored entries are bitwise unchanged.
 //
 // Compiled only when CMake enabled it (RELION_A2_BATCH_ENABLED: cuBLAS found, CUDA >= 11.1 for
 // cublasSetWorkspace, single-precision accelerated code: the SGEMMs are CUDA_R_32F). Otherwise A2_COMPILED is 0,
@@ -62,6 +67,17 @@ inline float rescoreWindow() { static const float v = (float)envDouble("RELION_A
 inline int rescoreCap()  { static const int v = envInt("RELION_A2_RESCORE_CAP", 16384); return v > 0 ? v : 16384; }
 // Orientations per projection-build launch (1D grid; tests use small values to exercise the chunking)
 inline int projChunk()   { static const int v = envInt("RELION_A2_PROJ_CHUNK", 16384); return v > 0 ? v : 16384; }
+// Slice 2a: compact the GEMM K dimension to the pixels whose projection can be nonzero for some orientation of the
+// set (structural radius test, see keptPixels()). 1 = on (default), 0 = full pixel table (the slice-1 layout).
+inline int kcompactOn()  { static const int v = envInt("RELION_A2_KCOMPACT", 1); return v; }
+// Diagnostics: at every projection build also project ALL P pixels for all orientations and report the dropped pixels
+// that are nonzero (must be 0; a nonzero count turns compaction off for that matrix) and the real dims that are
+// identically zero over the orientation set.
+inline int kcheck()      { static const int v = envInt("RELION_A2_KCHECK", 0); return v; }
+// Diagnostics: dump the batched coarse diff2 slice (after combine + rescoring) of up to RELION_A2_DUMP_MAX
+// (particle, class) pairs as <dir>/it<iter>_p<part_id>_c<class>.f32 (O*T float32). Adds host syncs; never for timing.
+inline const char *dumpDir() { static const char *v = getenv("RELION_A2_DUMP_DIR"); return (v && *v) ? v : nullptr; }
+inline int dumpMax()     { static const int v = envInt("RELION_A2_DUMP_MAX", 64); return v; }
 
 // Process-wide counters (printed at exit when batching was enabled). Every particle that reaches the CUDA thread
 // loop while B > 1 is counted exactly once in particles_{batched, v3_in_block, full_fallback, singleton_v3}.
@@ -71,6 +87,7 @@ struct Stats
 	std::atomic<unsigned long long> groups{0}, gemm_calls{0}, blocks{0}, subblocks{0}, admission_splits{0};
 	std::atomic<unsigned long long> fb_mismatch{0}, fb_small_group{0}, fb_no_proj{0}, fb_workspace{0}, fb_cublas{0}, fb_ineligible{0}, fb_geometry{0};
 	std::atomic<unsigned long long> proj_builds{0}, proj_bytes{0}, proj_build_us{0}, proj_alloc_fail{0};
+	std::atomic<unsigned long long> proj_P_total{0}, proj_Pk_total{0}, kcheck_builds{0}, kcheck_dropped_nonzero{0};
 	std::atomic<unsigned long long> class_slices_gemm{0}, class_slices_v3{0}, members_multiclass{0}, members_total{0};
 	std::atomic<unsigned long long> rescore_entries_total{0}, rescore_entries{0}, rescore_overflow{0}, rescore_negative{0};
 	~Stats()
@@ -79,7 +96,7 @@ struct Stats
 		std::fprintf(stderr, "A2_STATS B=%d blocks=%llu subblocks=%llu admission_splits=%llu particles_batched=%llu particles_v3_in_block=%llu "
 				"particles_full_fallback=%llu particles_singleton_v3=%llu particles_total=%llu "
 				"groups=%llu gemm_calls=%llu fallback{mismatch=%llu small_group=%llu no_proj=%llu workspace=%llu cublas=%llu ineligible=%llu geometry=%llu} "
-				"proj_builds=%llu proj_bytes_total=%llu proj_build_ms_total=%.3f proj_alloc_fail=%llu "
+				"proj_builds=%llu proj_bytes_total=%llu proj_build_ms_total=%.3f proj_alloc_fail=%llu kcompact{on=%d P_total=%llu Pk_total=%llu kcheck_builds=%llu dropped_nonzero=%llu} "
 				"class_slices{gemm=%llu v3=%llu} members{total=%llu multiclass=%llu} "
 				"rescore{entries_scored_by_gemm=%llu rescored=%llu fraction=%.3g overflow_members=%llu negative=%llu}\n",
 				batchSize(), (unsigned long long)blocks, (unsigned long long)subblocks, (unsigned long long)admission_splits,
@@ -90,6 +107,8 @@ struct Stats
 				(unsigned long long)fb_mismatch, (unsigned long long)fb_small_group, (unsigned long long)fb_no_proj,
 				(unsigned long long)fb_workspace, (unsigned long long)fb_cublas, (unsigned long long)fb_ineligible, (unsigned long long)fb_geometry,
 				(unsigned long long)proj_builds, (unsigned long long)proj_bytes, proj_build_us * 1e-3, (unsigned long long)proj_alloc_fail,
+				kcompactOn(), (unsigned long long)proj_P_total, (unsigned long long)proj_Pk_total, (unsigned long long)kcheck_builds,
+				(unsigned long long)kcheck_dropped_nonzero,
 				(unsigned long long)class_slices_gemm, (unsigned long long)class_slices_v3,
 				(unsigned long long)members_total, (unsigned long long)members_multiclass,
 				(unsigned long long)rescore_entries_total, (unsigned long long)rescore_entries,
@@ -114,6 +133,9 @@ inline void logOnce(std::atomic<int> &flag, const char *msg)
 #include <vector>
 #include <memory>
 #include <climits>
+#include <cmath>
+#include <cstring>
+#include <algorithm>
 #include "src/acc/cuda/cuda_kernels/diff2_coarse_tiled.cuh"
 #include "src/acc/cuda/custom_allocator.cuh"
 
@@ -140,12 +162,73 @@ __global__ void hash_kernel(const XFLOAT *__restrict__ v, size_t n, unsigned lon
 		atomicAdd(out, h);
 }
 
-// Proj[o][p] = (re, im) exactly as the v3 kernel's projection (before the fp multiply); Q[o][p] = re^2 + im^2.
-// Pixel table identical to d2c_tiled::prep_kernel: x = p % imgX, y = p / imgX (wrapped above maxR).
-// 1D grid: block = (orientation o0 + blockIdx.x / pBlocks, pixel chunk blockIdx.x % pBlocks); the launcher splits
+// Proj[o][j] = (re, im) of kept pixel p = idx[j], exactly as the v3 kernel's projection (before the fp multiply);
+// Q[o][j] = re^2 + im^2. idx[j] < 0 (alignment padding) gives +0. Pixel table identical to d2c_tiled::prep_kernel:
+// x = p % imgX, y = p / imgX (wrapped above maxR). With compaction off idx is the identity (Pk = P).
+// 1D grid: block = (orientation o0 + blockIdx.x / pBlocks, column chunk blockIdx.x % pBlocks); the launcher splits
 // the orientation axis into chunks so neither the grid nor any index exceeds the CUDA limits (O > 65535 supported).
-__global__ void build_proj_kernel(AccProjectorKernel pk, const XFLOAT *__restrict__ eulers,
-		float2 *__restrict__ proj, XFLOAT *__restrict__ q, long o0, int nO, int P, int pBlocks)
+__global__ void build_proj_kernel(AccProjectorKernel pk, const XFLOAT *__restrict__ eulers, const int *__restrict__ idx,
+		float2 *__restrict__ proj, XFLOAT *__restrict__ q, long o0, int nO, int Pk, int pBlocks)
+{
+	const long ol = (long)blockIdx.x / pBlocks;
+	const int j = (int)(blockIdx.x % pBlocks) * blockDim.x + threadIdx.x;
+	if (j >= Pk || ol >= nO) return;
+	const long o = o0 + ol;
+	const int p = idx[j];
+	float2 v = make_float2(0.f, 0.f);
+	if (p >= 0)
+	{
+		int x = p % pk.imgX;
+		int y = p / pk.imgX;
+		if (y > pk.maxR)
+			y -= pk.imgY;
+		const XFLOAT *e = eulers + (size_t)o * 9;
+		float2 raw; XFLOAT sg;
+		d2c_tiled::project3D_bf_deferred(pk, (XFLOAT)x, (XFLOAT)y, e[0], e[1], e[3], e[4], e[6], e[7], raw, sg);
+		v = make_float2(raw.x, sg * raw.y);
+	}
+	proj[(size_t)o * Pk + j] = v;
+	q[(size_t)o * Pk + j] = v.x * v.x + v.y * v.y;
+}
+
+// Per orientation, the smallest eigenvalue of the Gram matrix of the two Euler columns the projection uses
+// (a = (e0,e3,e6), b = (e1,e4,e7)) and their squared Frobenius norm |a|^2 + |b|^2, in double; folded into
+// out[0] = min lambda_min (rounded down to float) and out[1] = max |a|^2+|b|^2 (rounded up), as order-preserving
+// uint keys of non-negative floats (out[0] initialised to 0xffffffff, out[1] to 0).
+// For any pixel (x, y): |M (x, y, 0)|^2 >= lambda_min (x^2 + y^2), so the padded radius r2 the projection tests is
+// bounded below independently of the orientation (see keptPixels()).
+__global__ void euler_gram_kernel(const XFLOAT *__restrict__ eulers, long O, unsigned int *__restrict__ out)
+{
+	double lmin = 1e300, fmx = 0.;
+	for (long o = (long)blockIdx.x * blockDim.x + threadIdx.x; o < O; o += (long)gridDim.x * blockDim.x)
+	{
+		const XFLOAT *e = eulers + (size_t)o * 9;
+		const double a0 = e[0], a1 = e[3], a2 = e[6], b0 = e[1], b1 = e[4], b2 = e[7];
+		const double A = a0 * a0 + a1 * a1 + a2 * a2, C = b0 * b0 + b1 * b1 + b2 * b2, Bc = a0 * b0 + a1 * b1 + a2 * b2;
+		const double h = 0.5 * (A - C);
+		const double l = 0.5 * (A + C) - sqrt(h * h + Bc * Bc);
+		lmin = fmin(lmin, l);
+		fmx = fmax(fmx, A + C);
+	}
+	const float lf = lmin >= 0. ? __double2float_rd(lmin) : 0.f;   // non-negative by construction (clamp rounding)
+	const float ff = __double2float_ru(fmx);
+	unsigned int kl = __float_as_uint(lf), kf = __float_as_uint(ff);
+	for (int off = 16; off > 0; off >>= 1)
+	{
+		kl = min(kl, __shfl_down_sync(0xffffffff, kl, off));
+		kf = max(kf, __shfl_down_sync(0xffffffff, kf, off));
+	}
+	if ((threadIdx.x & 31) == 0)
+	{
+		atomicMin(&out[0], kl);
+		atomicMax(&out[1], kf);
+	}
+}
+
+// Diagnostics (RELION_A2_KCHECK): flags[2p + {0,1}] |= 1 if Re / Im of pixel p's projection is nonzero for some
+// orientation (all P pixels, production projection); 1D grid as build_proj_kernel.
+__global__ void kcheck_kernel(AccProjectorKernel pk, const XFLOAT *__restrict__ eulers, unsigned int *__restrict__ flags,
+		long o0, int nO, int P, int pBlocks)
 {
 	const long ol = (long)blockIdx.x / pBlocks;
 	const int p = (int)(blockIdx.x % pBlocks) * blockDim.x + threadIdx.x;
@@ -158,27 +241,36 @@ __global__ void build_proj_kernel(AccProjectorKernel pk, const XFLOAT *__restric
 	const XFLOAT *e = eulers + (size_t)o * 9;
 	float2 raw; XFLOAT sg;
 	d2c_tiled::project3D_bf_deferred(pk, (XFLOAT)x, (XFLOAT)y, e[0], e[1], e[3], e[4], e[6], e[7], raw, sg);
-	const float2 v = make_float2(raw.x, sg * raw.y);
-	proj[(size_t)o * P + p] = v;
-	q[(size_t)o * P + p] = v.x * v.x + v.y * v.y;
+	if (raw.x != 0.f && flags[2 * p] == 0u) atomicOr(&flags[2 * p], 1u);
+	if (raw.y != 0.f && flags[2 * p + 1] == 0u) atomicOr(&flags[2 * p + 1], 1u);
 }
 
-// RHS column n = b*T + t (column-major, ld = 2P): rows 2p, 2p+1 = f_b[p] * img_t_b[p][t]; W[b][p] = f_b[p]^2.
-__global__ void build_rhs_kernel(const float2 *__restrict__ img_t, const XFLOAT *__restrict__ fp, float2 *__restrict__ rhs,
-		XFLOAT *__restrict__ w, int T, int P, int b)
+// RHS column n = b*T + t (column-major, ld = 2Pk): rows 2j, 2j+1 = f_b[p] * img_t_b[p][t] for kept pixel p = idx[j]
+// (the same column order as Proj); W[b][j] = f_b[p]^2. Padding columns (idx < 0) are 0.
+__global__ void build_rhs_kernel(const float2 *__restrict__ img_t, const XFLOAT *__restrict__ fp, const int *__restrict__ idx,
+		float2 *__restrict__ rhs, XFLOAT *__restrict__ w, int T, int Pk, int b)
 {
-	const int p = blockIdx.x * blockDim.x + threadIdx.x;
-	if (p >= P) return;
+	const int j = blockIdx.x * blockDim.x + threadIdx.x;
+	if (j >= Pk) return;
+	const int p = idx[j];
+	if (p < 0)
+	{
+		for (int t = 0; t < T; t++)
+			rhs[(size_t)(b * T + t) * Pk + j] = make_float2(0.f, 0.f);
+		w[(size_t)b * Pk + j] = 0.f;
+		return;
+	}
 	const XFLOAT f = fp[p];
 	for (int t = 0; t < T; t++)
 	{
 		const float2 m = img_t[(size_t)p * T + t];
-		rhs[(size_t)(b * T + t) * P + p] = make_float2(f * m.x, f * m.y);
+		rhs[(size_t)(b * T + t) * Pk + j] = make_float2(f * m.x, f * m.y);
 	}
-	w[(size_t)b * P + p] = f * f;
+	w[(size_t)b * Pk + j] = f * f;
 }
 
-// I[b*T+t] = sum_p |img_t_b[p][t]|^2 ; one block (256 threads) per t.
+// I[b*T+t] = sum_p |img_t_b[p][t]|^2 over ALL P pixels (not compacted: dropped pixels have Proj = 0 but contribute
+// |img_t|^2 to the direct-form score); one block (256 threads) per t.
 __global__ void image_norm_kernel(const float2 *__restrict__ img_t, XFLOAT *__restrict__ inorm, int T, int P, int b)
 {
 	const int t = blockIdx.x;
@@ -204,6 +296,8 @@ __global__ void image_norm_kernel(const float2 *__restrict__ img_t, XFLOAT *__re
 // order (cuBLAS tiling / split-K, CUBLAS_COMPUTE_32F, TF32 disabled):
 //   X  = sum over K = 2P products of the rounded RHS (f*img, +u) and Proj : |dX| <= gamma_{2P+1} sum|.| <= gamma_{2P+1} sqrt(R I)
 //   R  = sum over P non-negative products of f^2 (+u) and |proj|^2 (+2u)  : |dR| <= gamma_{P+3} R
+// (slice 2a: the GEMMs run over K' = 2Pk <= 2P resp. Pk <= P; the bound is evaluated with the full P, which is
+//  conservative: gamma_n grows with n, and the dropped / padding terms are exact zeros)
 //   I  = sum over P non-negative terms                                     : |dI| <= gamma_{P+1} I
 //   combine: three roundings on magnitudes <= seed + R + I + 2|X|          : gamma_3 (seed + 2 (R + I))
 // With 2|dX| <= 2 gamma sqrt(R I) <= gamma (R + I):
@@ -273,10 +367,13 @@ __global__ void rescore_select_kernel(const XFLOAT *__restrict__ R, const XFLOAT
 	}
 }
 
-// Direct-form rescoring with the v3 kernel's arithmetic per (o,t): out = seed + sum_p (fp*proj - img_t)^2 (re, im).
+// Direct-form rescoring with the v3 kernel's arithmetic per (o,t): out = seed + sum_p (fp*proj - img_t)^2 (re, im),
+// over ALL P pixels in the original order; proj of pixel p is the compact column kmap[p], or +0 if p was dropped
+// (exactly the value the projection returns there, so the result is bitwise that of the uncompacted matrix).
 // One warp per entry; the entry count is read on the device (no host sync). If more entries were selected than fit
 // the list, the whole O x T slice is rescored. dstats: [0] entries rescored, [1] overflowing members, [2] entries seen.
-__global__ void rescore_kernel(const float2 *__restrict__ proj, const float2 *__restrict__ img_t, const XFLOAT *__restrict__ fp,
+__global__ void rescore_kernel(const float2 *__restrict__ proj, const int *__restrict__ kmap, int Pk,
+		const float2 *__restrict__ img_t, const XFLOAT *__restrict__ fp,
 		XFLOAT *__restrict__ out, int O, int T, int P, int b, XFLOAT seed, const unsigned int *__restrict__ cnt,
 		const unsigned int *__restrict__ list, int cap, unsigned long long *__restrict__ dstats)
 {
@@ -299,7 +396,8 @@ __global__ void rescore_kernel(const float2 *__restrict__ proj, const float2 *__
 		float acc = 0.f;
 		for (int p = lane; p < P; p += 32)
 		{
-			float2 v = proj[(size_t)o * P + p];
+			const int j = kmap[p];
+			float2 v = j >= 0 ? proj[(size_t)o * Pk + j] : make_float2(0.f, 0.f);
 			const XFLOAT f = fp[p];
 			v.x *= f;
 			v.y *= f;
@@ -338,12 +436,16 @@ struct Workspace
 };
 
 // ---------------------------------------------------------------- shared projection matrices (one per class)
+// Every input of the matrix content and of the kept-column set (keptPixels(): pixel table imgX/imgY/maxR/P, radius
+// test maxR2_padded/padding_factor, Euler set via its content hash); RELION_A2_KCOMPACT is a process constant.
 struct ProjKey
 {
-	long O = 0, P = 0, imgX = 0, imgY = 0, maxR = 0;
+	long O = 0, P = 0, imgX = 0, imgY = 0, maxR = 0, maxR2_padded = 0;
+	unsigned int padBits = 0;
 	unsigned long long hash = 0;
 	bool operator==(const ProjKey &k) const
-	{ return O == k.O && P == k.P && imgX == k.imgX && imgY == k.imgY && maxR == k.maxR && hash == k.hash; }
+	{ return O == k.O && P == k.P && imgX == k.imgX && imgY == k.imgY && maxR == k.maxR && maxR2_padded == k.maxR2_padded &&
+			padBits == k.padBits && hash == k.hash; }
 };
 
 struct ProjEntry
@@ -351,8 +453,11 @@ struct ProjEntry
 	bool valid = false, failed = false;
 	ProjKey key;
 	CudaCustomAllocator::Alloc *alloc = nullptr;
-	float2 *proj = nullptr;
-	XFLOAT *q = nullptr;
+	float2 *proj = nullptr;    // [O][Pk]
+	XFLOAT *q = nullptr;       // [O][Pk]
+	int *idx = nullptr;        // [Pk] kept pixel of each column (-1: alignment padding)
+	int *kmap = nullptr;       // [P]  column of each pixel (-1: dropped)
+	long Pk = 0, kept = 0;     // GEMM columns (kept rounded up to a multiple of 4) and kept pixels
 	size_t bytes = 0;
 	double build_ms = 0;
 };

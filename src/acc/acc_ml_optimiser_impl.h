@@ -6,7 +6,9 @@
 #include "src/acc/acc_ctf_cache_job.h"
 #include "src/acc/acc_ctf_cache_key.h"
 #include "src/d4_trace.h"
+#include "src/d4_pass3.h"
 #include <chrono>
+#include <unistd.h>
 static omp_lock_t global_mutex;
 
 #ifdef _SYCL_ENABLED
@@ -1514,7 +1516,8 @@ void getAllSquaredDifferencesFine(
 	std::vector<MultidimArray<Complex > > dummy;
 	std::vector<std::vector<MultidimArray<Complex > > > dummy2;
 	MultidimArray<RFLOAT> dummyRF;
-	baseMLO->precalculateShiftedImagesCtfsAndInvSigma2s(false, false, op.part_id, sp.current_oversampling, op.metadata_offset, // inserted SHWS 12112015
+	// fine passes: translations (and image size) at adaptive_oversampling (== sp.current_oversampling natively)
+	baseMLO->precalculateShiftedImagesCtfsAndInvSigma2s(false, false, op.part_id, baseMLO->adaptive_oversampling, op.metadata_offset, // inserted SHWS 12112015
 			sp.itrans_min, sp.itrans_max, op.Fimg, dummy, op.Fctf, op.old_offset, dummy2, dummy2,
 			op.local_Fctf, op.local_sqrtXi2, op.local_Minvsigma2, op.FstMulti, dummyRF);
 	CTOC(accMLO->timer,"precalculateShiftedImagesCtfsAndInvSigma2s");
@@ -1699,8 +1702,9 @@ void getAllSquaredDifferencesFine(
 
                 CTIC(accMLO->timer,"pair_list_1");
                 long unsigned significant_num(0);
-                long int nr_over_orient = baseMLO->sampling.oversamplingFactorOrientations(sp.current_oversampling);
-                long int nr_over_trans = baseMLO->sampling.oversamplingFactorTranslations(sp.current_oversampling);
+                // (== oversamplingFactor*(sp.current_oversampling) in native passes; D4 pass 3 oversamples rot only)
+                long int nr_over_orient = sp.nr_oversampled_rot;
+                long int nr_over_trans = sp.nr_oversampled_trans;
                 // Prepare the mask of the weight-array for this class
                 if (FPCMasks[exp_iclass].weightNum==0)
                     FPCMasks[exp_iclass].firstPos = newDataSize;
@@ -2764,7 +2768,8 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 	MultidimArray<RFLOAT> exp_local_STMulti;
 	bool do_subtomo_correction = YSIZE(op.FstMulti) > 1;
 
-	baseMLO->precalculateShiftedImagesCtfsAndInvSigma2s(false, true, op.part_id, sp.current_oversampling, op.metadata_offset, // inserted SHWS 12112015
+	// translations at adaptive_oversampling (== sp.current_oversampling natively after the fine pass; D4 pass 3 keeps them)
+	baseMLO->precalculateShiftedImagesCtfsAndInvSigma2s(false, true, op.part_id, baseMLO->adaptive_oversampling, op.metadata_offset, // inserted SHWS 12112015
 			sp.itrans_min, sp.itrans_max, op.Fimg, op.Fimg_nomask, op.Fctf, op.old_offset, dummy2, dummy2,
 			op.local_Fctf, op.local_sqrtXi2, op.local_Minvsigma2, op.FstMulti, exp_local_STMulti);
 
@@ -3062,13 +3067,14 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 
     //TODO We already have rot, tilt and psi don't calculated them again
     if(baseMLO->do_skip_align || baseMLO->do_skip_rotate)
-           baseMLO->sampling.getOrientations(sp.idir_min, sp.ipsi_min, baseMLO->adaptive_oversampling, oversampled_rot, oversampled_tilt, oversampled_psi,
+           baseMLO->sampling.getOrientations(sp.idir_min, sp.ipsi_min, sp.current_oversampling, oversampled_rot, oversampled_tilt, oversampled_psi,
                    op.pointer_dir_nonzeroprior, op.directions_prior, op.pointer_psi_nonzeroprior, op.psi_prior);
     else
-           baseMLO->sampling.getOrientations(op.max_index.idir, op.max_index.ipsi, baseMLO->adaptive_oversampling, oversampled_rot, oversampled_tilt, oversampled_psi,
+           baseMLO->sampling.getOrientations(op.max_index.idir, op.max_index.ipsi, sp.current_oversampling, oversampled_rot, oversampled_tilt, oversampled_psi,
                 op.pointer_dir_nonzeroprior, op.directions_prior, op.pointer_psi_nonzeroprior, op.psi_prior);
 
-    baseMLO->sampling.getOrientations(op.max_index.idir, op.max_index.ipsi, baseMLO->adaptive_oversampling, oversampled_rot, oversampled_tilt, oversampled_psi,
+    // orientation oversampling of the finest pass (== adaptive_oversampling natively; A+1 after D4 pass 3)
+    baseMLO->sampling.getOrientations(op.max_index.idir, op.max_index.ipsi, sp.current_oversampling, oversampled_rot, oversampled_tilt, oversampled_psi,
             op.pointer_dir_nonzeroprior, op.directions_prior, op.pointer_psi_nonzeroprior, op.psi_prior);
 
     RFLOAT rot = oversampled_rot[op.max_index.ioverrot];
@@ -3931,6 +3937,191 @@ inline void d4RecordFinal(MlOptimiser *b, OptimisationParamters &op, d4trace::Re
 	d4trace::push(rec);
 }
 
+// -------------------- D4 pass 3 (RELION_D4_PASS3) --------------------------
+// See src/d4_pass3.h for the design. Off (env unset) = d4p3Eligible returns false before touching any state.
+template <class MlClass>
+inline bool d4p3Eligible(MlClass *inst, SamplingParameters &sp)
+{
+#ifdef _CUDA_ENABLED
+	if (!d4p3::requested()) return false;
+	MlOptimiser *b = inst->baseMLO;
+	return b->iter >= d4p3::fromIter() && b->do_auto_refine && b->adaptive_oversampling > 0 &&
+			b->mymodel.orientational_prior_mode == NOPRIOR &&
+			!((b->iter == 1 && b->do_firstiter_cc) || b->do_always_cc) && !b->do_join_random_halves &&
+			b->mymodel.nr_bodies == 1 && sp.nr_images == 1 && !b->do_skip_align && !b->do_skip_rotate &&
+			!b->do_only_sample_tilt && !b->mydata.is_tomo && !b->do_helical_refine && !b->is_som_iter &&
+			!b->do_grad;
+#else
+	return false;
+#endif
+}
+
+// Debug dump state for the calling thread (RELION_D4_PASS3_DUMP): captured pass-2 diff2 of the current particle.
+struct D4P3DumpState
+{
+	int iter = -1, done = 0;
+	bool active = false;
+	std::vector<XFLOAT> diff2_pass2;
+};
+inline D4P3DumpState &d4p3DumpState()
+{
+	static thread_local D4P3DumpState st;
+	return st;
+}
+
+// Called after the pass-2 diff2 kernel, before the weight conversion: in dump mode, copy the raw pass-2 diff2.
+template <class MlClass>
+void d4p3CapturePass2(MlClass *inst, SamplingParameters &sp, IndexedDataArray &FPW)
+{
+#ifdef _CUDA_ENABLED
+	D4P3DumpState &st = d4p3DumpState();
+	st.active = false;
+	if (!d4p3::dumpEnabled() || !d4p3Eligible(inst, sp)) return;
+	if (st.iter != inst->baseMLO->iter) { st.iter = inst->baseMLO->iter; st.done = 0; }
+	if (st.done >= d4p3::dumpPerThread()) return;
+	st.active = true;
+	const size_t n = FPW.weights.getSize();
+	st.diff2_pass2.resize(n);
+	DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
+	DEBUG_HANDLE_ERROR(cudaMemcpy(st.diff2_pass2.data(), ~FPW.weights, n * sizeof(XFLOAT), cudaMemcpyDeviceToHost));
+#endif
+}
+
+// After the native pass-2 weight conversion. If pass 3 is eligible: build the parent set from the significant pass-2
+// samples, score the level-(A+1) children at the parents' significant pass-2 translations into FPW3/FPCM3/FPD3,
+// convert them to weights (one normalisation, native fine significance), release the pass-2 arrays and return true;
+// the caller then hands the pass-3 structures to storeWeightedSums. sp is left describing the pass-3 sampling
+// (current_oversampling A+1 for orientations, translations unchanged), which storeWeightedSums decodes with.
+template <class MlClass>
+bool d4p3RunPass3(MlClass *myInstance, OptimisationParamters &op, SamplingParameters &sp,
+		IndexedDataArray &FPW2, IndexedDataArray &FPW3, std::vector<IndexedDataArrayMask> &FPCM3,
+		ProjectionParams &FPD3, AccPtrFactory ptrFactory, int ibody, int thread_id)
+{
+#ifdef _CUDA_ENABLED
+	if (!d4p3Eligible(myInstance, sp)) return false;
+	MlOptimiser *baseMLO = myInstance->baseMLO;
+	const double t0 = d4NowUs();
+	const int A = baseMLO->adaptive_oversampling;
+	const long nro2 = sp.nr_oversampled_rot, nrt = sp.nr_oversampled_trans;
+	const long nro3 = baseMLO->sampling.oversamplingFactorOrientations(A + 1);
+	const long nchild = nro3 / nro2;
+	const long translation_num = (long)(sp.itrans_max - sp.itrans_min + 1) * nrt;
+
+	// 1. significant pass-2 samples (host copies of the exponentiated weights and their hidden indices are current
+	//    after the fine conversion; significance exactly as in collect2jobs/wavg: weight >= significant_weight)
+	D4P3Mask mask;
+	mask.init(baseMLO->sampling.is_3D, A, nro2, nro3, translation_num);
+	const size_t n2 = FPW2.weights.getSize();
+	const XFLOAT sigw2 = (XFLOAT)op.significant_weight;
+	long nsig2 = 0;
+	for (size_t i = 0; i < n2; i++)
+	{
+		const XFLOAT w = FPW2.weights[i];
+		if (!(w >= sigw2) || !(w > (XFLOAT)0))
+			continue;
+		size_t h = FPW2.ihidden_overs[i];
+		const long iover_trans = h % nrt; h /= nrt;
+		const long iover_rot2 = h % nro2;
+		const size_t ihidden = h / nro2;
+		const long itrans_local = ihidden % sp.nr_trans;
+		const size_t iorientclass = ihidden / sp.nr_trans;
+		mask.set(iorientclass, iover_rot2, itrans_local * nrt + iover_trans);
+		nsig2++;
+	}
+	const long parents = (long)mask.rowOf.size();
+
+	// Dump: pass-2 side before the arrays are released
+	D4P3DumpState &dst = d4p3DumpState();
+	const bool dump = d4p3::dumpEnabled() && dst.active;
+	std::vector<size_t> d_h2; std::vector<XFLOAT> d_w2;
+	const double sum2 = op.sum_weight, sigw2d = op.significant_weight;
+	if (dump)
+	{
+		d_h2.assign(&FPW2.ihidden_overs[0], &FPW2.ihidden_overs[0] + n2);
+		d_w2.assign(&FPW2.weights[0], &FPW2.weights[0] + n2);
+	}
+	FPW2.dual_free_all();
+
+	// 2. pass-3 sampling and jobs
+	sp.current_oversampling = A + 1;
+	sp.nr_oversampled_rot = nro3;
+	op.min_diff2 = 0.;
+	op.d4p3 = &mask;
+	FPD3.orientationNumAllClasses = 0;
+	for (int exp_iclass = sp.iclass_min; exp_iclass <= sp.iclass_max; exp_iclass++)
+	{
+		if (exp_iclass > 0)
+			FPD3.class_idx[exp_iclass] = FPD3.rots.size();
+		FPD3.class_entries[exp_iclass] = 0;
+		FPD3.orientationNumAllClasses += generateProjectionSetupFine(op, sp, baseMLO, exp_iclass, FPD3);
+	}
+	const long children = (long)FPD3.orientationNumAllClasses;
+	const long leaves_expected = nsig2 * nchild;
+	FPW3.setDataSize(leaves_expected);
+	FPW3.dual_alloc_all();
+	getAllSquaredDifferencesFine<MlClass>(2, op, sp, baseMLO, myInstance, FPW3, FPCM3, FPD3, ptrFactory, ibody);
+	op.d4p3 = nullptr;
+	const long leaves = (long)FPW3.weights.getSize();
+	if (children != parents * nchild || leaves != leaves_expected)
+	{
+		std::cerr << " D4P3 ERROR part_id= " << op.part_id << " parents= " << parents << " children= " << children
+		          << " leaves= " << leaves << " expected " << leaves_expected << std::endl;
+		REPORT_ERROR("D4P3: pass-3 child/leaf count does not match the significant pass-2 set");
+	}
+	std::vector<XFLOAT> d_diff3;
+	if (dump)
+	{
+		d_diff3.resize(leaves);
+		DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
+		DEBUG_HANDLE_ERROR(cudaMemcpy(d_diff3.data(), ~FPW3.weights, leaves * sizeof(XFLOAT), cudaMemcpyDeviceToHost));
+	}
+	AccPtr<XFLOAT> Mweight = ptrFactory.make<XFLOAT>(); //DUMMY
+	convertAllSquaredDifferencesToWeights<MlClass>(2, op, sp, baseMLO, myInstance, FPW3, FPCM3, Mweight, ptrFactory, ibody);
+	const double us = d4NowUs() - t0;
+	d4p3::add(parents, children, leaves, nsig2, us);
+
+	if (dump)
+	{
+		dst.done++;
+		char fn[1024];
+		snprintf(fn, sizeof(fn), "%s/d4p3_it%03d_pid%d_t%02d_p%ld.txt", d4p3::dumpDir().c_str(), baseMLO->iter, (int)getpid(),
+				thread_id, (long)op.part_id);
+		FILE *f = fopen(fn, "w");
+		if (f)
+		{
+			fprintf(f, "# iter %d part_id %ld A %d nro2 %ld nro3 %ld nrt %ld nr_trans %lu nr_dir %lu nr_psi %lu\n", baseMLO->iter,
+					(long)op.part_id, A, nro2, nro3, nrt, sp.nr_trans, sp.nr_dir, sp.nr_psi);
+			fprintf(f, "# pass2 sum_weight %.10g significant_weight %.10g n %zu nsig %ld parents %ld\n", sum2, sigw2d, n2, nsig2, parents);
+			fprintf(f, "# pass3 sum_weight %.10g significant_weight %.10g max_weight %.10g n %ld children %ld\n", op.sum_weight,
+					op.significant_weight, op.max_weight, leaves, children);
+			// best pass-3 leaf, its parent and all level-A orientations of its coarse cell
+			Indices mi = op.max_index;
+			mi.fineIndexToFineIndices(sp);
+			std::vector<RFLOAT> r3, t3, p3, r2, t2, p2;
+			baseMLO->sampling.getOrientations(mi.idir, mi.ipsi, A + 1, r3, t3, p3, op.pointer_dir_nonzeroprior, op.directions_prior,
+					op.pointer_psi_nonzeroprior, op.psi_prior);
+			baseMLO->sampling.getOrientations(mi.idir, mi.ipsi, A, r2, t2, p2, op.pointer_dir_nonzeroprior, op.directions_prior,
+					op.pointer_psi_nonzeroprior, op.psi_prior);
+			fprintf(f, "best fineIdx %zu iclass %zu idir %zu ipsi %zu itrans %zu ioverrot3 %zu iovertrans %zu parent %ld angles %.6f %.6f %.6f\n",
+					(size_t)op.max_index.fineIdx, mi.iclass, mi.idir, mi.ipsi, mi.itrans, mi.ioverrot, mi.iovertrans,
+					mask.parentOf((long)mi.ioverrot), (double)r3[mi.ioverrot], (double)t3[mi.ioverrot], (double)p3[mi.ioverrot]);
+			for (size_t k = 0; k < r2.size(); k++)
+				fprintf(f, "cell2 %zu %.6f %.6f %.6f\n", k, (double)r2[k], (double)t2[k], (double)p2[k]);
+			for (size_t k = 0; k < r3.size(); k++)
+				fprintf(f, "cell3 %zu parent %ld %.6f %.6f %.6f\n", k, mask.parentOf((long)k), (double)r3[k], (double)t3[k], (double)p3[k]);
+			for (size_t i = 0; i < n2; i++)
+				fprintf(f, "p2 %zu %.9g %.9g\n", d_h2[i], (double)dst.diff2_pass2[i], (double)d_w2[i]);
+			for (long i = 0; i < leaves; i++)
+				fprintf(f, "p3 %zu %.9g %.9g\n", (size_t)FPW3.ihidden_overs[i], (double)d_diff3[i], (double)FPW3.weights[i]);
+			fclose(f);
+		}
+	}
+	return true;
+#else
+	return false;
+#endif
+}
+
 // -------------------- accDoExpectationOneParticle ---------------------------
 // ----------------------------------------------------------------------------
 template <class MlClass>
@@ -4188,6 +4379,7 @@ baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_D);
                 CTIC(timer,"getAllSquaredDifferencesFine");
 				ACC_STAGE(D2_FINE, getAllSquaredDifferencesFine<MlClass>(ipass, op, sp, baseMLO, myInstance, FinePassWeights, FinePassClassMasks, FineProjectionData, ptrFactory, ibody));
 				CTOC(timer,"getAllSquaredDifferencesFine");
+				if (d4p3::dumpEnabled()) d4p3CapturePass2<MlClass>(myInstance, sp, FinePassWeights);  // D4 pass 3 debug dump only
 
 				AccPtr<XFLOAT> Mweight = ptrFactory.make<XFLOAT>(); //DUMMY
 
@@ -4200,6 +4392,16 @@ baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_D);
 
 			CTOC(timer,"weightPass");
 		}
+		// D4 pass 3 (RELION_D4_PASS3): angular-only third pass replacing the significant pass-2 samples by their
+		// children; when it runs, storeWeightedSums consumes the pass-3 structures. Off = not eligible, no-op.
+		IndexedDataArray FinePassWeights3(ptrFactory);
+		std::vector <IndexedDataArrayMask > FinePassClassMasks3( std::vector <IndexedDataArrayMask >(baseMLO->mymodel.nr_classes, ptrFactory));
+		ProjectionParams FineProjectionData3( baseMLO->mymodel.nr_classes);
+		const bool d4p3ran = d4p3RunPass3<MlClass>(myInstance, op, sp, FinePassWeights, FinePassWeights3, FinePassClassMasks3,
+				FineProjectionData3, ptrFactory, ibody, thread_id);
+		IndexedDataArray &FPWstore = d4p3ran ? FinePassWeights3 : FinePassWeights;
+		std::vector <IndexedDataArrayMask > &FPCMstore = d4p3ran ? FinePassClassMasks3 : FinePassClassMasks;
+		ProjectionParams &FPDstore = d4p3ran ? FineProjectionData3 : FineProjectionData;
 #ifdef TIMING
 // Only time one thread
 if (thread_id == 0)
@@ -4211,7 +4413,7 @@ baseMLO->timer.tic(baseMLO->TIMING_ESP_DIFF2_E);
 		sp.current_image_size = baseMLO->mymodel.current_size;
         AccPtrBundle bundleSWS(ptrFactory.makeBundle());
 
-        bundleSWS.setSize(2*(FineProjectionData.orientationNumAllClasses)*sizeof(unsigned long));
+        bundleSWS.setSize(2*(FPDstore.orientationNumAllClasses)*sizeof(unsigned long));
         bundleSWS.allAlloc();
 
 #if defined(_SYCL_ENABLED) && defined(USE_ONEDPL)
@@ -4230,7 +4432,7 @@ baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_E);
 #endif
 		CTIC(timer,"storeWeightedSums");
 		if (d4on) d4t = d4NowUs();
-		ACC_STAGE(STORE_WSUMS, storeWeightedSums<MlClass>(op, sp, baseMLO, myInstance, FinePassWeights, FineProjectionData, FinePassClassMasks, ptrFactory, ibody, bundleSWS));
+		ACC_STAGE(STORE_WSUMS, storeWeightedSums<MlClass>(op, sp, baseMLO, myInstance, FPWstore, FPDstore, FPCMstore, ptrFactory, ibody, bundleSWS));
 		CTOC(timer,"storeWeightedSums");
 		if (d4on)
 		{
@@ -4239,6 +4441,7 @@ baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_E);
 		}
 
         FinePassWeights.dual_free_all();
+        FinePassWeights3.dual_free_all();
     }
 
 	CTOC(timer,"oneParticle");

@@ -1028,30 +1028,41 @@ void stageC(MlClass *myInstance, Member &m, int thread_id, AccPtrFactory ptrFact
 			baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_D);
 #endif
 		ACC_STAGE(D2_FINE, getAllSquaredDifferencesFine<MlClass>(ipass, op, sp, baseMLO, myInstance, m.FinePassWeights, m.FinePassClassMasks, m.FineProjectionData, ptrFactory, ibody));
+		if (d4p3::dumpEnabled()) d4p3CapturePass2<MlClass>(myInstance, sp, m.FinePassWeights);  // D4 pass 3 debug dump only
 		AccPtr<XFLOAT> Mweight = ptrFactory.make<XFLOAT>(); //DUMMY
 		ACC_STAGE(W_FINE, convertAllSquaredDifferencesToWeights<MlClass>(ipass, op, sp, baseMLO, myInstance, m.FinePassWeights, m.FinePassClassMasks, Mweight, ptrFactory, ibody));
 		if (d4on) d4rec.t_pass2_us = d4NowUs() - d4t;
 	}
+	// D4 pass 3 (RELION_D4_PASS3), identical to accDoExpectationOneParticle; off = no-op.
+	IndexedDataArray FinePassWeights3(ptrFactory);
+	std::vector <IndexedDataArrayMask > FinePassClassMasks3( std::vector <IndexedDataArrayMask >(baseMLO->mymodel.nr_classes, ptrFactory));
+	ProjectionParams FineProjectionData3( baseMLO->mymodel.nr_classes);
+	const bool d4p3ran = d4p3RunPass3<MlClass>(myInstance, op, sp, m.FinePassWeights, FinePassWeights3, FinePassClassMasks3,
+			FineProjectionData3, ptrFactory, ibody, thread_id);
+	IndexedDataArray &FPWstore = d4p3ran ? FinePassWeights3 : m.FinePassWeights;
+	std::vector <IndexedDataArrayMask > &FPCMstore = d4p3ran ? FinePassClassMasks3 : m.FinePassClassMasks;
+	ProjectionParams &FPDstore = d4p3ran ? FineProjectionData3 : m.FineProjectionData;
 #ifdef TIMING
 	if (thread_id == 0)
 		baseMLO->timer.tic(baseMLO->TIMING_ESP_DIFF2_E);
 #endif
 	sp.current_image_size = baseMLO->mymodel.current_size;
 	AccPtrBundle bundleSWS(ptrFactory.makeBundle());
-	bundleSWS.setSize(2*(m.FineProjectionData.orientationNumAllClasses)*sizeof(unsigned long));
+	bundleSWS.setSize(2*(FPDstore.orientationNumAllClasses)*sizeof(unsigned long));
 	bundleSWS.allAlloc();
 #ifdef TIMING
 	if (thread_id == 0)
 		baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_E);
 #endif
 	if (d4on) d4t = d4NowUs();
-	ACC_STAGE(STORE_WSUMS, storeWeightedSums<MlClass>(op, sp, baseMLO, myInstance, m.FinePassWeights, m.FineProjectionData, m.FinePassClassMasks, ptrFactory, ibody, bundleSWS));
+	ACC_STAGE(STORE_WSUMS, storeWeightedSums<MlClass>(op, sp, baseMLO, myInstance, FPWstore, FPDstore, FPCMstore, ptrFactory, ibody, bundleSWS));
 	if (d4on)
 	{
 		d4rec.t_store_us = d4NowUs() - d4t;
 		d4RecordFinal(baseMLO, op, d4rec);
 	}
 	m.FinePassWeights.dual_free_all();
+	FinePassWeights3.dual_free_all();
 }
 
 // Production per-particle call, exactly as the thread loop makes it.

@@ -46,17 +46,19 @@ long int makeJobsForDiff2Fine(
 	dataMask.jobExtent.hostAlloc();
 
 	dataMask.jobOrigin[k]=0;
+	const D4P3Mask *p3 = op.d4p3; // D4 pass 3: replace the coarse test by "parent pass-2 sample significant"
 	for (long unsigned i = 0; i < orientation_num; i++)
 	{
 		dataMask.jobExtent[k]=0;
 		long int tk=0;
 		long int iover_rot = FineProjectionData.iover_rots[i];
+		const char *p3row = p3 ? p3->row(FineProjectionData.iorientclasses[i], iover_rot) : nullptr;
 		for (long unsigned j = 0; j < translation_num; j++)
 		{
 			long int iover_trans = iover_transes[j];
 			long int ihidden = FineProjectionData.iorientclasses[i] * sp.nr_trans + ihiddens[j];
 
-			if(DIRECT_A1D_ELEM(op.Mcoarse_significant, ihidden)==1)
+			if(p3 ? (p3row != nullptr && p3row[j] != 0) : (DIRECT_A1D_ELEM(op.Mcoarse_significant, ihidden)==1))
 			{
 				FPW.rot_id[w_base+w] = FineProjectionData.iorientclasses[i] % (sp.nr_dir*sp.nr_psi); 	// where to look for priors etc
 				FPW.rot_idx[w_base+w] = i;					// which rot for this significant task
@@ -291,6 +293,9 @@ long unsigned generateProjectionSetupFine(
 
 			if (baseMLO->isSignificantAnyImageAnyTranslation(iorientclass, sp.itrans_min, sp.itrans_max, op.Mcoarse_significant))
 			{
+				// D4 pass 3: only coarse orientations that contain a significant pass-2 parent
+				if (op.d4p3 != nullptr && !op.d4p3->hasOrient(iorientclass))
+					continue;
 				// Now get the oversampled (rot, tilt, psi) triplets
 				// This will be only the original (rot,tilt,psi) triplet in the first pass (sp.current_oversampling==0)
 				baseMLO->sampling.getOrientations(idir, ipsi, sp.current_oversampling, oversampled_rot, oversampled_tilt, oversampled_psi,
@@ -299,6 +304,9 @@ long unsigned generateProjectionSetupFine(
 				// Loop over all oversampled orientations (only a single one in the first pass)
 				for (long int iover_rot = 0; iover_rot < sp.nr_oversampled_rot; iover_rot++)
 				{
+					// D4 pass 3: children of significant pass-2 parents only
+					if (op.d4p3 != nullptr && op.d4p3->row(iorientclass, iover_rot) == nullptr)
+						continue;
 					ProjectionData.pushBackAll(	(long unsigned)iclass,
 												oversampled_rot[iover_rot],
 											    oversampled_tilt[iover_rot],

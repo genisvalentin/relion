@@ -19,6 +19,7 @@
  ***************************************************************************/
 #include "src/acc/acc_ctf_cache_job.h"
 #include "src/d4_trace.h"
+#include "src/d4_pass3.h"
 #include "src/ml_optimiser_mpi.h"
 #include "src/ml_optimiser.h"
 #ifdef _CUDA_ENABLED
@@ -3940,6 +3941,15 @@ void MlOptimiserMpi::iterate()
 		expectation();
 		acc_ctf_cache::Job::end_expectation();
 		d4trace::flush(this, node->rank);  // D4 trace (RELION_D4_TRACE); no-op when off
+		if (d4p3::requested())
+		{
+			// D4 pass 3 (RELION_D4_PASS3): sum the per-follower counters to the leader and log one line per update.
+			double loc[d4p3::C_N], glob[d4p3::C_N];
+			d4p3::take(loc);
+			for (int i = 0; i < d4p3::C_N; i++) glob[i] = 0.;
+			MPI_Reduce(loc, glob, d4p3::C_N, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
+			if (node->isLeader()) d4p3::report(iter, glob);
+		}
 #ifdef DEBUG
 		std::cerr << " finished expectation..." << std::endl;
 #endif

@@ -2,6 +2,8 @@
 #define ACC_ML_OPTIMISER_H_
 
 #include "src/acc/acc_ptr.h"
+#include <unordered_map>
+#include <vector>
 
 #ifdef ALTCPU
 #include <tbb/spin_mutex.h>
@@ -131,6 +133,60 @@ public:
 	}
 };
 
+// D4 pass 3 (RELION_D4_PASS3, see src/d4_pass3.h): the set of significant pass-2 samples, organised by parent
+// orientation (iorientclass, oversampled rot index at level A) -> row over the pass-2 translation list
+// j = itrans_local * nr_oversampled_trans + iover_trans (1 = significant in pass 2). Used only while the pass-3 jobs
+// are built (generateProjectionSetupFine / makeJobsForDiff2Fine); null in native passes.
+struct D4P3Mask
+{
+	bool is3D = true;
+	long nro2 = 1, nro3 = 1, translation_num = 0;
+	long fact3 = 1, npsi3 = 1;  // level A+1: directions per cell side, psi samples per cell
+	std::unordered_map<size_t, size_t> rowOf;  // key iorientclass * nro2 + iover_rot2 -> row index
+	std::unordered_map<size_t, int> orients;   // iorientclass -> number of parents in it
+	std::vector<char> rows;                    // rowOf.size() x translation_num
+
+	void init(bool is_3D, int A, long nr_over_rot2, long nr_over_rot3, long ntrans)
+	{
+		is3D = is_3D; nro2 = nr_over_rot2; nro3 = nr_over_rot3; translation_num = ntrans;
+		fact3 = 1L << (A + 1);
+		npsi3 = 1L << (A + 1);
+		rowOf.clear(); orients.clear(); rows.clear();
+	}
+	// Parent (level A) oversampled-rot index of a level-(A+1) oversampled-rot index. HealpixSampling::getOrientations
+	// enumerates (fine-face row jj, column ii, psi) as ((jj * fact + ii) * npsi + ipsi); nested children of a level-A
+	// pixel (jj/2, ii/2) are (jj, ii), and psi child k lies inside psi parent k/2. 2D: psi only.
+	inline long parentOf(long iover_rot3) const
+	{
+		if (!is3D) return iover_rot3 / 2;
+		const long ipsi = iover_rot3 % npsi3, d = iover_rot3 / npsi3;
+		const long jj = d / fact3, ii = d % fact3;
+		return ((jj / 2) * (fact3 / 2) + (ii / 2)) * (npsi3 / 2) + ipsi / 2;
+	}
+	inline void set(size_t iorientclass, long iover_rot2, long j)
+	{
+		const size_t key = iorientclass * nro2 + iover_rot2;
+		auto it = rowOf.find(key);
+		size_t r;
+		if (it == rowOf.end())
+		{
+			r = rowOf.size();
+			rowOf.emplace(key, r);
+			orients[iorientclass]++;
+			rows.resize(rows.size() + translation_num, 0);
+		}
+		else
+			r = it->second;
+		rows[r * translation_num + j] = 1;
+	}
+	inline bool hasOrient(size_t iorientclass) const { return orients.count(iorientclass) > 0; }
+	// Row of significant pass-2 translations of this child's parent, or null if the parent is not significant.
+	inline const char *row(size_t iorientclass, long iover_rot3) const
+	{
+		auto it = rowOf.find(iorientclass * nro2 + parentOf(iover_rot3));
+		return it == rowOf.end() ? nullptr : &rows[it->second * translation_num];
+	}
+};
 
 class OptimisationParamters
 {
@@ -156,6 +212,7 @@ public:
 	std::vector<MultidimArray<RFLOAT> > power_img;
 	MultidimArray<XFLOAT> Mweight;
 	Indices max_index;
+	const D4P3Mask *d4p3 = nullptr;  // D4 pass 3 job filter; null = native
 
 	OptimisationParamters (unsigned nr_images, unsigned long part_id, bool is_tomo):
 		metadata_offset(0),

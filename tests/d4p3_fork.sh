@@ -8,10 +8,11 @@ T=/opt/relion-opt-tools/testbed; H=$T/src/wt/HARNESS/tests
 B=$1; TR=$2; CK=$(printf '%03d' "$3"); D=$4; REF=$5; envs=${6:-}
 MASK=/workspace/projects/RELION-opt/benchmark-dataset/PrecalculatedResults/MaskCreate/job020/mask.mrc; ANGPIX=1.244
 PROJ=/workspace/projects/RELION-opt/benchmark-dataset/PrecalculatedResults
+CKPT=$TR/run/run_it${CK}_optimiser.star; test -f "$CKPT"
+if [[ ${POSTONLY:-} != 1 ]]; then
 [[ -e $D ]] && { echo "$D exists" >&2; exit 2; }
 mkdir -p "$D/run" "$D/tmp"; cp "$T/$B/source.sha" "$D/source.sha"; echo "$envs" > "$D/arm_env.txt"
 (cd "$T/$B" && sha256sum -c executables.sha256) > "$D/exe_check.txt"
-CKPT=$TR/run/run_it${CK}_optimiser.star; test -f "$CKPT"
 (
     for v in ${!RELION_@}; do unset "$v"; done
     IFS=',' read -ra kv <<< "$envs"; for x in "${kv[@]}"; do [[ -n $x ]] && export "$x"; done
@@ -23,9 +24,11 @@ CKPT=$TR/run/run_it${CK}_optimiser.star; test -f "$CKPT"
           --dont_combine_weights_via_disc --preread_images --pool 30 --j 4 --gpu 0 || rc=\$?; \
         echo WALL_SECONDS \$(python3 -c \"print(round(\$(date +%s.%N) - \$t0, 1))\"); echo EXIT_CODE \$rc"
 ) > "$D/run.log" 2>&1
+fi
 grep -q "EXIT_CODE 0" "$D/run.log"
-# prefix (trunk it000..itCK, read-only symlinks) and combined log for the inventory
-for f in "$TR"/run/run_it00[0-$3]_*; do ln -s "$f" "$D/run/$(basename "$f")"; done
+# prefix (trunk it000..itCK, read-only symlinks; RELION --continue rewrites the restored itCK files itself, keep those)
+# and combined log for the inventory
+for f in "$TR"/run/run_it00[0-$3]_*; do [[ -e $D/run/$(basename "$f") ]] || ln -s "$f" "$D/run/$(basename "$f")"; done
 python3 - "$TR/run.log" "$D/run.log" "$D/run_combined.log" "$(( $3 + 1 ))" <<'E'
 import sys
 tr, br, out, nxt = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])

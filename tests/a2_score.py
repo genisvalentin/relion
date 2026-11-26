@@ -12,13 +12,15 @@ print(f'Parity {cand} vs {ref} (campaign {C})\n')
 print('| regime | data.star identical | ang p95 (°) | ang max (°) | frac >1° | shift max (Å) | |Δpmax| max | |ΔLL| max | nr-sig ratio min/max | map FSC min | verdict |')
 print('|---|---|---|---|---|---|---|---|---|---|---|')
 for R in regs:
-    a = C / R / ref / 'rep1/run'; b = C / R / cand / 'rep1/run'
-    out = C / R / f'compare_{ref}_vs_{cand}.json'
+    ra, rb = os.environ.get('A2_REP_REF', '1'), os.environ.get('A2_REP_CAND', '1')   # rep selection (floor: same arm r1 vs r2)
+    a = C / R / ref / f'rep{ra}/run'; b = C / R / cand / f'rep{rb}/run'
+    sfx = '' if (ra, rb) == ('1', '1') else f'_r{ra}r{rb}'
+    out = C / R / f'compare_{ref}_vs_{cand}{sfx}.json'
     cmd = ['python3', '-B', str(T / 'tools/compare_runs.py'), '--sym', 'C1', '--json', str(out),
            str(a / 'run_it001_data.star'), str(b / 'run_it001_data.star')]
     if (a / 'run_it001_class001.mrc').exists() and (b / 'run_it001_class001.mrc').exists():
         cmd += ['--mapA', str(a / 'run_it001_class001.mrc'), '--mapB', str(b / 'run_it001_class001.mrc')]
-    subprocess.run(cmd, check=True, stdout=open(C / R / f'compare_{ref}_vs_{cand}.txt', 'w'))
+    subprocess.run(cmd, check=True, stdout=open(C / R / f'compare_{ref}_vs_{cand}{sfx}.txt', 'w'))
     same = filecmp.cmp(a / 'run_it001_data.star', b / 'run_it001_data.star', shallow=False)
     d = json.load(open(out)); ab = d['A_vs_B']; th = TH[os.environ.get('A2_TH_REGIME', R)]['exact_thresholds']
     am = lambda k: max(abs(ab[k]['max']), abs(ab[k]['min']))

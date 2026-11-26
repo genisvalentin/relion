@@ -2,6 +2,8 @@
 
 **Design, not a qualified controller.** Owner: [[D4]] under [[D0]]. Native two-pass likelihood scoring and the native schedule (D2 signal gate off) are the control and runtime fallback. Do not change a default, the frozen D4-R1 experiment, or the scientific acceptance policy by adopting this specification. Source anchors: integration `54e2dc7c`, `acc_ml_optimiser_impl.h` (`convertAllSquaredDifferencesToWeights`, `generateProjectionSetupFine`, `storeWeightedSums`), `ml_optimiser.cpp` (`updateAngularSampling`, `checkConvergence`); `060adcb3:src/d4_trace.cpp` defines the recorded observables.
 
+**Policy precedence:** [[D4-Statistical-Policy]] derives the action boundary without a fixed parent-count or retained-mass target. Threshold arms below remain diagnostic comparators; D4-R1 stays frozen as its own experiment.
+
 ## 1. Decision and estimands
 
 Choose numerical integration depth **within** an E-step separately from the population action **between** EM updates. Optimize actual end-to-end wall time to matched final quality, report actual map updates as the D0 endpoint. Select nondominated policies in (time, updates) among those that pass every quality constraint; do not assign an exchange rate between angstroms and seconds. A cheaper E-step is not fewer updates. A local-entry or stopping error may be irreversible. Native is the answer when an alternative's safety or value is unidentified.

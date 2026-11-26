@@ -34,11 +34,19 @@ grep -q "EXIT_CODE 0" "$D/run.log"
 if [[ ${SCORE_LOCK:-0} == 1 ]]; then exec 8<>/tmp/relion-opt-build-or-bench.lock; flock -x 8; fi
 # prefix (trunk it000..itCK, read-only symlinks; RELION --continue rewrites the restored itCK files itself, keep those)
 # and combined log for the inventory
-for f in "$TR"/run/run_it00[0-$3]_*; do [[ -e $D/run/$(basename "$f") ]] || ln -s "$f" "$D/run/$(basename "$f")"; done
-python3 - "$TR/run.log" "$D/run.log" "$D/run_combined.log" "$(( $3 + 1 ))" <<'E'
-import sys
+for ((i=0; i<=$3; i++)); do
+    for f in "$TR"/run/run_it$(printf '%03d' "$i")_*; do
+        [[ -e $f ]] || continue
+        [[ -e $D/run/$(basename "$f") ]] || ln -s "$(readlink -f "$f")" "$D/run/$(basename "$f")"
+    done
+done
+TR_LOG=$TR/run_combined.log; [[ -f $TR_LOG ]] || TR_LOG=$TR/run.log
+python3 - "$TR_LOG" "$D/run.log" "$D/run_combined.log" "$(( $3 + 1 ))" <<'E'
+import re, sys
 tr, br, out, nxt = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
-t = open(tr, errors='replace').read(); cut = t.find('Auto-refine: Iteration= %d' % nxt)
+t = open(tr, errors='replace').read()
+m = re.search(r'Auto-refine: Iteration= %d\b' % nxt, t)
+cut = m.start() if m else len(t)
 open(out, 'w').write(t[:cut] + open(br, errors='replace').read())
 E
 python3 "$H/d0_inventory.py" "$D/run" "$D/inventory" --mask "$MASK" --angpix "$ANGPIX" --run-log "$D/run_combined.log" --jobs 10 > /dev/null

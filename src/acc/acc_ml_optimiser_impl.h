@@ -5,6 +5,8 @@
 #include "src/acc/acc_stage_timer.h"
 #include "src/acc/acc_ctf_cache_job.h"
 #include "src/acc/acc_ctf_cache_key.h"
+#include "src/d4_trace.h"
+#include <chrono>
 static omp_lock_t global_mutex;
 
 #ifdef _SYCL_ENABLED
@@ -3865,6 +3867,70 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 }
 
 // ----------------------------------------------------------------------------
+// -------------------- D4 posterior-mode trace (RELION_D4_TRACE) ------------
+// Untimed diagnostic; see src/d4_trace.h. Only reads state: one extra D2H copy of the coarse weights into a private
+// host buffer (plus a stream sync) and reads of exp_metadata. Off (env unset) = no extra calls.
+static inline double d4NowUs()
+{
+	return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+template <class MlClass>
+inline bool d4Active(MlClass *inst)
+{
+#ifdef _CUDA_ENABLED
+	MlOptimiser *b = inst->baseMLO;
+	return d4trace::enabled() && b->mymodel.orientational_prior_mode == NOPRIOR && b->mymodel.nr_bodies == 1 &&
+			!b->do_skip_align && !b->do_skip_rotate && !b->do_only_sample_tilt && !b->mydata.is_tomo;
+#else
+	return false;
+#endif
+}
+
+// After the pass-1 (coarse) weight conversion: Mweight holds the exponentiated, unnormalised coarse weights over
+// (class, direction, psi, translation); significance only reads it.
+template <class MlClass>
+void d4RecordCoarse(MlClass *inst, OptimisationParamters &op, SamplingParameters &sp, AccPtr<XFLOAT> &Mweight,
+		int thread_id, int path, d4trace::Record &rec)
+{
+#ifdef _CUDA_ENABLED
+	MlOptimiser *b = inst->baseMLO;
+	rec.iter = b->iter; rec.thread = thread_id; rec.part_id = op.part_id; rec.half = b->mydata.getRandomSubset(op.part_id);
+	rec.path = path; rec.cc = ((b->iter == 1 && b->do_firstiter_cc) || b->do_always_cc) ? 1 : 0;
+	rec.nr_classes = sp.iclass_max - sp.iclass_min + 1; rec.nr_dir = sp.nr_dir; rec.nr_psi = sp.nr_psi; rec.nr_trans = sp.nr_trans;
+	rec.nsig_coarse = DIRECT_A2D_ELEM(b->exp_metadata, op.metadata_offset, METADATA_NR_SIGN);
+	const size_t per_class = (size_t)sp.nr_dir * sp.nr_psi * sp.nr_trans;
+	const size_t offset = per_class * sp.iclass_min, len = per_class * rec.nr_classes;
+	std::vector<XFLOAT> h(len);
+	cudaStream_t st = Mweight.getStream();
+	DEBUG_HANDLE_ERROR(cudaMemcpyAsync(h.data(), &(~Mweight)[offset], len * sizeof(XFLOAT), cudaMemcpyDeviceToHost, st));
+	DEBUG_HANDLE_ERROR(cudaStreamSynchronize(st));
+	const size_t nor = (size_t)sp.nr_dir * sp.nr_psi;
+	std::vector<double> om(nor, 0.);
+	for (int c = 0; c < rec.nr_classes; c++)
+		for (size_t o = 0; o < nor; o++)
+		{
+			const XFLOAT *w = &h[c * per_class + o * sp.nr_trans];
+			double acc = 0;
+			for (int t = 0; t < sp.nr_trans; t++)
+				if (w[t] > (XFLOAT)0 && std::isfinite((double)w[t])) acc += (double)w[t];
+			om[o] += acc;
+		}
+	d4trace::analyse(om, sp.nr_dir, sp.nr_psi, b->sampling, op.pointer_dir_nonzeroprior, op.pointer_psi_nonzeroprior, rec);
+#endif
+}
+
+// After storeWeightedSums: the final best orientation as RELION stores it for the data.star.
+inline void d4RecordFinal(MlOptimiser *b, OptimisationParamters &op, d4trace::Record &rec)
+{
+	rec.final_rot = DIRECT_A2D_ELEM(b->exp_metadata, op.metadata_offset, METADATA_ROT);
+	rec.final_tilt = DIRECT_A2D_ELEM(b->exp_metadata, op.metadata_offset, METADATA_TILT);
+	rec.final_psi = DIRECT_A2D_ELEM(b->exp_metadata, op.metadata_offset, METADATA_PSI);
+	rec.final_pmax = DIRECT_A2D_ELEM(b->exp_metadata, op.metadata_offset, METADATA_PMAX);
+	rec.final_nsig = DIRECT_A2D_ELEM(b->exp_metadata, op.metadata_offset, METADATA_NR_SIGN);
+	d4trace::push(rec);
+}
+
 // -------------------- accDoExpectationOneParticle ---------------------------
 // ----------------------------------------------------------------------------
 template <class MlClass>
@@ -3883,6 +3949,9 @@ void accDoExpectationOneParticle(MlClass *myInstance, unsigned long part_id_sort
 
 	long int part_id = baseMLO->mydata.sorted_idx[part_id_sorted];
 	sp.nr_images = baseMLO->mydata.numberOfImagesInParticle(part_id);
+	const bool d4on = d4Active(myInstance);
+	d4trace::Record d4rec;
+	double d4t = 0;
 
 	OptimisationParamters op(sp.nr_images, part_id, baseMLO->mydata.is_tomo);
 	if (baseMLO->mydata.is_3D)
@@ -3944,7 +4013,9 @@ if (thread_id == 0)
 baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_A);
 #endif
 		CTIC(timer,"getFourierTransformsAndCtfs");
+		if (d4on) d4t = d4NowUs();
 		ACC_STAGE(FT_CTF, getFourierTransformsAndCtfs<MlClass>(part_id, op, sp, baseMLO, myInstance, ptrFactory, ibody));
+		if (d4on) d4rec.t_ft_us = d4NowUs() - d4t;
 		CTOC(timer,"getFourierTransformsAndCtfs");
 
 		// To deal with skipped alignments/rotations
@@ -4009,6 +4080,7 @@ baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_A);
         for (int ipass = 0; ipass < nr_sampling_passes; ipass++)
 		{
 			CTIC(timer,"weightPass");
+			if (d4on) d4t = d4NowUs();
 #ifdef TIMING
 // Only time one thread
 if (thread_id == 0)
@@ -4056,6 +4128,13 @@ baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_B);
 				CTIC(timer,"convertAllSquaredDifferencesToWeightsCoarse");
 				ACC_STAGE(W_COARSE, convertAllSquaredDifferencesToWeights<MlClass>(ipass, op, sp, baseMLO, myInstance, CoarsePassWeights, FinePassClassMasks, Mweight, ptrFactory, ibody));
                 CTOC(timer,"convertAllSquaredDifferencesToWeightsCoarse");
+				if (d4on)
+				{
+					const double t1 = d4NowUs();
+					d4rec.t_pass1_us = t1 - d4t;
+					d4RecordCoarse<MlClass>(myInstance, op, sp, Mweight, thread_id, 0, d4rec);
+					d4rec.t_trace_us = d4NowUs() - t1;
+				}
 			}
 			else
 			{
@@ -4115,6 +4194,7 @@ baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_D);
 				CTIC(timer,"convertAllSquaredDifferencesToWeightsFine");
                 ACC_STAGE(W_FINE, convertAllSquaredDifferencesToWeights<MlClass>(ipass, op, sp, baseMLO, myInstance, FinePassWeights, FinePassClassMasks, Mweight, ptrFactory, ibody));
                 CTOC(timer,"convertAllSquaredDifferencesToWeightsFine");
+				if (d4on) d4rec.t_pass2_us = d4NowUs() - d4t;
 
 			}
 
@@ -4149,8 +4229,14 @@ if (thread_id == 0)
 baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_E);
 #endif
 		CTIC(timer,"storeWeightedSums");
+		if (d4on) d4t = d4NowUs();
 		ACC_STAGE(STORE_WSUMS, storeWeightedSums<MlClass>(op, sp, baseMLO, myInstance, FinePassWeights, FineProjectionData, FinePassClassMasks, ptrFactory, ibody, bundleSWS));
 		CTOC(timer,"storeWeightedSums");
+		if (d4on)
+		{
+			d4rec.t_store_us = d4NowUs() - d4t;
+			d4RecordFinal(baseMLO, op, d4rec);
+		}
 
         FinePassWeights.dual_free_all();
     }

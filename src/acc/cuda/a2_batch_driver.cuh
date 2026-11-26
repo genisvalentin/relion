@@ -971,11 +971,23 @@ void stageC(MlClass *myInstance, Member &m, int thread_id, AccPtrFactory ptrFact
 #endif
 	}
 	ACC_STAGE(W_COARSE, convertAllSquaredDifferencesToWeights<MlClass>(0, op, sp, baseMLO, myInstance, m.CoarsePassWeights, m.FinePassClassMasks, m.Mweight, ptrFactory, ibody));
+	// D4 trace (RELION_D4_TRACE), identical to accDoExpectationOneParticle except that pass 1 and FT/CTF are spread
+	// over stages A/B of the block and are not timed here (t_pass1_us = t_ft_us = -1, path = 1).
+	const bool d4on = d4Active(myInstance);
+	d4trace::Record d4rec;
+	double d4t = 0;
+	if (d4on)
+	{
+		const double t1 = d4NowUs();
+		d4RecordCoarse<MlClass>(myInstance, op, sp, m.Mweight, thread_id, 1, d4rec);
+		d4rec.t_trace_us = d4NowUs() - t1;
+	}
 	m.Mweight.freeDeviceIfSet();
 
 	// ---- ipass 1 (verbatim)
 	{
 		const int ipass = 1;
+		if (d4on) d4t = d4NowUs();
 #ifdef TIMING
 		if (thread_id == 0)
 			baseMLO->timer.tic(baseMLO->TIMING_ESP_DIFF2_B);
@@ -1018,6 +1030,7 @@ void stageC(MlClass *myInstance, Member &m, int thread_id, AccPtrFactory ptrFact
 		ACC_STAGE(D2_FINE, getAllSquaredDifferencesFine<MlClass>(ipass, op, sp, baseMLO, myInstance, m.FinePassWeights, m.FinePassClassMasks, m.FineProjectionData, ptrFactory, ibody));
 		AccPtr<XFLOAT> Mweight = ptrFactory.make<XFLOAT>(); //DUMMY
 		ACC_STAGE(W_FINE, convertAllSquaredDifferencesToWeights<MlClass>(ipass, op, sp, baseMLO, myInstance, m.FinePassWeights, m.FinePassClassMasks, Mweight, ptrFactory, ibody));
+		if (d4on) d4rec.t_pass2_us = d4NowUs() - d4t;
 	}
 #ifdef TIMING
 	if (thread_id == 0)
@@ -1031,7 +1044,13 @@ void stageC(MlClass *myInstance, Member &m, int thread_id, AccPtrFactory ptrFact
 	if (thread_id == 0)
 		baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_E);
 #endif
+	if (d4on) d4t = d4NowUs();
 	ACC_STAGE(STORE_WSUMS, storeWeightedSums<MlClass>(op, sp, baseMLO, myInstance, m.FinePassWeights, m.FineProjectionData, m.FinePassClassMasks, ptrFactory, ibody, bundleSWS));
+	if (d4on)
+	{
+		d4rec.t_store_us = d4NowUs() - d4t;
+		d4RecordFinal(baseMLO, op, d4rec);
+	}
 	m.FinePassWeights.dual_free_all();
 }
 

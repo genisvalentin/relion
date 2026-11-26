@@ -18,6 +18,7 @@
  * author citations must be preserved.
  ***************************************************************************/
 #include "src/acc/acc_ctf_cache_job.h"
+#include "src/d4_trace.h"
 #include "src/ml_optimiser_mpi.h"
 #include "src/ml_optimiser.h"
 #ifdef _CUDA_ENABLED
@@ -3938,6 +3939,7 @@ void MlOptimiserMpi::iterate()
 
 		expectation();
 		acc_ctf_cache::Job::end_expectation();
+		d4trace::flush(this, node->rank);  // D4 trace (RELION_D4_TRACE); no-op when off
 #ifdef DEBUG
 		std::cerr << " finished expectation..." << std::endl;
 #endif

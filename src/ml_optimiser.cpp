@@ -32,6 +32,7 @@
 #endif
 
 #include "src/acc/acc_ctf_cache_job.h"
+#include "src/d4_trace.h"
 #include <sys/time.h>
 #include <stdio.h>
 #include <time.h>
@@ -3401,6 +3402,7 @@ void MlOptimiser::iterate()
 
         expectation();
         acc_ctf_cache::Job::end_expectation();
+		d4trace::flush(this, 0);  // D4 trace (RELION_D4_TRACE); no-op when off
 
 
         // Sjors & Shaoda Apr 2015

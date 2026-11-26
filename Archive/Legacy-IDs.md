@@ -23,6 +23,7 @@ One canonical target per historical ID. Some umbrella IDs have additional succes
 | `D3` | [[D3]] |
 | `D4` | [[D4]] |
 | `D5` | [[D5]] |
+| `D6` | [[D6]] |
 | `E0` | [[E0]] |
 | `E1` | [[E1]] |
 | `E2` | [[E2]] |

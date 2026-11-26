@@ -46,6 +46,7 @@ Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely b
   - **Cause of it2:** broad posteriors. Significant samples average 351 per particle (median 94, max 24k) vs 70 in it3.
   - **Replay:** new regime `fixtures/regimes/RE2.sh` (it001 half map, 22 Å, `RE2_HIGH=22`) reproduces that distribution (mean 351, median 92).
   - **RE2 profile:** GPU kernels take 1.35 of 2.36 s E-step: `diff2_fine` 36%, backprojection 22%, `wavg` 9%, A2 SGEMM 1.8%. The host profile is flat (top line 3.2%). Neither side has a single target.
+- **Local phase transfers:** [[I58]] pinned staging is **parked**: −2.9%/−0.6% E-step, within spread. Memcpy API time there measures synchronisation, not transfer cost. [[E2]] CTF cutoff closed by the M8 metadata screen.
 - **Recurring stage:** `convertAllSquaredDifferencesToWeights` is the largest E-step stage in every profile (G3 40.6%, RE2 17%, L5 15% of host samples). Its host samples are blocking waits that overlap with other threads' GPU work. Its GPU share is ≈13–15% of global-phase kernel time, so the ceiling of [[A2]] slice 2b is ≈2–3% of RIB wall.
 
 **Order, by measured headroom × feasibility.** Each item keeps its own gates; screens come first, and a failed screen closes the item with a recorded no-go.

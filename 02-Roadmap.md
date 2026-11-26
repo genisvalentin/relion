@@ -80,7 +80,7 @@ Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely b
 
 ## Next research — fewer full map updates at matched quality
 
-[[D0]] tracks the outcome: fewer outer map updates at matched final quality, not a target early FSC jump. [[D2]] and [[D3]] are closed. [[D4]] owns a matched two-pass/three-pass particle-history experiment on beta-gal, HA-50K and ribosome-30K, with native scheduling as control: test whether pass 1 suffices for reconstruction, whether reference quality and pass-2 evidence warrant a third pass, and whether its extra information improves the next map or the global/local decision enough to repay its cost.
+[[D0]] tracks the outcome: fewer outer map updates at matched final quality, not a target early FSC jump. [[D2]] and [[D3]] are closed. Use [[D4-Decision-Framework]] for the statistical decision tree and qualification gates. [[D4]] owns a matched two-pass/three-pass particle-history experiment on beta-gal, HA-50K and ribosome-30K, with native scheduling as control: test whether pass 1 suffices for reconstruction, whether reference quality and pass-2 evidence warrant a third pass, and whether its extra information improves the next map or the global/local decision enough to repay its cost.
 
 On 10k–50k fixtures, count map updates, equivalent full-data particle passes, and time including probes/catch-up. Freeze rules before specimen transfer; compare both corrected masked FSC crossings and directional or weak regional density. Keep [[D1]] parked unless a 50k-scale global bottleneck justifies a coverage-controlled subset successor. Do not reopen rejected defaults or target a fixed iteration count.
 

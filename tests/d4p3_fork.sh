@@ -6,8 +6,12 @@
 set -euo pipefail
 T=/opt/relion-opt-tools/testbed; H=$T/src/wt/HARNESS/tests
 B=$1; TR=$2; CK=$(printf '%03d' "$3"); D=$4; REF=$5; envs=${6:-}
-MASK=/workspace/projects/RELION-opt/benchmark-dataset/PrecalculatedResults/MaskCreate/job020/mask.mrc; ANGPIX=1.244
-PROJ=/workspace/projects/RELION-opt/benchmark-dataset/PrecalculatedResults
+# Fixture selection by env (defaults = FIX-BG-L3). HA-50K: MASK=.../EMPIAR-10097/50k/mask.mrc ANGPIX=1.31
+# POSTPROC=postproc_ha50k.sh PROJ=.../datasets/EMPIAR-10097/50k CONT_FLAGS="--dont_combine_weights_via_disc --pool 30 --j 4 --gpu 0"
+# (the fixture scripts run without --preread_images; --continue re-parses these run-time flags, so match the trunk's).
+MASK=${MASK:-/workspace/projects/RELION-opt/benchmark-dataset/PrecalculatedResults/MaskCreate/job020/mask.mrc}; ANGPIX=${ANGPIX:-1.244}
+PROJ=${PROJ:-/workspace/projects/RELION-opt/benchmark-dataset/PrecalculatedResults}; POSTPROC=${POSTPROC:-postproc.sh}
+CONT_FLAGS=${CONT_FLAGS:---dont_combine_weights_via_disc --preread_images --pool 30 --j 4 --gpu 0}
 CKPT=$TR/run/run_it${CK}_optimiser.star; test -f "$CKPT"
 if [[ ${POSTONLY:-} != 1 ]]; then
 [[ -e $D ]] && { echo "$D exists" >&2; exit 2; }
@@ -21,7 +25,7 @@ mkdir -p "$D/run" "$D/tmp"; cp "$T/$B/source.sha" "$D/source.sha"; echo "$envs" 
     cd /tmp && flock /tmp/relion-opt-build-or-bench.lock "$T/gpu_lock.sh" env TMPDIR=$D/tmp OPENBLAS_NUM_THREADS=1 \
         LD_LIBRARY_PATH=/opt/cuda/current/lib64 bash -c "cd $PROJ; t0=\$(date +%s.%N); rc=0; \
         mpirun --allow-run-as-root -n 3 $T/$B/bin/relion_refine_mpi --continue $CKPT --o $D/run/run \
-          --dont_combine_weights_via_disc --preread_images --pool 30 --j 4 --gpu 0 || rc=\$?; \
+          $CONT_FLAGS || rc=\$?; \
         echo WALL_SECONDS \$(python3 -c \"print(round(\$(date +%s.%N) - \$t0, 1))\"); echo EXIT_CODE \$rc"
 ) > "$D/run.log" 2>&1
 fi
@@ -36,7 +40,7 @@ t = open(tr, errors='replace').read(); cut = t.find('Auto-refine: Iteration= %d'
 open(out, 'w').write(t[:cut] + open(br, errors='replace').read())
 E
 python3 "$H/d0_inventory.py" "$D/run" "$D/inventory" --mask "$MASK" --angpix "$ANGPIX" --run-log "$D/run_combined.log" --jobs 10 > /dev/null
-bash "$T/tools/postproc.sh" "$D/run" > "$D/postproc.txt"
+bash "$T/tools/$POSTPROC" "$D/run" > "$D/postproc.txt"
 python3 - "$REF" "$D/run" "$(basename "$D")" <<'E' | tee -a "$(dirname "$D")/summary.md"
 import sys, json
 sys.path.insert(0, '/workspace/projects/RELION-opt/RELION-CUDA-Development/tools')

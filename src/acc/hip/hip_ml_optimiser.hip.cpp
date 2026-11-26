@@ -281,7 +281,7 @@ void MlOptimiserHip::doThreadExpectationSomeParticles(int thread_id)
 #endif
 
 			AccPtrFactory ptrFactory(allocator, hipStreamPerThread);
-            accDoExpectationOneParticle<MlOptimiserHip>(this, baseMLO->exp_my_first_part_id + ipart, thread_id, ptrFactory);
+            accDoExpectationOneParticle<MlOptimiserHip>(this, baseMLO->d4m2PartSorted(ipart), thread_id, ptrFactory);
 
 		}
 		CTOC(timer,"oneTask");

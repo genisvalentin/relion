@@ -1075,7 +1075,7 @@ inline void productionParticle(MlClass *inst, size_t ipart, int thread_id)
 		baseMLO->timer.tic(baseMLO->TIMING_ESP_DIFF2_A);
 #endif
 	AccPtrFactory ptrFactory(inst->allocator, cudaStreamPerThread);
-	accDoExpectationOneParticle<MlClass>(inst, baseMLO->exp_my_first_part_id + ipart, thread_id, ptrFactory);
+	accDoExpectationOneParticle<MlClass>(inst, baseMLO->d4m2PartSorted(ipart), thread_id, ptrFactory);
 }
 
 // Whole-block eligibility (per-iteration conditions); per-member/per-class conditions are checked in stage A/B.
@@ -1124,7 +1124,7 @@ void doBlock(MlClass *inst, size_t first_ipart, size_t last_ipart, int thread_id
 		}
 		while (ipart <= last_ipart && (int)M.size() < batchSize())
 		{
-			unsigned long part_id_sorted = baseMLO->exp_my_first_part_id + ipart;
+			unsigned long part_id_sorted = baseMLO->d4m2PartSorted(ipart);
 			long int part_id = baseMLO->mydata.sorted_idx[part_id_sorted];
 			const unsigned nr_images = baseMLO->mydata.numberOfImagesInParticle(part_id);
 			if (nr_images != 1)

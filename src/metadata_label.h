@@ -422,6 +422,7 @@ enum EMDLabel
 	EMDL_OPTIMISER_HAS_LARGE_INCR_SIZE_ITER_AGO,
 	EMDL_OPTIMISER_HAS_FINE_ENOUGH_ANGULAR_SAMPLING, // testbed D4 restart parity
 	EMDL_OPTIMISER_SAMPLING_PERTURB_EXACT, // testbed D4 restart parity
+	EMDL_OPTIMISER_D4M2_START_ITER, // testbed D4 mover M2
 	EMDL_OPTIMISER_DO_HELICAL_REFINE,
 	EMDL_OPTIMISER_IGNORE_HELICAL_SYMMETRY,
 	EMDL_OPTIMISER_FOURIER_MASK,
@@ -1162,6 +1163,7 @@ private:
 		EMDL::addLabel(EMDL_OPTIMISER_HAS_HIGH_FSC_AT_LIMIT, EMDL_BOOL, "rlnHasHighFscAtResolLimit", "Flag to indicate that the FSC at the resolution limit is significant");
 		EMDL::addLabel(EMDL_OPTIMISER_HAS_LARGE_INCR_SIZE_ITER_AGO, EMDL_INT, "rlnHasLargeSizeIncreaseIterationsAgo", "How many iterations have passed since the last large increase in image size");
 		EMDL::addLabel(EMDL_OPTIMISER_HAS_FINE_ENOUGH_ANGULAR_SAMPLING, EMDL_BOOL, "rlnHasFineEnoughAngularSampling", "Testbed: auto-refine flag set by updateAngularSampling (angular sampling already finer than the accuracy); saved so that --continue restores it");
+		EMDL::addLabel(EMDL_OPTIMISER_D4M2_START_ITER, EMDL_INT, "rlnD4Mover2StartIter", "Testbed D4 mover M2 (RELION_D4_MOVER2): first local-search update k (mixed updates k and k+1); -1 = not reached");
 		EMDL::addLabel(EMDL_OPTIMISER_SAMPLING_PERTURB_EXACT, EMDL_STRING, "rlnSamplingPerturbInstanceExact", "Testbed: the sampling's random perturbation instance at full precision (%.17g; rlnSamplingPerturbInstance keeps only 5-6 decimals), so that --continue samples the identical grid");
 		EMDL::addLabel(EMDL_OPTIMISER_DO_HELICAL_REFINE, EMDL_BOOL, "rlnDoHelicalRefine", "Flag to indicate that helical refinement should be performed");
 		EMDL::addLabel(EMDL_OPTIMISER_IGNORE_HELICAL_SYMMETRY, EMDL_BOOL, "rlnIgnoreHelicalSymmetry", "Flag to indicate that helical symmetry is ignored in 3D reconstruction");

@@ -42,6 +42,7 @@
 //
 // RELION_D4_MOVER_ALLOW_NONAUTO=1 (test only): also engage in non-auto-refine local searches (L2 regimes, --sigma_ang).
 #include <string>
+#include "src/d4_mover2.h"
 
 namespace d4m
 {
@@ -51,8 +52,10 @@ int cap();
 bool allowNonAuto();
 // RELION_D4_MOVER_MAX_COARSE (default 5e7; <= 0 = no limit), see the size guard above.
 double maxCoarse();
+// The history columns are also used by RELION_D4_MOVER2 (src/d4_mover2.h).
+inline bool historyOn() { return requested() || d4m2::requested(); }
 // Extra exp_metadata columns appended after the body columns (0 when off).
-inline int extraCols() { return requested() ? 2 : 0; }
+inline int extraCols() { return historyOn() ? 2 : 0; }
 
 enum { C_ELIGIBLE = 0, C_MOVERS, C_CAPPED, C_UNKNOWN, C_US_MOVER, C_US_ALL, C_OVERSIZE, C_N };
 void add(int idx, double v);

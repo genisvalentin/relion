@@ -803,7 +803,7 @@ void MlOptimiserSYCL::doThreadExpectationSomeParticles(const int thread_id)
 	{
 		for (long unsigned ipart = first_ipart; ipart <= last_ipart; ipart++)
 		{
-			expectationOneParticle(baseMLO->exp_my_first_part_id + ipart, thread_id);
+			expectationOneParticle(baseMLO->d4m2PartSorted(ipart), thread_id);
 		}
 	}
 }

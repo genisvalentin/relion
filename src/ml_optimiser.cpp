@@ -43,6 +43,7 @@
 #include <iostream>
 #include <string>
 #include <fstream>
+#include <chrono>
 #include <omp.h>
 #include "src/macros.h"
 #include "src/error.h"
@@ -1319,6 +1320,9 @@ void MlOptimiser::read(FileName fn_in, int rank, bool do_prevent_preread)
         do_center_classes = false;
     if (!MD.getValue(EMDL_OPTIMISER_DO_AUTO_SAMPLING, do_auto_sampling))
         do_auto_sampling = false;
+    // Testbed D4 mover M2: first mixed update (absent = none)
+    if (!MD.getValue(EMDL_OPTIMISER_D4M2_START_ITER, d4m2_k))
+        d4m2_k = -1;
     if (!MD.getValue(EMDL_TOMO_TOMOGRAMS_FILE_NAME, fn_tomo))
         fn_tomo = "";
     if (!MD.getValue(EMDL_TOMO_TRAJECTORIES_FILE_NAME, fn_motion))
@@ -1380,6 +1384,17 @@ void MlOptimiser::read(FileName fn_in, int rank, bool do_prevent_preread)
     else
     {
         mymodel.read(fn_model, mydata.obsModel.numberOfOpticsGroups(), do_grad, grad_pseudo_halfsets);
+    }
+    // Testbed D4 mover M2: --continue from the first mixed update k restores the frozen order-(L-1) state of this half
+    if (d4m2::requested() && d4m2_k > 0 && iter == d4m2_k)
+    {
+        FileName fn_m = fn_model;
+        if (do_split_random_halves)
+            fn_m = (debug_split_random_half == 1) ? fn_model : (debug_split_random_half == 2) ? fn_model2 : (rank % 2 == 1) ? fn_model : fn_model2;
+        FileName fn_side = fn_m.substr(0, fn_m.rfind("_model.star")) + "_d4m2.txt";
+        d4m2ReadSidecar(fn_side);
+        if (rank == 0 || rank == 1)
+            std::cout << " D4M2: rank " << rank << " restored the frozen order-" << d4m2_fr_order << " state from " << fn_side << std::endl;
     }
     // Testbed restart parity (D4): full-precision sidecars written with RELION_CHECKPOINT_EXACT (see src/d4_exact_ckpt.h)
     if (relionContinueParity())
@@ -1591,6 +1606,8 @@ void MlOptimiser::write(bool do_write_sampling, bool do_write_data, bool do_writ
             snprintf(pbuf, sizeof(pbuf), "%.17g", (double)sampling.random_perturbation);
             MD.setValue(EMDL_OPTIMISER_SAMPLING_PERTURB_EXACT, std::string(pbuf)); // testbed D4 restart parity
         }
+        if (d4m2::requested())
+            MD.setValue(EMDL_OPTIMISER_D4M2_START_ITER, d4m2_k); // testbed D4 mover M2
         MD.setValue(EMDL_OPTIMISER_DO_CORRECT_NORM, do_norm_correction);
         MD.setValue(EMDL_OPTIMISER_DO_CORRECT_SCALE, do_scale_correction);
         MD.setValue(EMDL_OPTIMISER_DO_CORRECT_CTF, do_ctf_correction);
@@ -1618,6 +1635,10 @@ void MlOptimiser::write(bool do_write_sampling, bool do_write_data, bool do_writ
             mymodel.write(fn_root2 + "_half" + integerToString(random_subset), sampling, do_write_bild);
         else
             mymodel.write(fn_root2, sampling, do_write_bild, false);
+        // Testbed D4 mover M2: frozen order-(L-1) state for --continue from the first mixed update
+        if (d4m2::requested() && d4m2_have_frozen && iter > -1 && iter == d4m2_k)
+            d4m2WriteSidecar((do_split_random_halves && !do_join_random_halves) ?
+                    fn_root2 + "_half" + integerToString(random_subset) + "_d4m2.txt" : fn_root2 + "_d4m2.txt");
         // Testbed restart parity (D4, opt-in RELION_CHECKPOINT_EXACT): full-precision model sidecar
         if (iter > -1 && d4exact::writeRequested(iter))
             d4exact::writeModel(d4exact::sidecarName((do_split_random_halves && !do_join_random_halves) ?
@@ -3536,6 +3557,12 @@ void MlOptimiser::iterate()
 			d4m::take(cnt);
 			d4m::report(iter, cnt);
 		}
+		if (d4m2::requested())
+		{
+			double cnt[d4m2::C_N];
+			d4m2::take(cnt);
+			if (d4m2_mixed_now) d4m2::report(iter, d4m2_mixed_idx, cnt, d4m2_thr, d4m2_fr_order);
+		}
 
 
         // Sjors & Shaoda Apr 2015
@@ -3727,6 +3754,14 @@ void MlOptimiser::expectation()
     {
         d4p3EvaluateGate();
         d4p3::reportGate(iter, d4p3_gate_on, d4p3_gate_req, d4p3_gate_fine);
+    }
+
+    // Testbed D4 mover M2 (RELION_D4_MOVER2): mixed-update setup; no-op otherwise
+    if (d4m2::requested())
+    {
+        d4m2PrepareUpdate(verb > 0, false);
+        if (d4m2_mixed_now && d4p3::requested() && d4p3::gateResol())
+            d4m2::reportGateA(iter, d4m2_gateA_on, d4p3_gate_req, d4m2_gateA_fine);
     }
 
     // E. Check whether everything fits into memory
@@ -4446,29 +4481,17 @@ void MlOptimiser::expectationSomeParticles(long int my_first_part_id, long int m
     {
         // GPU and traditional CPU case - use RELION's built-in task manager to
         // process multiple particles at once
-        // A2 (RELION_A2_BATCH=B, default 0 = off): hand out blocks of B particles per thread when this
-        // iteration can use the batched global coarse pass (the CUDA driver re-checks every condition).
-        // The block is clamped to the assignment (MPI followers get short final assignments; the task distributor
-        // rejects bSize > nTasks) and to ceil(n / nr_threads) so short assignments still use every thread.
-        const size_t a2_ntasks = my_last_part_id - my_first_part_id + 1;
-        size_t a2_block = 1;
-#if defined _CUDA_ENABLED && defined RELION_A2_BATCH_ENABLED && !defined ACC_DOUBLE_PRECISION
+        // Testbed D4 mover M2 (RELION_D4_MOVER2, src/d4_mover2.h): in a mixed update the pool is processed in two passes,
+        // movers (pass A: global order-(L-1) search with the frozen state swapped in) then non-movers (pass B: native).
+        if (d4m2_mixed_now)
+            d4m2MixedPool(my_first_part_id, my_last_part_id);
+        else
         {
-            static const int a2_env = []() { const char *e = getenv("RELION_A2_BATCH"); return (e && *e) ? atoi(e) : 8; }();  // default-on (A2 slice 1c); RELION_A2_BATCH=0 restores the per-particle path
-            if (a2_env > 1 && do_gpu && mymodel.nr_bodies == 1 && mymodel.ref_dim == 3 && mymodel.data_dim == 2 &&
-                mymodel.orientational_prior_mode == NOPRIOR && !mydata.is_tomo && !do_helical_refine &&
-                !(iter == 1 && do_firstiter_cc) && !do_always_cc && !do_skip_align && !do_skip_rotate && !do_only_sample_tilt)
-            {
-                const size_t per_thread = (a2_ntasks + (size_t)nr_threads - 1) / (size_t)XMIPP_MAX(1, nr_threads);
-                a2_block = XMIPP_MAX((size_t)1, XMIPP_MIN((size_t)a2_env, XMIPP_MIN(per_thread, a2_ntasks)));
-            }
+            if (d4m2::requested())
+                for (long int i = 0; i < YSIZE(exp_metadata); i++)
+                    DIRECT_A2D_ELEM(exp_metadata, i, d4mColStreak()) = 0.;
+            d4m2RunThreads(my_last_part_id - my_first_part_id + 1);
         }
-#endif
-        exp_ipart_ThreadTaskDistributor->resize(a2_ntasks, a2_block);
-        exp_ipart_ThreadTaskDistributor->reset();
-        #pragma omp parallel for num_threads(nr_threads)
-        for (int thread_id = 0; thread_id < nr_threads; thread_id++)
-            globalThreadExpectationSomeParticles(this, thread_id);
     }
 #ifdef ALTCPU
     else
@@ -4511,6 +4534,111 @@ void MlOptimiser::expectationSomeParticles(long int my_first_part_id, long int m
 }
 
 
+// Threaded expectation over the current task list: d4m2_subset (D4 mover M2 passes) or all particles of the pool.
+// Native code moved from expectationSomeParticles; ntasks = number of tasks. In mixed updates each thread's time is
+// added to the D4M2 pass-A / pass-B counter.
+void MlOptimiser::d4m2RunThreads(size_t ntasks)
+{
+        // A2 (RELION_A2_BATCH=B, default 0 = off): hand out blocks of B particles per thread when this
+        // iteration can use the batched global coarse pass (the CUDA driver re-checks every condition).
+        // The block is clamped to the assignment (MPI followers get short final assignments; the task distributor
+        // rejects bSize > nTasks) and to ceil(n / nr_threads) so short assignments still use every thread.
+        const size_t a2_ntasks = ntasks;
+        size_t a2_block = 1;
+#if defined _CUDA_ENABLED && defined RELION_A2_BATCH_ENABLED && !defined ACC_DOUBLE_PRECISION
+        {
+            static const int a2_env = []() { const char *e = getenv("RELION_A2_BATCH"); return (e && *e) ? atoi(e) : 8; }();  // default-on (A2 slice 1c); RELION_A2_BATCH=0 restores the per-particle path
+            if (a2_env > 1 && do_gpu && mymodel.nr_bodies == 1 && mymodel.ref_dim == 3 && mymodel.data_dim == 2 &&
+                mymodel.orientational_prior_mode == NOPRIOR && !mydata.is_tomo && !do_helical_refine &&
+                !(iter == 1 && do_firstiter_cc) && !do_always_cc && !do_skip_align && !do_skip_rotate && !do_only_sample_tilt)
+            {
+                const size_t per_thread = (a2_ntasks + (size_t)nr_threads - 1) / (size_t)XMIPP_MAX(1, nr_threads);
+                a2_block = XMIPP_MAX((size_t)1, XMIPP_MIN((size_t)a2_env, XMIPP_MIN(per_thread, a2_ntasks)));
+            }
+        }
+#endif
+        exp_ipart_ThreadTaskDistributor->resize(a2_ntasks, a2_block);
+        exp_ipart_ThreadTaskDistributor->reset();
+        const bool d4m2_time = d4m2_mixed_now;
+        const int d4m2_cidx = (d4m2_time && d4m2_pass_a) ? d4m2::C_US_A : d4m2::C_US_B;
+        #pragma omp parallel for num_threads(nr_threads)
+        for (int thread_id = 0; thread_id < nr_threads; thread_id++)
+        {
+            if (d4m2_time)
+            {
+                const auto t0 = std::chrono::steady_clock::now();
+                globalThreadExpectationSomeParticles(this, thread_id);
+                d4m2::add(d4m2_cidx, std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
+            }
+            else
+                globalThreadExpectationSomeParticles(this, thread_id);
+        }
+}
+
+// D4 mover M2: one pool of a mixed update. Decide movers from the history column, run pass A (movers) with the frozen
+// order-(L-1) global state swapped in, restore the native state, then run pass B (non-movers) natively.
+void MlOptimiser::d4m2MixedPool(long int my_first_part_id, long int my_last_part_id)
+{
+    std::vector<long int> movers, others;
+    const int cprev = d4mColPrev(), cstreak = d4mColStreak();
+    long int mo = 0;
+    for (long int ip = 0; ip <= my_last_part_id - my_first_part_id; ip++)
+    {
+        const long int part_id = mydata.sorted_idx[my_first_part_id + ip];
+        const int nimg = mydata.numberOfImagesInParticle(part_id);
+        const RFLOAT prev = DIRECT_A2D_ELEM(exp_metadata, mo, cprev);
+        const bool mover = (nimg == 1) && prev >= 0. && prev > d4m2_thr;
+        for (int i = 0; i < nimg; i++)
+            DIRECT_A2D_ELEM(exp_metadata, mo + i, cstreak) = mover ? 1. : 0.;
+        d4m2::add(d4m2::C_PARTICLES, 1.);
+        if (prev < 0.) d4m2::add(d4m2::C_UNKNOWN, 1.);
+        if (mover) movers.push_back(ip);
+        else others.push_back(ip);
+        mo += nimg;
+    }
+    if (!movers.empty())
+    {
+        // ---- pass A: swap in the frozen global state
+        std::swap(sampling, d4m2_fr_sampling);
+        const int saved_mode = mymodel.orientational_prior_mode;
+        mymodel.orientational_prior_mode = NOPRIOR;
+        std::swap(mymodel.pdf_direction, d4m2_fr_pdf);
+        const long long int saved_nd_model = mymodel.nr_directions, saved_nd_wsum = wsum_model.nr_directions;
+        mymodel.nr_directions = wsum_model.nr_directions = sampling.NrDirections();
+        std::vector<MultidimArray<RFLOAT> > scratch(wsum_model.pdf_direction.size());
+        for (size_t i = 0; i < scratch.size(); i++)
+            scratch[i].initZeros(sampling.NrDirections());
+        std::swap(wsum_model.pdf_direction, scratch);
+        const int saved_gate = d4p3_gate_on;
+        d4p3_gate_on = d4m2_gateA_on;
+        d4m2_pass_a = true;
+        d4m2_subset = movers;
+        d4m2RunThreads(movers.size());
+        // ---- restore the native state
+        d4m2_pass_a = false;
+        d4p3_gate_on = saved_gate;
+        std::swap(wsum_model.pdf_direction, scratch);   // scratch = movers' order-(L-1) pdf_direction sums (dropped)
+        mymodel.nr_directions = saved_nd_model;
+        wsum_model.nr_directions = saved_nd_wsum;
+        std::swap(mymodel.pdf_direction, d4m2_fr_pdf);
+        mymodel.orientational_prior_mode = saved_mode;
+        std::swap(sampling, d4m2_fr_sampling);
+        double w = 0.;
+        for (size_t i = 0; i < scratch.size(); i++)
+            w += scratch[i].sum();
+        d4m2::add(d4m2::C_MOVERS, (double)movers.size());
+        d4m2::add(d4m2::C_DROPPED, (double)movers.size());
+        d4m2::add(d4m2::C_DROPPED_W, w);
+    }
+    if (!others.empty())
+    {
+        d4m2_subset = others;
+        d4m2RunThreads(others.size());
+    }
+    d4m2_subset.clear();
+}
+
+
 void MlOptimiser::doThreadExpectationSomeParticles(int thread_id)
 {
 
@@ -4540,7 +4668,7 @@ void MlOptimiser::doThreadExpectationSomeParticles(int thread_id)
             else if (thread_id == nr_threads -1)
                 timer.tic(TIMING_ESP_ONEPARTN);
 #endif
-            expectationOneParticle(exp_my_first_part_id + ipart, thread_id);
+            expectationOneParticle(d4m2PartSorted(ipart), thread_id);
 
 #ifdef TIMING
             // Only time one thread
@@ -9423,7 +9551,7 @@ void MlOptimiser::monitorHiddenVariableChanges(long int my_first_part_id, long i
             // Some orientational distance....
             sum_changes_optimal_orientations += sampling.calculateAngularDistance(rot, tilt, psi, old_rot, old_tilt, old_psi);
             // Testbed D4 mover: keep this particle's change for the mover decision of its next update (stored by setMetaDataSubset)
-            if (d4m::requested() && mymodel.nr_bodies == 1)
+            if (d4m::historyOn() && mymodel.nr_bodies == 1)
                 DIRECT_A2D_ELEM(exp_metadata, metadata_offset, d4mColPrev()) = sampling.calculateAngularDistance(rot, tilt, psi, old_rot, old_tilt, old_psi);
             sum_changes_optimal_offsets += (xoff-old_xoff)*(xoff-old_xoff) + (yoff-old_yoff)*(yoff-old_yoff) + (zoff-old_zoff)*(zoff-old_zoff);
             if (iclass != old_iclass)
@@ -9949,6 +10077,166 @@ void MlOptimiser::d4p3EvaluateGate()
     d4p3_gate_on = (d4p3_gate_req < d4p3_gate_fine) ? 1 : 0;
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Testbed D4 mover M2 (RELION_D4_MOVER2, see src/d4_mover2.h)
+// ---------------------------------------------------------------------------------------------------------------
+// Copy of the native sampling at the step-down (only for the rebuild check logged in update k).
+static std::unique_ptr<HealpixSampling> d4m2_stepdown_copy;
+
+bool MlOptimiser::d4m2Eligible() const
+{
+    return (do_auto_refine || d4m2::allowNonAuto()) && mymodel.ref_dim == 3 && mymodel.nr_classes == 1 &&
+           mymodel.nr_bodies == 1 && !do_helical_refine && !mydata.is_tomo && !do_skip_align && !do_skip_rotate &&
+           !do_only_sample_tilt && !do_grad && !do_som && !do_always_cc;
+}
+
+void MlOptimiser::d4m2CaptureStepDown()
+{
+    d4m2_fr_order = sampling.healpix_order;
+    d4m2_fr_psi = sampling.psi_step;
+    d4m2_fr_offstep = sampling.offset_step;
+    d4m2_fr_offrange = sampling.offset_range;
+    d4m2_fr_pdf = mymodel.pdf_direction;
+    d4m2_have_frozen = true;
+    d4m2_stepdown_copy.reset(new HealpixSampling(sampling));
+}
+
+void MlOptimiser::d4m2BuildFrozenSampling(HealpixSampling &out) const
+{
+    out = sampling;
+    out.dir_cache.reset();
+    out.dir_cache_mutex = std::make_shared<std::mutex>();
+    out.setOrientations(d4m2_fr_order, d4m2_fr_psi);
+    out.setTranslations(d4m2_fr_offstep, d4m2_fr_offrange, false, false, out.helical_offset_step,
+                        helical_rise_initial, helical_twist_initial);
+    out.random_perturbation = sampling.random_perturbation;   // this update's perturbation, as a native update would use
+}
+
+void MlOptimiser::d4m2PrepareUpdate(bool myverb, bool is_leader)
+{
+    d4m2_mixed_now = false;
+    d4m2_mixed_idx = 0;
+    if (!d4m2::requested())
+        return;
+    if (d4m::requested())
+        REPORT_ERROR("RELION_D4_MOVER2 and RELION_D4_MOVER are mutually exclusive");
+    if (!do_gpu || do_cpu || do_sycl)
+        REPORT_ERROR("RELION_D4_MOVER2 is implemented for the GPU (CUDA) E-step only (--gpu); unset it otherwise");
+
+    // Test hook (L2 regimes): force a mixed update in the first expectation of a non-auto local-search run
+    if (!do_auto_refine && d4m2::allowNonAuto() && d4m2::testOrder() >= 0 && d4m2_k < 0 &&
+        mymodel.orientational_prior_mode != NOPRIOR && d4m2Eligible())
+    {
+        d4m2_fr_order = d4m2::testOrder();
+        d4m2_fr_psi = 360. / (6 * ROUND(std::pow(2., d4m2_fr_order)));
+        d4m2_fr_offstep = sampling.offset_step;
+        d4m2_fr_offrange = sampling.offset_range;
+        HealpixSampling tmp;
+        d4m2BuildFrozenSampling(tmp);
+        d4m2_fr_pdf.resize(mymodel.nr_classes * mymodel.nr_bodies);
+        for (size_t i = 0; i < d4m2_fr_pdf.size(); i++)
+        {
+            d4m2_fr_pdf[i].resize(tmp.NrDirections());
+            d4m2_fr_pdf[i].initConstant(1. / ((RFLOAT)mymodel.nr_classes * tmp.NrDirections()));
+        }
+        d4m2_have_frozen = true;
+        d4m2_k = iter;
+        if (myverb) std::cout << " D4M2 test hook: forced mixed update at iteration " << iter << ", pass-A order " << d4m2_fr_order << std::endl;
+    }
+
+    const bool in_window = d4m2_k > 0 && (iter == d4m2_k || iter == d4m2_k + 1) && !do_join_random_halves && d4m2Eligible();
+    if (!in_window)
+    {
+        if (d4m2_k > 0 && iter > d4m2_k + 1 && d4m2_have_frozen)
+        {
+            // the mixed window is over: release the frozen state
+            d4m2_fr_pdf.clear();
+            d4m2_fr_sampling = HealpixSampling();
+            d4m2_have_frozen = false;
+            d4m2_stepdown_copy.reset();
+        }
+        return;
+    }
+    if (is_leader)
+        return;   // MPI: the leader only logs; the followers broadcast the decision state
+    if (mymodel.orientational_prior_mode == NOPRIOR)
+        REPORT_ERROR("D4M2: mixed update without local searches (unexpected schedule)");
+    if (!d4m2_have_frozen)
+        REPORT_ERROR("D4M2: mixed update but no frozen order-(L-1) state (continue from iteration k needs <root>_half<h>_d4m2.txt)");
+    d4m2_mixed_now = true;
+    d4m2_mixed_idx = iter - d4m2_k + 1;
+    d4m2_thr = d4m2::factor() * sampling.getAngularSampling(adaptive_oversampling);
+    d4m2BuildFrozenSampling(d4m2_fr_sampling);
+    for (size_t i = 0; i < d4m2_fr_pdf.size(); i++)
+        if (MULTIDIM_SIZE(d4m2_fr_pdf[i]) != d4m2_fr_sampling.NrDirections())
+            REPORT_ERROR("D4M2: frozen pdf_direction size does not match the pass-A sampling");
+    d4m2_gateA_fine = d4m2_fr_sampling.getAngularSampling(adaptive_oversampling);
+    d4m2_gateA_on = (d4p3::requested() && d4p3::gateResol()) ? ((d4p3_gate_req < d4m2_gateA_fine) ? 1 : 0) : 1;
+    if (myverb)
+    {
+        std::cout << " D4M2 setup: iter=" << iter << " mixed=" << d4m2_mixed_idx << " thr_deg=" << d4m2_thr
+                  << " native_order=" << sampling.healpix_order << " passA_order=" << d4m2_fr_sampling.healpix_order
+                  << " passA_dirs=" << d4m2_fr_sampling.NrDirections() << " passA_psi=" << d4m2_fr_sampling.NrPsiSamplings()
+                  << " passA_trans=" << d4m2_fr_sampling.NrTranslationalSamplings() << " passA_offset_step="
+                  << d4m2_fr_sampling.offset_step << " passA_offset_range=" << d4m2_fr_sampling.offset_range
+                  << " passA_fine_deg=" << d4m2_gateA_fine << " perturb=" << d4m2_fr_sampling.random_perturbation << std::endl;
+        if (d4m2_stepdown_copy && iter == d4m2_k)
+        {
+            const HealpixSampling &c = *d4m2_stepdown_copy, &r = d4m2_fr_sampling;
+            const bool eq = c.healpix_order == r.healpix_order && c.psi_step == r.psi_step && c.offset_step == r.offset_step &&
+                            c.offset_range == r.offset_range && c.rot_angles == r.rot_angles && c.tilt_angles == r.tilt_angles &&
+                            c.psi_angles == r.psi_angles && c.directions_ipix == r.directions_ipix &&
+                            c.translations_x == r.translations_x && c.translations_y == r.translations_y &&
+                            c.translations_z == r.translations_z && c.random_perturbation == r.random_perturbation;
+            std::cout << " D4M2 rebuild check (step-down copy vs rebuilt pass-A sampling): equal=" << (eq ? 1 : 0) << std::endl;
+        }
+    }
+}
+
+void MlOptimiser::d4m2WriteSidecar(const FileName &fn) const
+{
+    FILE *f = fopen(fn.c_str(), "w");
+    if (!f) REPORT_ERROR("D4M2: cannot write " + fn);
+    fprintf(f, "# testbed D4 mover M2 frozen order-(L-1) state (RELION_D4_MOVER2)\n");
+    fprintf(f, "k %d\norder %d\npsi_step %.17g\noffset_step %.17g\noffset_range %.17g\nnclasses %d\n", d4m2_k, d4m2_fr_order,
+            (double)d4m2_fr_psi, (double)d4m2_fr_offstep, (double)d4m2_fr_offrange, (int)d4m2_fr_pdf.size());
+    for (size_t i = 0; i < d4m2_fr_pdf.size(); i++)
+    {
+        fprintf(f, "pdf %ld\n", (long)MULTIDIM_SIZE(d4m2_fr_pdf[i]));
+        for (long n = 0; n < MULTIDIM_SIZE(d4m2_fr_pdf[i]); n++)
+            fprintf(f, "%.17g\n", (double)DIRECT_MULTIDIM_ELEM(d4m2_fr_pdf[i], n));
+    }
+    fclose(f);
+}
+
+void MlOptimiser::d4m2ReadSidecar(const FileName &fn)
+{
+    std::ifstream in(fn.c_str());
+    if (!in) REPORT_ERROR("D4M2: --continue from the first mixed update needs " + fn);
+    std::string line, key;
+    std::getline(in, line);
+    int k, nc;
+    double psi, st, rg;
+    in >> key >> k >> key >> d4m2_fr_order >> key >> psi >> key >> st >> key >> rg >> key >> nc;
+    if (!in || k != d4m2_k) REPORT_ERROR("D4M2: inconsistent sidecar " + fn);
+    d4m2_fr_psi = psi; d4m2_fr_offstep = st; d4m2_fr_offrange = rg;
+    d4m2_fr_pdf.resize(nc);
+    for (int i = 0; i < nc; i++)
+    {
+        long n;
+        in >> key >> n;
+        d4m2_fr_pdf[i].resize(n);
+        for (long j = 0; j < n; j++)
+        {
+            double v;
+            in >> v;
+            DIRECT_MULTIDIM_ELEM(d4m2_fr_pdf[i], j) = v;
+        }
+    }
+    if (!in) REPORT_ERROR("D4M2: truncated sidecar " + fn);
+    d4m2_have_frozen = true;
+}
+
 void MlOptimiser::updateAngularSampling(bool myverb)
 {
 
@@ -10201,6 +10489,12 @@ void MlOptimiser::updateAngularSampling(bool myverb)
                         new_hp_order = sampling.healpix_order + 1;
                         new_rottilt_step = new_psi_step = 360. / (6 * ROUND(std::pow(2., new_hp_order + adaptive_oversampling)));
 
+                        // Testbed D4 mover M2: keep the order-(L-1) sampling parameters and pdf_direction at the step-down
+                        // into local searches (before setOrientations/setTranslations/initialisePdfDirection change them)
+                        if (d4m2::requested() && new_hp_order == autosampling_hporder_local_searches &&
+                            mymodel.orientational_prior_mode == NOPRIOR && d4m2Eligible())
+                            d4m2CaptureStepDown();
+
                         // Set the new sampling in the sampling-object
                         sampling.setOrientations(new_hp_order, new_psi_step * std::pow(2., adaptive_oversampling));
 
@@ -10257,6 +10551,16 @@ void MlOptimiser::updateAngularSampling(bool myverb)
                     // Aug20,2015 - Shaoda, Helical refinement
                     if ( (do_helical_refine) && (!ignore_helical_symmetry) )
                         mymodel.sigma2_rot = getHelicalSigma2Rot(helical_rise_initial, helical_twist_initial, sampling.helical_offset_step, new_rottilt_step, mymodel.sigma2_rot);
+
+                    // Testbed D4 mover M2: this update (iter) is the first local-search update k
+                    if (d4m2::requested() && d4m2_have_frozen && d4m2_k < 0)
+                    {
+                        d4m2_k = iter;
+                        if (myverb)
+                            std::cout << " D4M2 step-down: k=" << d4m2_k << " local order=" << new_hp_order << " passA order="
+                                      << d4m2_fr_order << " passA offset_step=" << d4m2_fr_offstep << " offset_range="
+                                      << d4m2_fr_offrange << std::endl;
+                    }
                 }
             }
         }
@@ -10576,7 +10880,7 @@ void MlOptimiser::setMetaDataSubset(long int first_part_id, long int last_part_i
         mydata.MDimg.setValue(EMDL_PARTICLE_PMAX, DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_PMAX), part_id);
         mydata.MDimg.setValue(EMDL_PARTICLE_NR_SIGNIFICANT_SAMPLES,(int)DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_NR_SIGN), part_id);
         mydata.MDimg.setValue(EMDL_IMAGE_NORM_CORRECTION, DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_NORM), part_id);
-        if (d4m::requested() && mymodel.nr_bodies == 1)
+        if (d4m::historyOn() && mymodel.nr_bodies == 1)
         {
             // Testbed D4 mover: per-particle history (data.star columns, restored on --continue)
             mydata.MDimg.setValue(EMDL_PARTICLE_D4M_PREV_ANGLE_CHANGE, DIRECT_A2D_ELEM(exp_metadata, metadata_offset, d4mColPrev()), part_id);
@@ -10837,8 +11141,8 @@ void MlOptimiser::getMetaAndImageDataSubset(long int first_part_id, long int las
         if (!mydata.MDimg.getValue(EMDL_ORIENT_PSI_PRIOR_FLIP_RATIO,  DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_PSI_PRIOR_FLIP_RATIO), part_id))
             DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_PSI_PRIOR_FLIP_RATIO) = 999.;
 
-        // Testbed D4 mover (RELION_D4_MOVER): per-particle history for the mover decision (see src/d4_mover.h)
-        if (d4m::requested())
+        // Testbed D4 mover (RELION_D4_MOVER / RELION_D4_MOVER2): per-particle history for the mover decision (see src/d4_mover.h)
+        if (d4m::historyOn())
         {
             RFLOAT d4m_prev;
             int d4m_streak;

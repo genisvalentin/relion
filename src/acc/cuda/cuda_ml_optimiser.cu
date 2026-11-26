@@ -309,7 +309,7 @@ void MlOptimiserCuda::doThreadExpectationSomeParticles(int thread_id)
 #endif
 
 			AccPtrFactory ptrFactory(allocator, cudaStreamPerThread);
-            accDoExpectationOneParticle<MlOptimiserCuda>(this, baseMLO->exp_my_first_part_id + ipart, thread_id, ptrFactory);
+            accDoExpectationOneParticle<MlOptimiserCuda>(this, baseMLO->d4m2PartSorted(ipart), thread_id, ptrFactory);
 
 		}
 		CTOC(timer,"oneTask");

@@ -304,6 +304,39 @@ public:
 	// Evaluate the gate from the current model/sampling (no-op unless pass 3 and the gate are requested).
 	void d4p3EvaluateGate();
 
+	// Testbed D4 mover M2 (RELION_D4_MOVER2, see src/d4_mover2.h). All inert (k = -1) when the switch is unset.
+	int d4m2_k = -1;                      // first local-search update (= first mixed update); -1 = none yet
+	int d4m2_fr_order = -1;               // frozen pass-A sampling: HEALPix order L-1, psi step, offset step/range
+	RFLOAT d4m2_fr_psi = -1., d4m2_fr_offstep = -1., d4m2_fr_offrange = -1.;
+	std::vector<MultidimArray<RFLOAT> > d4m2_fr_pdf;   // frozen pdf_direction (per class), this half
+	bool d4m2_have_frozen = false;        // frozen parameters + pdf present on this process
+	bool d4m2_mixed_now = false;          // the current update is a mixed update
+	int d4m2_mixed_idx = 0;               // 1 or 2
+	RFLOAT d4m2_thr = 0.;                 // mover threshold (deg) of the current mixed update
+	int d4m2_gateA_on = 1;                // pass-3 resolution gate for pass A (order-(L-1) fine step)
+	double d4m2_gateA_fine = 0.;
+	HealpixSampling d4m2_fr_sampling;     // pass-A sampling, rebuilt at the start of each mixed update
+	std::vector<long int> d4m2_subset;    // offsets (from exp_my_first_part_id) of the particles processed by the current pass; empty = all
+	// Called at the step-down into local searches (updateAngularSampling), before the sampling is changed.
+	void d4m2CaptureStepDown();
+	// Set up the current update (mixed or not); called on every rank after updateAngularSampling / broadcasts.
+	void d4m2PrepareUpdate(bool myverb, bool is_leader);
+	// Is the global (not per-particle) M2 scope satisfied?
+	bool d4m2Eligible() const;
+	// Rebuild the pass-A sampling from the current native sampling and the frozen parameters.
+	void d4m2BuildFrozenSampling(HealpixSampling &out) const;
+	// Sidecar for --continue from iteration k
+	void d4m2WriteSidecar(const FileName &fn) const;
+	void d4m2ReadSidecar(const FileName &fn);
+	// part_id_sorted of the ipart-th task of the current pass
+	inline long int d4m2PartSorted(long int ipart) const
+	{ return exp_my_first_part_id + (d4m2_subset.empty() ? ipart : d4m2_subset[ipart]); }
+	// Run the threaded expectation over the current task list (d4m2_subset or all particles of the pool)
+	void d4m2RunThreads(size_t ntasks);
+	// One pool of a mixed update (decision, pass A, pass B)
+	void d4m2MixedPool(long int my_first_part_id, long int my_last_part_id);
+	bool d4m2_pass_a = false;             // pass A is running (thread-time attribution)
+
 	// Minimum and maximum angular sampling to achieve in auto-refinement (in degrees)
 	RFLOAT minimum_angular_sampling, maximum_angular_sampling;
 

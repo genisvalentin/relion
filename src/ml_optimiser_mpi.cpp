@@ -1124,6 +1124,30 @@ void MlOptimiserMpi::expectation()
 		node->relion_MPI_Bcast(&d4p3_gate_fine, 1, MPI_DOUBLE, first_follower, MPI_COMM_WORLD);
 		if (node->isLeader()) d4p3::reportGate(iter, d4p3_gate_on, d4p3_gate_req, d4p3_gate_fine);
 	}
+	if (d4m2::requested())
+	{
+		// D4 mover M2: k is set by the followers' updateAngularSampling (or read from the optimiser file); each follower
+		// sets up its own half's mixed update; the leader gets the decision state from the first follower (for the log).
+		node->relion_MPI_Bcast(&d4m2_k, 1, MPI_INT, first_follower, MPI_COMM_WORLD);
+		d4m2PrepareUpdate(node->rank == 1, node->isLeader());
+		int m2i[4] = {d4m2_mixed_now ? 1 : 0, d4m2_mixed_idx, d4m2_gateA_on, d4m2_fr_order};
+		double m2d[2] = {(double)d4m2_thr, d4m2_gateA_fine};
+		node->relion_MPI_Bcast(m2i, 4, MPI_INT, first_follower, MPI_COMM_WORLD);
+		node->relion_MPI_Bcast(m2d, 2, MPI_DOUBLE, first_follower, MPI_COMM_WORLD);
+		if (node->isLeader())
+		{
+			d4m2_mixed_now = (m2i[0] != 0);
+			d4m2_mixed_idx = m2i[1];
+			d4m2_gateA_on = m2i[2];
+			d4m2_fr_order = m2i[3];
+			d4m2_thr = m2d[0];
+			d4m2_gateA_fine = m2d[1];
+			if (d4m2_mixed_now && d4p3::requested() && d4p3::gateResol())
+				d4m2::reportGateA(iter, d4m2_gateA_on, d4p3_gate_req, d4m2_gateA_fine);
+		}
+		else if ((m2i[0] != 0) != d4m2_mixed_now)
+			REPORT_ERROR("D4M2: followers disagree on the mixed update");
+	}
 	node->relion_MPI_Bcast(&nr_iter_wo_resol_gain, 1, MPI_INT, first_follower, MPI_COMM_WORLD);
 	node->relion_MPI_Bcast(&nr_iter_wo_large_hidden_variable_changes, 1, MPI_INT, first_follower, MPI_COMM_WORLD);
 	node->relion_MPI_Bcast(&smallest_changes_optimal_classes, 1, MPI_INT, first_follower, MPI_COMM_WORLD);
@@ -3986,6 +4010,15 @@ void MlOptimiserMpi::iterate()
 			for (int i = 0; i < d4m::C_N; i++) glob[i] = 0.;
 			MPI_Reduce(loc, glob, d4m::C_N, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
 			if (node->isLeader()) d4m::report(iter, glob);
+		}
+		if (d4m2::requested())
+		{
+			// D4 mover M2: sum the per-follower counters to the leader and log one line per mixed update.
+			double loc[d4m2::C_N], glob[d4m2::C_N];
+			d4m2::take(loc);
+			for (int i = 0; i < d4m2::C_N; i++) glob[i] = 0.;
+			MPI_Reduce(loc, glob, d4m2::C_N, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
+			if (node->isLeader() && d4m2_mixed_now) d4m2::report(iter, d4m2_mixed_idx, glob, d4m2_thr, d4m2_fr_order);
 		}
 #ifdef DEBUG
 		std::cerr << " finished expectation..." << std::endl;

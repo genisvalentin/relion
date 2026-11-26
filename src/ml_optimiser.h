@@ -336,6 +336,9 @@ public:
 	// One pool of a mixed update (decision, pass A, pass B)
 	void d4m2MixedPool(long int my_first_part_id, long int my_last_part_id);
 	bool d4m2_pass_a = false;             // pass A is running (thread-time attribution)
+	// pass-A coarse image size / resolution pointers (they depend on the coarse angular step, updateImageSizeAndResolutionPointers)
+	std::vector<int> d4m2_coarse_size_A;
+	std::vector<MultidimArray<int> > d4m2_Mresol_coarse_A;
 
 	// Minimum and maximum angular sampling to achieve in auto-refinement (in degrees)
 	RFLOAT minimum_angular_sampling, maximum_angular_sampling;

@@ -4611,11 +4611,15 @@ void MlOptimiser::d4m2MixedPool(long int my_first_part_id, long int my_last_part
         std::swap(wsum_model.pdf_direction, scratch);
         const int saved_gate = d4p3_gate_on;
         d4p3_gate_on = d4m2_gateA_on;
+        std::swap(image_coarse_size, d4m2_coarse_size_A);
+        std::swap(Mresol_coarse, d4m2_Mresol_coarse_A);
         d4m2_pass_a = true;
         d4m2_subset = movers;
         d4m2RunThreads(movers.size());
         // ---- restore the native state
         d4m2_pass_a = false;
+        std::swap(Mresol_coarse, d4m2_Mresol_coarse_A);
+        std::swap(image_coarse_size, d4m2_coarse_size_A);
         d4p3_gate_on = saved_gate;
         std::swap(wsum_model.pdf_direction, scratch);   // scratch = movers' order-(L-1) pdf_direction sums (dropped)
         mymodel.nr_directions = saved_nd_model;
@@ -10167,6 +10171,24 @@ void MlOptimiser::d4m2PrepareUpdate(bool myverb, bool is_leader, int print_half)
     d4m2_mixed_idx = iter - d4m2_k + 1;
     d4m2_thr = d4m2::factor() * sampling.getAngularSampling(adaptive_oversampling);
     d4m2BuildFrozenSampling(d4m2_fr_sampling);
+    {
+        // The first-pass (coarse) image size depends on the coarse angular step (updateImageSizeAndResolutionPointers):
+        // compute pass A's with the frozen sampling, exactly as a native update on that grid would, then restore.
+        const std::vector<int> n_cs = image_coarse_size, n_cur = image_current_size, n_full = image_full_size;
+        const std::vector<MultidimArray<int> > n_mc = Mresol_coarse, n_mf = Mresol_fine;
+        const MultidimArray<int> n_np = Npix_per_shell;
+        const int n_cur_size = mymodel.current_size, n_wcur_size = wsum_model.current_size;
+        std::swap(sampling, d4m2_fr_sampling);
+        updateImageSizeAndResolutionPointers();
+        std::swap(sampling, d4m2_fr_sampling);
+        d4m2_coarse_size_A = image_coarse_size;
+        d4m2_Mresol_coarse_A = Mresol_coarse;
+        if (image_current_size != n_cur || mymodel.current_size != n_cur_size)
+            REPORT_ERROR("D4M2: unexpected current-size change while computing the pass-A coarse size");
+        image_coarse_size = n_cs; image_current_size = n_cur; image_full_size = n_full;
+        Mresol_coarse = n_mc; Mresol_fine = n_mf; Npix_per_shell = n_np;
+        mymodel.current_size = n_cur_size; wsum_model.current_size = n_wcur_size;
+    }
     for (size_t i = 0; i < d4m2_fr_pdf.size(); i++)
         if (MULTIDIM_SIZE(d4m2_fr_pdf[i]) != d4m2_fr_sampling.NrDirections())
             REPORT_ERROR("D4M2: frozen pdf_direction size does not match the pass-A sampling");
@@ -10204,7 +10226,8 @@ void MlOptimiser::d4m2PrepareUpdate(bool myverb, bool is_leader, int print_half)
                   << " passA_dirs=" << d4m2_fr_sampling.NrDirections() << " passA_psi=" << d4m2_fr_sampling.NrPsiSamplings()
                   << " passA_trans=" << d4m2_fr_sampling.NrTranslationalSamplings() << " passA_offset_step="
                   << d4m2_fr_sampling.offset_step << " passA_offset_range=" << d4m2_fr_sampling.offset_range
-                  << " passA_fine_deg=" << d4m2_gateA_fine << " perturb=" << d4m2_fr_sampling.random_perturbation << std::endl;
+                  << " passA_fine_deg=" << d4m2_gateA_fine << " perturb=" << d4m2_fr_sampling.random_perturbation
+                  << " coarse_size native/passA=" << image_coarse_size[0] << "/" << d4m2_coarse_size_A[0] << std::endl;
         if (d4m2_stepdown_copy && iter == d4m2_k)
         {
             const HealpixSampling &c = *d4m2_stepdown_copy, &r = d4m2_fr_sampling;

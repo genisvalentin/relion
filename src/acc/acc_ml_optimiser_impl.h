@@ -3880,9 +3880,10 @@ inline bool d4Active(MlClass *inst)
 {
 #ifdef _CUDA_ENABLED
 	MlOptimiser *b = inst->baseMLO;
-	// D4-R1 (RELION_D4_R1=1) needs comp_dir_mass of every global-search particle except in the CC iteration.
+	// D4-R1 (RELION_D4_R1=1) needs comp_dir_mass of every global-search particle except in the CC iteration (computed
+	// whenever the switch is on; only auto-refine acts on it, see d4r1::decide).
 	const bool cc = (b->iter == 1 && b->do_firstiter_cc) || b->do_always_cc;
-	const bool r1 = d4r1::enabled() && b->do_auto_refine && !cc;
+	const bool r1 = d4r1::enabled() && !cc;
 	return (d4trace::enabled() || r1) && b->mymodel.orientational_prior_mode == NOPRIOR && b->mymodel.nr_bodies == 1 &&
 			!b->do_skip_align && !b->do_skip_rotate && !b->do_only_sample_tilt && !b->mydata.is_tomo;
 #else
@@ -3922,7 +3923,7 @@ void d4RecordCoarse(MlClass *inst, OptimisationParamters &op, SamplingParameters
 	d4trace::analyse(om, sp.nr_dir, sp.nr_psi, b->sampling, op.pointer_dir_nonzeroprior, op.pointer_psi_nonzeroprior, rec,
 			d4trace::enabled());
 	// D4-R1: every particle counts (comp_dir_mass = 0 if it has no competing direction or no coarse mass)
-	if (d4r1::enabled() && b->do_auto_refine && !rec.cc)
+	if (d4r1::enabled() && !rec.cc)
 		d4r1::add(rec.comp_dir_mass);
 #endif
 }

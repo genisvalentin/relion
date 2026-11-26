@@ -4109,6 +4109,55 @@ bool d4p3RunPass3(MlClass *myInstance, OptimisationParamters &op, SamplingParame
 				fprintf(f, "cell2 %zu %.6f %.6f %.6f\n", k, (double)r2[k], (double)t2[k], (double)p2[k]);
 			for (size_t k = 0; k < r3.size(); k++)
 				fprintf(f, "cell3 %zu parent %ld %.6f %.6f %.6f\n", k, mask.parentOf((long)k), (double)r3[k], (double)t3[k], (double)p3[k]);
+			// Independent geometry of the same coarse cell (3D): for every level-(A+1) index k, its HEALPix pixel from
+			// the getOrientations enumeration, the level-A pixel of its parentOf(k) and the level-A pixel that contains
+			// the child's centre (Healpix ang2pix), psi containment, and the distance between getOrientations' angles
+			// and the re-derived (perturbed) child orientation (checks the assumed enumeration order).
+			HealpixSampling &S = baseMLO->sampling;
+			if (S.is_3D)
+			{
+				const long my_idir = (op.pointer_dir_nonzeroprior.size() > mi.idir) ? op.pointer_dir_nonzeroprior[mi.idir] : (long)mi.idir;
+				const long my_ipsi = (op.pointer_psi_nonzeroprior.size() > mi.ipsi) ? op.pointer_psi_nonzeroprior[mi.ipsi] : (long)mi.ipsi;
+				Healpix_Base H2(A + S.healpix_order, NEST), H3(A + 1 + S.healpix_order, NEST);
+				const int f2 = H2.Nside() / S.healpix_base.Nside(), f3 = H3.Nside() / S.healpix_base.Nside();
+				const long npsi2 = 1L << A, npsi3 = 1L << (A + 1);
+				int x, y, face;
+				S.healpix_base.nest2xyf(S.directions_ipix[my_idir], x, y, face);
+				const RFLOAT psi0 = S.psi_angles[my_ipsi], step = S.psi_step;
+				for (long k = 0; k < nro3; k++)
+				{
+					const long ip3 = k % npsi3, d3 = k / npsi3, jj3 = d3 / f3, ii3 = d3 % f3;
+					const int pix3 = H3.xyf2nest(f3 * x + ii3, f3 * y + jj3, face);
+					const long par = mask.parentOf(k);
+					const long ip2 = par % npsi2, d2 = par / npsi2, jj2 = d2 / f2, ii2 = d2 % f2;
+					const int pix2_idx = H2.xyf2nest(f2 * x + ii2, f2 * y + jj2, face);
+					double zz, phi;
+					H3.pix2ang_z_phi(pix3, zz, phi);
+					const int pix2_ang = H2.ang2pix_z_phi(zz, phi);
+					const double psi3 = psi0 - 0.5 * step + (0.5 + ip3) * step / npsi3;
+					const double lo2 = psi0 - 0.5 * step + ip2 * step / npsi2, hi2 = lo2 + step / npsi2;
+					const int psi_in = (psi3 > lo2 && psi3 < hi2) ? 1 : 0;
+					RFLOAT rot = RAD2DEG(phi), tilt = ACOSD(zz);
+					S.checkDirection(rot, tilt);
+					Matrix2D<RFLOAT> Ac, Ag;
+					Euler_angles2matrix(rot, tilt, (RFLOAT)psi3, Ac);
+					if (ABS(S.random_perturbation) > 0.)
+					{
+						const RFLOAT myperturb = S.random_perturbation * S.getAngularSampling();
+						Matrix2D<RFLOAT> R;
+						Euler_angles2matrix(myperturb, myperturb, myperturb, R);
+						Ac = Ac * R;
+					}
+					Euler_angles2matrix(r3[k], t3[k], p3[k], Ag);
+					double tr = 0;
+					for (int a = 0; a < 3; a++)
+						for (int c = 0; c < 3; c++)
+							tr += Ac(a, c) * Ag(a, c);
+					const double enum_deg = RAD2DEG(acos(std::max(-1., std::min(1., (tr - 1.) / 2.))));
+					fprintf(f, "geo %ld parent %ld pix3 %d pix2_idx %d pix2_ang %d psi_in %d enum_deg %.6f\n", k, par, pix3, pix2_idx,
+							pix2_ang, psi_in, enum_deg);
+				}
+			}
 			for (size_t i = 0; i < n2; i++)
 				fprintf(f, "p2 %zu %.9g %.9g\n", d_h2[i], (double)dst.diff2_pass2[i], (double)d_w2[i]);
 			for (long i = 0; i < leaves; i++)

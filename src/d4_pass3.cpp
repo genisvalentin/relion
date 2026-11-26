@@ -4,6 +4,7 @@
 #include <mutex>
 #include <iostream>
 #include <iomanip>
+#include <sstream>
 
 namespace d4p3
 {
@@ -60,11 +61,14 @@ void take(double *out)
 
 void report(int iter, const double *g)
 {
-	std::cout << " D4P3 it=" << iter << " active=" << (g[C_PARTICLES] > 0 ? 1 : 0)
-	          << " parents=" << (long long)g[C_PARENTS] << " children=" << (long long)g[C_CHILDREN]
-	          << " pass3_ms=" << std::fixed << std::setprecision(1) << g[C_US] / 1000. << std::defaultfloat
-	          << " particles=" << (long long)g[C_PARTICLES] << " leaves=" << (long long)g[C_LEAVES]
-	          << " sig2=" << (long long)g[C_SIG2] << std::endl;
+	// format in a private stream: std::cout's precision/flags must stay untouched (RELION's own output uses them)
+	std::ostringstream os;
+	os << " D4P3 it=" << iter << " active=" << (g[C_PARTICLES] > 0 ? 1 : 0)
+	   << " parents=" << (long long)g[C_PARENTS] << " children=" << (long long)g[C_CHILDREN]
+	   << " pass3_ms=" << std::fixed << std::setprecision(1) << g[C_US] / 1000.
+	   << " particles=" << (long long)g[C_PARTICLES] << " leaves=" << (long long)g[C_LEAVES]
+	   << " sig2=" << (long long)g[C_SIG2];
+	std::cout << os.str() << std::endl;
 }
 
 bool dumpEnabled()

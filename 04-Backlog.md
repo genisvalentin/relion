@@ -8,4 +8,6 @@ For the coordinated scoring work, start at [[02-Roadmap#Scoring portfolio — de
 
 For iteration reduction, start with [[D0]] and see [[02-Roadmap#Next research — fewer full map updates at matched quality]]: [[D4]] owns paired particle monitoring and [[D4-Statistical-Policy]]; [[D2]] and [[D3]] are closed, [[D1]] remains parked.
 
+[[D5]] owns the backlog decision on per-particle coarse `adaptive_fraction`: compare a peak-and-tail rule with a symmetry-aware mixture at matched reconstruction quality. No compute dispatch or default change.
+
 ![[Issues.base]]

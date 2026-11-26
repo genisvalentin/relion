@@ -6,6 +6,7 @@
 #include <ctime>
 #include <vector>
 #include <iostream>
+#include <atomic>
 #include "src/ml_optimiser.h"
 #include <cuda_runtime.h>
 #include <curand.h>
@@ -263,6 +264,10 @@ void MlOptimiserCuda::resetData()
 		int least = 0, greatest = 0;
 		HANDLE_ERROR(cudaDeviceGetStreamPriorityRange(&least, &greatest));
 		HANDLE_ERROR(cudaStreamCreateWithPriority(&prepStream, cudaStreamDefault, greatest));
+		static std::atomic<bool> announced(false);
+		if (!announced.exchange(true))
+			std::fprintf(stderr, "I56: RELION_PREP_PRIORITY=1, image preparation on a priority-%d stream (range %d..%d)\n",
+					greatest, least, greatest);
 	}
 	transformer1.setStream(prepStream);
 };

@@ -48,11 +48,18 @@ inline bool d4mDecide(MlOptimiser *b, unsigned metadata_offset, int nr_images)
 	const RFLOAT prev = DIRECT_A2D_ELEM(b->exp_metadata, metadata_offset, b->d4mColPrev());
 	const RFLOAT thr = d4m::factor() * b->sampling.getAngularSampling(b->adaptive_oversampling);
 	const bool crit = prev >= 0. && prev > thr;
-	const bool mover = crit && ROUND(streak) < d4m::cap();
+	const bool uncapped = crit && ROUND(streak) < d4m::cap();
+	// Size guard (deviation from the plain rule, see src/d4_mover.h): a global coarse pass with more than
+	// RELION_D4_MOVER_MAX_COARSE orientation x translation samples falls back to the native local search.
+	const double coarse = (double)b->sampling.NrDirections() * (double)b->sampling.NrPsiSamplings() *
+			(double)b->sampling.NrTranslationalSamplings();
+	const bool oversize = uncapped && d4m::maxCoarse() > 0 && coarse > d4m::maxCoarse();
+	const bool mover = uncapped && !oversize;
 	d4m::add(d4m::C_ELIGIBLE, 1.);
 	if (prev < 0.) d4m::add(d4m::C_UNKNOWN, 1.);
 	if (mover) d4m::add(d4m::C_MOVERS, 1.);
-	if (crit && !mover) d4m::add(d4m::C_CAPPED, 1.);
+	if (crit && !uncapped) d4m::add(d4m::C_CAPPED, 1.);
+	if (oversize) d4m::add(d4m::C_OVERSIZE, 1.);
 	streak = mover ? (RFLOAT)(ROUND(streak) + 1) : 0.;
 	d4mThreadMover() = mover;
 	return mover;

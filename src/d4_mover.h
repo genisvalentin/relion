@@ -33,6 +33,13 @@
 // Identity pointer lists keep the local-search bookkeeping (pdf_direction sums via pointer_dir_nonzeroprior) exact.
 // Offsets keep native handling. All particles contribute to the reconstruction as native.
 //
+// Size guard (deviation from the plain rule): a mover whose global coarse pass would have more than
+// RELION_D4_MOVER_MAX_COARSE = (directions x psi x coarse translations) samples (default 5e7) is searched locally
+// (native) instead, reported as oversize= in the log, and its streak is reset. Why: on beta-gal (D2, 4501 particles)
+// a mover at HEALPix order 7 (49152 x 768 orientations x 9 translations = 3.4e8 samples) aborted the run with
+// "CudaCustomAllocator out of memory" (runs/D4/mover/bg/mv1, iteration 18), while order 6 (4.2e7) ran (about 6 s per
+// mover). RELION_D4_MOVER_MAX_COARSE=0 restores the unguarded rule.
+//
 // RELION_D4_MOVER_ALLOW_NONAUTO=1 (test only): also engage in non-auto-refine local searches (L2 regimes, --sigma_ang).
 #include <string>
 
@@ -42,10 +49,12 @@ bool requested();
 double factor();
 int cap();
 bool allowNonAuto();
+// RELION_D4_MOVER_MAX_COARSE (default 5e7; <= 0 = no limit), see the size guard above.
+double maxCoarse();
 // Extra exp_metadata columns appended after the body columns (0 when off).
 inline int extraCols() { return requested() ? 2 : 0; }
 
-enum { C_ELIGIBLE = 0, C_MOVERS, C_CAPPED, C_UNKNOWN, C_US_MOVER, C_US_ALL, C_N };
+enum { C_ELIGIBLE = 0, C_MOVERS, C_CAPPED, C_UNKNOWN, C_US_MOVER, C_US_ALL, C_OVERSIZE, C_N };
 void add(int idx, double v);
 void take(double *out);
 void report(int iter, const double *glob);

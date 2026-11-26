@@ -96,7 +96,11 @@ void MlDeviceBundle::setupFixedSizedObjects()
 		HANDLE_ERROR(cudaSetDevice(device_id));
 
 	//Can we pre-generate projector plan and corresponding euler matrices for all particles
-	if (baseMLO->do_skip_align || baseMLO->do_skip_rotate || baseMLO->do_auto_refine || baseMLO->mymodel.orientational_prior_mode != NOPRIOR || baseMLO->mydata.is_tomo)
+	// Testbed D4 mover check (test only): RELION_TEST_PLAN_ON_THE_FLY=1 makes a non-auto NOPRIOR run build its coarse
+	// projection plan per particle, as auto-refine and local searches always do, so that an L2 NOPRIOR comparator and a
+	// local-search run share the coarse Euler-matrix path. Unset = native.
+	static const bool test_plan_otf = [] { const char *e = getenv("RELION_TEST_PLAN_ON_THE_FLY"); return e != NULL && e[0] == '1'; }();
+	if (baseMLO->do_skip_align || baseMLO->do_skip_rotate || baseMLO->do_auto_refine || baseMLO->mymodel.orientational_prior_mode != NOPRIOR || baseMLO->mydata.is_tomo || test_plan_otf)
 		generateProjectionPlanOnTheFly = true;
 	else
 		generateProjectionPlanOnTheFly = false;

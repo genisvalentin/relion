@@ -41,6 +41,15 @@ int cap()
 	return c;
 }
 
+double maxCoarse()
+{
+	static const double m = [] {
+		const char *e = getenv("RELION_D4_MOVER_MAX_COARSE");
+		return (e != nullptr && e[0] != '\0') ? atof(e) : 5e7;
+	}();
+	return m;
+}
+
 bool allowNonAuto()
 {
 	static const bool on = envOn("RELION_D4_MOVER_ALLOW_NONAUTO");
@@ -70,7 +79,7 @@ void report(int iter, const double *g)
 	const double share = g[C_US_ALL] > 0 ? 100. * g[C_US_MOVER] / g[C_US_ALL] : 0.;
 	os << " D4M iter=" << iter << " movers=" << (long long)g[C_MOVERS] << " (" << std::fixed << std::setprecision(2) << pct
 	   << "%) capped=" << (long long)g[C_CAPPED] << " eligible=" << (long long)g[C_ELIGIBLE]
-	   << " unknown_history=" << (long long)g[C_UNKNOWN] << " factor=" << std::setprecision(3) << factor()
+	   << " oversize=" << (long long)g[C_OVERSIZE] << " unknown_history=" << (long long)g[C_UNKNOWN] << " factor=" << std::setprecision(3) << factor()
 	   << " cap=" << cap() << " mover_time_share=" << std::setprecision(1) << share << "%"
 	   << " mover_thread_s=" << std::setprecision(2) << g[C_US_MOVER] * 1e-6
 	   << " all_thread_s=" << g[C_US_ALL] * 1e-6;

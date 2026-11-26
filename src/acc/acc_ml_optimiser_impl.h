@@ -12,6 +12,14 @@ static omp_lock_t global_mutex;
 using deviceStream_t = virtualSYCL*;
 #endif
 
+// I56: stream for AccPtrs that the image-preparation stage creates with an explicit stream argument (upstream passes 0,
+// i.e. the per-thread default stream). With RELION_PREP_PRIORITY=1 they must live on the prep stream like every other
+// op of the stage; otherwise their init/reductions race with the stage's kernels on the prep stream.
+#ifdef _CUDA_ENABLED
+#define I56_PREP_STREAM(mlo) (((mlo)->prepStream == cudaStreamPerThread) ? (cudaStream_t)0 : (mlo)->prepStream)
+#else
+#define I56_PREP_STREAM(mlo) 0
+#endif
 // ----------------------------------------------------------------------------
 // -------------------- getFourierTransformsAndCtfs ---------------------------
 // ----------------------------------------------------------------------------
@@ -632,8 +640,8 @@ void getFourierTransformsAndCtfs(long int part_id,
 				AccPtr<XFLOAT> softMaskSum    = ptrFactory.make<XFLOAT>((size_t)SOFTMASK_BLOCK_SIZE);
 				AccPtr<XFLOAT> softMaskSum_bg = ptrFactory.make<XFLOAT>((size_t)SOFTMASK_BLOCK_SIZE);
 #else
-                AccPtr<XFLOAT> softMaskSum    = ptrFactory.make<XFLOAT>((size_t)SOFTMASK_BLOCK_SIZE, 0);
-                AccPtr<XFLOAT> softMaskSum_bg = ptrFactory.make<XFLOAT>((size_t)SOFTMASK_BLOCK_SIZE, 0);
+                AccPtr<XFLOAT> softMaskSum    = ptrFactory.make<XFLOAT>((size_t)SOFTMASK_BLOCK_SIZE, I56_PREP_STREAM(accMLO));
+                AccPtr<XFLOAT> softMaskSum_bg = ptrFactory.make<XFLOAT>((size_t)SOFTMASK_BLOCK_SIZE, I56_PREP_STREAM(accMLO));
 #endif
                 softMaskSum.accAlloc();
                 softMaskSum_bg.accAlloc();
@@ -723,7 +731,7 @@ void getFourierTransformsAndCtfs(long int part_id,
 #ifdef _SYCL_ENABLED
 			AccPtr<XFLOAT> spectrumAndXi2 = ptrFactory.make<XFLOAT>((size_t)((baseMLO->image_full_size[optics_group]/2+1)+1));
 #else
-            AccPtr<XFLOAT> spectrumAndXi2 = ptrFactory.make<XFLOAT>((size_t)((baseMLO->image_full_size[optics_group]/2+1)+1), 0); // last +1 is the Xi2, to remove an expensive memcpy
+            AccPtr<XFLOAT> spectrumAndXi2 = ptrFactory.make<XFLOAT>((size_t)((baseMLO->image_full_size[optics_group]/2+1)+1), I56_PREP_STREAM(accMLO)); // last +1 is the Xi2, to remove an expensive memcpy
 #endif
             spectrumAndXi2.allAlloc();
             spectrumAndXi2.accInit(0);

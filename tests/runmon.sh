@@ -3,7 +3,7 @@
 # Columns: epoch, loadavg1, host cpu MHz mean, cgroup cpu usage s, throttled us, cgroup file cache GB, memory.events max,
 #          GPU sm/mem clock MHz, power W, temp C, util %, clocks_event_reasons, #compute procs, stack residency GB...
 OUT=$1; PID=$2; shift 2; STACKS=("$@"); H=$(dirname "$(readlink -f "$0")")
-hdr="epoch,load1,cpu_mhz,cg_usage_s,cg_throttled_us,cg_file_GB,cg_max_events,sm_mhz,mem_mhz,power_w,temp_c,util,reasons,ncompute"
+hdr="epoch,ac_online,load1,cpu_mhz,cg_usage_s,cg_throttled_us,cg_file_GB,cg_max_events,sm_mhz,mem_mhz,power_w,temp_c,util,reasons,ncompute"
 for s in "${STACKS[@]}"; do hdr="$hdr,res_$(basename "$(dirname "$s")")"; done; echo "$hdr" > "$OUT"
 while kill -0 "$PID" 2>/dev/null; do
   l=$(cut -d' ' -f1 /proc/loadavg)
@@ -13,6 +13,6 @@ while kill -0 "$PID" 2>/dev/null; do
   g=$(nvidia-smi --query-gpu=clocks.sm,clocks.mem,power.draw,temperature.gpu,utilization.gpu,clocks_event_reasons.active --format=csv,noheader,nounits 2>/dev/null | tr -d ' ')
   nc=$(nvidia-smi --query-compute-apps=pid --format=csv,noheader 2>/dev/null | grep -c .)
   r=""; for s in "${STACKS[@]}"; do r="$r,$(python3 "$H/mincore.py" "$s" 2>/dev/null | awk '{print $2}')"; done
-  echo "$(date +%s),$l,$mhz,$u,$th,$fi,$mx,$g,$nc$r" >> "$OUT"
+  echo "$(date +%s),$(cat /sys/class/power_supply/AC/online 2>/dev/null),$l,$mhz,$u,$th,$fi,$mx,$g,$nc$r" >> "$OUT"
   sleep 10
 done

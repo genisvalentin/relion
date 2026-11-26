@@ -15,6 +15,8 @@ CONT_FLAGS=${CONT_FLAGS:---dont_combine_weights_via_disc --preread_images --pool
 CKPT=$TR/run/run_it${CK}_optimiser.star; test -f "$CKPT"
 if [[ ${POSTONLY:-} != 1 ]]; then
 [[ -e $D ]] && { echo "$D exists" >&2; exit 2; }
+# Timing is invalid on battery (laptop power cap): refuse to start unless on AC (override ALLOW_BATTERY=1, recorded).
+if [[ "$(cat /sys/class/power_supply/AC/online 2>/dev/null)" != 1 && ${ALLOW_BATTERY:-0} != 1 ]]; then echo "AC power offline: refusing timed run $D" >&2; exit 3; fi
 mkdir -p "$D/run" "$D/tmp"; cp "$T/$B/source.sha" "$D/source.sha"; echo "$envs" > "$D/arm_env.txt"
 (cd "$T/$B" && sha256sum -c executables.sha256) > "$D/exe_check.txt"
 (

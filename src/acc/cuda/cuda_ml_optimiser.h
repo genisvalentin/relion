@@ -202,7 +202,15 @@ public:
 		if (a2thread != NULL)
 			a2ReleaseThread();
 		if (prepStream != cudaStreamPerThread)
+		{
+			// transformer1 is a member and is destroyed after this body; release its buffers (their deferred
+			// frees record events on prepStream) while the stream still exists, then destroy the stream.
+			HANDLE_ERROR(cudaStreamSynchronize(prepStream));
+			transformer1.clear();
+			transformer1.setStream(cudaStreamPerThread);
 			HANDLE_ERROR(cudaStreamDestroy(prepStream));
+			prepStream = cudaStreamPerThread;
+		}
 	}
 
 	CudaCustomAllocator *getAllocator()	

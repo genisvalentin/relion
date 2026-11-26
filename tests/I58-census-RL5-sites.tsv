@@ -1,0 +1,15 @@
+total bytes/particle: H2D 2161467, D2H 962395
+kind	calls/part	bytes/part	avg_bytes	call site (innermost first)
+H2D	8.00	670249	83781	void storeWeightedSums<MlOptimiserCuda> <- void accDoExpectationOneParticle<MlOptimiserCuda> <- MlOptimiserCuda::doThreadExpectationSomeParticles <- globalThreadExpectationSomeParticles
+H2D	1.00	518400	518400	AccUtilities::TranslateAndNormCorrect@tmpxft_000721e3_00000000-6_cuda_ml_optimiser.cudafe1.cpp:? <- void getFourierTransformsAndCtfs<MlOptimiserCuda> <- void accDoExpectationOneParticle<MlOptimiserCuda> <- MlOptimiserCuda::doThreadExpectationSomeParticles
+D2H	2.00	441792	220896	void AccUtilities::normalizeAndTransformImage<MlOptimiserCuda> <- void getFourierTransformsAndCtfs<MlOptimiserCuda> <- void accDoExpectationOneParticle<MlOptimiserCuda> <- MlOptimiserCuda::doThreadExpectationSomeParticles
+H2D	0.00	373248	373248000	Projector::computeFourierTransformMap <- MlModel::setFourierTransformMaps <- MlOptimiser::expectationSetup <- MlOptimiser::expectation
+H2D	9.00	360140	40016	void getAllSquaredDifferencesFine<MlOptimiserCuda>@tmpxft_000721e3_00000000-6_cuda_ml_optimiser.cudafe1.cpp:? <- void accDoExpectationOneParticle<MlOptimiserCuda> <- MlOptimiserCuda::doThreadExpectationSomeParticles <- globalThreadExpectationSomeParticles
+D2H	3.00	331620	110540	void storeWeightedSums<MlOptimiserCuda> <- void accDoExpectationOneParticle<MlOptimiserCuda> <- MlOptimiserCuda::doThreadExpectationSomeParticles <- globalThreadExpectationSomeParticles
+H2D	3.00	237852	79284	void getAllSquaredDifferencesCoarse<MlOptimiserCuda>@tmpxft_000721e3_00000000-6_cuda_ml_optimiser.cudafe1.cpp:? <- void accDoExpectationOneParticle<MlOptimiserCuda> <- MlOptimiserCuda::doThreadExpectationSomeParticles <- globalThreadExpectationSomeParticles
+D2H	0.00	106947	53473612	Projector::computeFourierTransformMap <- MlModel::setFourierTransformMaps <- MlOptimiser::expectationSetup <- MlOptimiser::expectation
+D2H	0.00	80209	26736444	AccBackprojector::getMdlData <- MlOptimiser::expectation <- MlOptimiser::iterate <- main
+D2H	5.00	1098	220	void convertAllSquaredDifferencesToWeights<MlOptimiserCuda> <- void accDoExpectationOneParticle<MlOptimiserCuda> <- MlOptimiserCuda::doThreadExpectationSomeParticles <- globalThreadExpectationSomeParticles
+H2D	6.00	792	132	AccProjectorPlan::setup <- void getAllSquaredDifferencesCoarse<MlOptimiserCuda>@tmpxft_000721e3_00000000-6_cuda_ml_optimiser.cudafe1.cpp:? <- void accDoExpectationOneParticle<MlOptimiserCuda> <- MlOptimiserCuda::doThreadExpectationSomeParticles
+H2D	6.00	786	131	void convertAllSquaredDifferencesToWeights<MlOptimiserCuda> <- void accDoExpectationOneParticle<MlOptimiserCuda> <- MlOptimiserCuda::doThreadExpectationSomeParticles <- globalThreadExpectationSomeParticles
+D2H	1.00	728	728	void getFourierTransformsAndCtfs<MlOptimiserCuda> <- void accDoExpectationOneParticle<MlOptimiserCuda> <- MlOptimiserCuda::doThreadExpectationSomeParticles <- globalThreadExpectationSomeParticles

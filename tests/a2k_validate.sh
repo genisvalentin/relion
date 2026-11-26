@@ -17,7 +17,7 @@ RUN=$W/a2_runs.sh
 for ph in "$@"; do case $ph in
 kcheck)
   bash $RUN $O/kcheck "G3 G2 RG3" 1 k1@builds/A2k:RELION_A2_KCHECK=1,RELION_A2_VERBOSE=1
-  A2_REF_STAR=$O/../A2b/inputs/refs_K3.star bash $RUN $O/kcheck "$W/regimes/G3ref.sh" 1 k1@builds/A2k:RELION_A2_KCHECK=1,RELION_A2_VERBOSE=1 ;;
+  A2_REF_STAR=$O/inputs/refs_K3.star bash $RUN $O/kcheck "$W/regimes/G3ref.sh" 1 k1@builds/A2k:RELION_A2_KCHECK=1,RELION_A2_VERBOSE=1 ;;
 dump)
   for R in G3 RG3; do
     for a in k0 k1 ref; do mkdir -p $O/dump/d/$R/$a; done
@@ -30,7 +30,7 @@ parity)
   bash $RUN $O/parity "G3 G2 RG3 L4 L5" 2 a2c@builds/A2c a2k@builds/A2k ;;
 classes)
   for k in 2 3; do
-    A2_REF_STAR=$O/../A2b/inputs/refs_K$k.star bash $RUN $O/classes/refK$k "$W/regimes/G3ref.sh" 1 a2c@builds/A2c:RELION_A2_VERBOSE=1 a2k@builds/A2k:RELION_A2_VERBOSE=1
+    A2_REF_STAR=$O/inputs/refs_K$k.star bash $RUN $O/classes/refK$k "$W/regimes/G3ref.sh" 1 a2c@builds/A2c:RELION_A2_VERBOSE=1 a2k@builds/A2k:RELION_A2_VERBOSE=1
   done ;;
 tails)
   for n in 997 999; do MPI=1 NTHREADS=1 SUBSET=$IN/sub$n bash $RUN $O/tails/mpi_j1_sub$n "G3" 1 a2c@builds/A2c a2k@builds/A2k:RELION_A2_VERBOSE=1; done

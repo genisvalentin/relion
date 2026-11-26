@@ -176,7 +176,9 @@ inline Slot *acquireH2D(Arena *a, size_t bytes)
 }
 
 // Staged H2D. Returns false if the caller must use the original pageable path.
-inline bool h2d(void *dst, const void *src, size_t bytes, cudaStream_t stream)
+// static (internal linkage): each TU keeps its own --default-stream mode for the stream-taking
+// calls (an inline definition chosen from a .cpp TU would call the legacy-stream entry points).
+static inline bool h2d(void *dst, const void *src, size_t bytes, cudaStream_t stream)
 {
 	if (!enabled() || bytes < minBytes() || bytes > maxBytes()) return false;
 	Arena *a = arena();
@@ -195,7 +197,7 @@ inline bool h2d(void *dst, const void *src, size_t bytes, cudaStream_t stream)
 }
 
 // Staged D2H into pageable memory, blocking like the pageable cudaMemcpyAsync it replaces.
-inline bool d2h(void *dst, const void *src, size_t bytes, cudaStream_t stream)
+static inline bool d2h(void *dst, const void *src, size_t bytes, cudaStream_t stream)
 {
 	if (!enabled() || bytes < minBytes() || bytes > maxBytes()) return false;
 	Arena *a = arena();

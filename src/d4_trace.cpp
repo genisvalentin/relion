@@ -365,11 +365,26 @@ void add(double comp_dir_mass)
 	acc_n += 1.;
 }
 
+static double (*device_drain)() = nullptr;
+
+void addCount()
+{
+	std::lock_guard<std::mutex> g(acc_m);
+	acc_n += 1.;
+}
+
+void setDeviceDrain(double (*drain)())
+{
+	std::lock_guard<std::mutex> g(acc_m);
+	device_drain = drain;
+}
+
 void take(double &sum, double &count)
 {
 	std::lock_guard<std::mutex> g(acc_m);
 	sum = acc_sum; count = acc_n;
 	acc_sum = 0.; acc_n = 0.;
+	if (device_drain) sum += device_drain();
 }
 
 int decide(int iter, int order, double sum, double count, bool eligible, bool verb)

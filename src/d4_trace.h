@@ -74,6 +74,11 @@ bool enabled();
 double tau();
 // Per-particle accumulation (worker threads; mutex-protected).
 void add(double comp_dir_mass);
+// Device path: the per-particle value is summed on the device (no per-particle copy/sync); only the count is host-side.
+void addCount();
+// Registered by the device path: returns (and zeroes) the device-side sums of all devices; called by take() on the
+// controller thread after the expectation (workers joined).
+void setDeviceDrain(double (*drain)());
 // Read and reset this process's accumulators (controller thread, workers joined).
 void take(double &sum, double &count);
 // Decide for update `iter` (global sum/count over all particles, `order` = healpix order of that update,

@@ -47,7 +47,7 @@ __global__ void dirMassKernel(const T *__restrict__ w, int nr_classes, size_t pe
 }
 
 __global__ void compKernel(const double *__restrict__ dm, int nr_dir, const double *__restrict__ v,
-		const double *__restrict__ u, int nsym, double *out)
+		const double *__restrict__ u, int nsym, double *out, double *acc_sum)
 {
 	__shared__ double shv[kThreads];
 	__shared__ int shi[kThreads];
@@ -114,7 +114,50 @@ __global__ void compKernel(const double *__restrict__ dm, int nr_dir, const doub
 		if (tid < k) shv[tid] = fmax(shv[tid], shv[tid + k]);
 		__syncthreads();
 	}
-	if (tid == 0) { out[0] = shv[0]; out[1] = tot; }
+	if (tid == 0)
+	{
+		out[0] = shv[0]; out[1] = tot;
+		if (acc_sum) atomicAdd(acc_sum, shv[0]);
+	}
+}
+
+// Per-device running sum of comp_dir_mass (one double, raw allocation), drained by d4r1::take via drainAll().
+struct DevSum { int device; double *d; };
+static std::mutex &sumMutex() { static std::mutex m; return m; }
+static std::vector<DevSum> &sums() { static std::vector<DevSum> v; return v; }
+
+inline double drainAll()
+{
+	std::lock_guard<std::mutex> g(sumMutex());
+	double total = 0.;
+	int cur = 0;
+	cudaGetDevice(&cur);
+	for (DevSum &x : sums())
+	{
+		cudaSetDevice(x.device);
+		cudaDeviceSynchronize();
+		double h = 0., z = 0.;
+		cudaMemcpy(&h, x.d, sizeof(double), cudaMemcpyDeviceToHost);
+		cudaMemcpy(x.d, &z, sizeof(double), cudaMemcpyHostToDevice);
+		total += h;
+	}
+	cudaSetDevice(cur);
+	return total;
+}
+
+// Device accumulator of the current device (created zeroed on first use), or nullptr if the allocation failed.
+inline double *getSum()
+{
+	int dev = 0;
+	cudaGetDevice(&dev);
+	std::lock_guard<std::mutex> g(sumMutex());
+	for (DevSum &x : sums()) if (x.device == dev) return x.d;
+	double *d = nullptr, z = 0.;
+	if (cudaMalloc((void **)&d, sizeof(double)) != cudaSuccess) { cudaGetLastError(); return nullptr; }
+	if (cudaMemcpy(d, &z, sizeof(double), cudaMemcpyHostToDevice) != cudaSuccess) { cudaGetLastError(); cudaFree(d); return nullptr; }
+	sums().push_back({dev, d});
+	d4r1::setDeviceDrain(&drainAll);
+	return d;
 }
 
 struct Table

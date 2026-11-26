@@ -3913,15 +3913,22 @@ void d4RecordCoarse(MlClass *inst, OptimisationParamters &op, SamplingParameters
 	if (r1 && !d4trace::enabled() && !d4r1::forceHost())
 	{
 		const d4r1dev::Table *tab = d4r1dev::getTable(b->sampling, op.pointer_dir_nonzeroprior, sp.nr_dir);
-		if (tab)
+		// default: the value is summed on the device (no per-particle copy or stream sync); check mode copies it back
+		double *dsum = d4r1::checkMode() ? nullptr : d4r1dev::getSum();
+		if (tab && (dsum || d4r1::checkMode()))
 		{
 			AccPtr<double> buf = ptrFactory.make<double>((size_t)sp.nr_dir + 2, st);
 			buf.deviceAlloc();
 			double *dbuf = ~buf;
 			d4r1dev::dirMassKernel<XFLOAT><<<sp.nr_dir, d4r1dev::kThreads, 0, st>>>(&(~Mweight)[offset], rec.nr_classes,
 					per_class, sp.nr_psi * sp.nr_trans, dbuf + 2);
-			d4r1dev::compKernel<<<1, d4r1dev::kThreads, 0, st>>>(dbuf + 2, sp.nr_dir, tab->dv, tab->du, tab->nsym, dbuf);
+			d4r1dev::compKernel<<<1, d4r1dev::kThreads, 0, st>>>(dbuf + 2, sp.nr_dir, tab->dv, tab->du, tab->nsym, dbuf, dsum);
 			LAUNCH_HANDLE_ERROR(cudaGetLastError());
+			if (dsum)
+			{
+				d4r1::addCount();
+				return;  // buf is freed stream-ordered (deferFree on st)
+			}
 			double comp = 0.;
 			DEBUG_HANDLE_ERROR(cudaMemcpyAsync(&comp, dbuf, sizeof(double), cudaMemcpyDeviceToHost, st));
 			DEBUG_HANDLE_ERROR(cudaStreamSynchronize(st));

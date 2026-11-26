@@ -1409,6 +1409,12 @@ void MlOptimiser::read(FileName fn_in, int rank, bool do_prevent_preread)
         ins.close();
         if (MDs.getValue(EMDL_SAMPLING_PERTURB, d4_continue_state.random_perturbation))
             d4_continue_state.have = true;
+        std::string pexact;
+        if (MD.getValue(EMDL_OPTIMISER_SAMPLING_PERTURB_EXACT, pexact) && !pexact.empty())
+        {
+            d4_continue_state.random_perturbation = strtod(pexact.c_str(), NULL);
+            d4_continue_state.have = true;
+        }
         d4_continue_state.have_ori =
             MDs.getValue(EMDL_SAMPLING_HEALPIX_ORDER_ORI, d4_continue_state.healpix_order_ori) &&
             MDs.getValue(EMDL_SAMPLING_PSI_STEP_ORI, d4_continue_state.psi_step_ori) &&
@@ -1566,6 +1572,11 @@ void MlOptimiser::write(bool do_write_sampling, bool do_write_data, bool do_writ
         MD.setValue(EMDL_OPTIMISER_HAS_HIGH_FSC_AT_LIMIT, has_high_fsc_at_limit);
         MD.setValue(EMDL_OPTIMISER_HAS_LARGE_INCR_SIZE_ITER_AGO, has_large_incr_size_iter_ago);
         MD.setValue(EMDL_OPTIMISER_HAS_FINE_ENOUGH_ANGULAR_SAMPLING, has_fine_enough_angular_sampling); // testbed D4 restart parity
+        {
+            char pbuf[64];
+            snprintf(pbuf, sizeof(pbuf), "%.17g", (double)sampling.random_perturbation);
+            MD.setValue(EMDL_OPTIMISER_SAMPLING_PERTURB_EXACT, std::string(pbuf)); // testbed D4 restart parity
+        }
         MD.setValue(EMDL_OPTIMISER_DO_CORRECT_NORM, do_norm_correction);
         MD.setValue(EMDL_OPTIMISER_DO_CORRECT_SCALE, do_scale_correction);
         MD.setValue(EMDL_OPTIMISER_DO_CORRECT_CTF, do_ctf_correction);
@@ -2453,7 +2464,7 @@ void MlOptimiser::initialiseGeneral(int rank)
         if (do_auto_refine && d4_continue_state.have_fine)
             has_fine_enough_angular_sampling = d4_continue_state.has_fine_enough_angular_sampling;
         if (verb > 0)
-            std::cout << " Continue parity: restored perturbation instance " << sampling.random_perturbation
+            std::cout << " Continue parity: restored perturbation instance " << std::setprecision(17) << sampling.random_perturbation << std::setprecision(6)
                       << "; has_fine_enough_angular_sampling= " << has_fine_enough_angular_sampling
                       << (d4_continue_state.have_fine ? "" : " (not in checkpoint)")
                       << "; nr_iter_wo_resol_gain= " << nr_iter_wo_resol_gain << " (RELION_CONTINUE_PARITY=0 disables)" << std::endl;

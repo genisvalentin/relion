@@ -340,6 +340,16 @@ public:
 	std::vector<int> d4m2_coarse_size_A;
 	std::vector<MultidimArray<int> > d4m2_Mresol_coarse_A;
 
+	// Testbed D4 pass ladder (RELION_D4_LADDER, see src/d4_ladder.h). Inert when the switch is unset.
+	int d4l_stage = 2;      // global pass count S in {2,3,4} (persisted in optimiser STAR; 2 in local searches)
+	int d4l_event = 0;      // d4l::Event decided in updateAngularSampling of the current update
+	int d4l_v = 2;          // virtual HEALPix order of the current update (= healpix_order + effective_stage - 2)
+	double d4l_finest = 0.; // finest angular step (deg) of the current update
+	bool d4lEligible() const;
+	bool d4lActive() const;
+	int d4lEffectiveStage() const;
+	void d4lPrepareUpdate(bool is_leader);
+
 	// Minimum and maximum angular sampling to achieve in auto-refinement (in degrees)
 	RFLOAT minimum_angular_sampling, maximum_angular_sampling;
 

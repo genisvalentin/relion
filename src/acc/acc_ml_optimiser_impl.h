@@ -7,6 +7,7 @@
 #include "src/acc/acc_ctf_cache_key.h"
 #include "src/d4_trace.h"
 #include "src/d4_pass3.h"
+#include "src/d4_ladder.h"
 #include "src/d4_mover.h"
 #include <chrono>
 #include <unistd.h>
@@ -4296,6 +4297,352 @@ bool d4p3RunPass3(MlClass *myInstance, OptimisationParamters &op, SamplingParame
 #endif
 }
 
+// -------------------- D4 pass ladder (RELION_D4_LADDER) ---------------------
+struct D4LDumpState
+{
+	int iter = -1, done = 0;
+	bool active = false;
+	std::vector<XFLOAT> diff2_pass2;
+};
+inline D4LDumpState &d4lDumpState()
+{
+	static thread_local D4LDumpState st;
+	return st;
+}
+
+template <class MlClass>
+inline bool d4lExtraEligible(MlClass *inst, SamplingParameters &sp)
+{
+#ifdef _CUDA_ENABLED
+	MlOptimiser *b = inst->baseMLO;
+	return b->d4lEffectiveStage() >= 3 && sp.nr_images == 1;
+#else
+	return false;
+#endif
+}
+
+template <class MlClass>
+void d4lCapturePass2(MlClass *inst, SamplingParameters &sp, IndexedDataArray &FPW)
+{
+#ifdef _CUDA_ENABLED
+	D4LDumpState &st = d4lDumpState();
+	st.active = false;
+	if (!d4l::dumpEnabled()) return;
+	if (!(d4lExtraEligible(inst, sp) || d4l::refOversampling() > 0)) return;
+	if (st.iter != inst->baseMLO->iter) { st.iter = inst->baseMLO->iter; st.done = 0; }
+	const int cap = d4l::dumpPerThread();
+	if (cap >= 0 && st.done >= cap) return;
+	st.active = true;
+	const size_t n = FPW.weights.getSize();
+	st.diff2_pass2.resize(n);
+	DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
+	DEBUG_HANDLE_ERROR(cudaMemcpy(st.diff2_pass2.data(), ~FPW.weights, n * sizeof(XFLOAT), cudaMemcpyDeviceToHost));
+#endif
+}
+
+template <class MlClass>
+void d4lDumpRefPass2(MlClass *inst, OptimisationParamters &op, SamplingParameters &sp, IndexedDataArray &FPW)
+{
+#ifdef _CUDA_ENABLED
+	if (d4l::refOversampling() <= 0 || !d4l::dumpEnabled()) return;
+	D4LDumpState &st = d4lDumpState();
+	if (!st.active) return;
+	st.done++;
+	st.active = false;
+	MlOptimiser *baseMLO = inst->baseMLO;
+	const size_t n = FPW.weights.getSize();
+	char fn[1024];
+	snprintf(fn, sizeof(fn), "%s/d4l_ref%d_it%03d_p%06ld.txt", d4l::dumpDir().c_str(), d4l::refOversampling(),
+			baseMLO->iter, (long)op.part_id);
+	FILE *f = fopen(fn, "w");
+	if (!f) return;
+	fprintf(f, "# iter %d part_id %ld R %d A %d nro %lu nrt %lu nr_trans %lu nr_dir %lu nr_psi %lu\n",
+			baseMLO->iter, (long)op.part_id, d4l::refOversampling(), baseMLO->adaptive_oversampling,
+			(unsigned long)sp.nr_oversampled_rot, (unsigned long)sp.nr_oversampled_trans,
+			sp.nr_trans, sp.nr_dir, sp.nr_psi);
+	fprintf(f, "# ref sum_weight %.10g significant_weight %.10g max_weight %.10g max_fineIdx %zu n %zu\n",
+			op.sum_weight, op.significant_weight, op.max_weight, (size_t)op.max_index.fineIdx, n);
+	for (size_t i = 0; i < n; i++)
+		fprintf(f, "ref %zu %.9g %.9g\n", (size_t)FPW.ihidden_overs[i], (double)st.diff2_pass2[i], (double)FPW.weights[i]);
+	fclose(f);
+#endif
+}
+
+#ifdef _CUDA_ENABLED
+struct D4LPassCapture
+{
+	double sum_in = 0., sigw_in = 0.;
+	double sum_out = 0., sigw_out = 0., maxw_out = 0.;
+	long nsig_in = 0, parents = 0, children = 0, leaves = 0;
+	std::vector<size_t> h_in, h_out;
+	std::vector<XFLOAT> w_in, diff_out, w_out;
+};
+
+template <class MlClass>
+void d4lRunSingleChildPass(MlClass *myInstance, OptimisationParamters &op, SamplingParameters &sp,
+		int parent_level, IndexedDataArray &FPW_in, IndexedDataArray &FPW_out,
+		std::vector<IndexedDataArrayMask> &FPCM_out, ProjectionParams &FPD_out,
+		D4P3Mask &mask, AccPtrFactory ptrFactory, int ibody,
+		bool capture, D4LPassCapture &cap, double &elapsed_us)
+{
+	MlOptimiser *baseMLO = myInstance->baseMLO;
+	const double t0 = d4NowUs();
+	const int child_level = parent_level + 1;
+	const long nro_par = baseMLO->sampling.oversamplingFactorOrientations(parent_level);
+	const long nro_chi = baseMLO->sampling.oversamplingFactorOrientations(child_level);
+	const long nchild = nro_chi / nro_par;
+	const long nrt = sp.nr_oversampled_trans;
+	const long translation_num = (long)(sp.itrans_max - sp.itrans_min + 1) * nrt;
+
+	mask.init(baseMLO->sampling.is_3D, parent_level, nro_par, nro_chi, translation_num);
+	const size_t n_in = FPW_in.weights.getSize();
+	const XFLOAT sigw_in = (XFLOAT)op.significant_weight;
+	long nsig_in = 0;
+	for (size_t i = 0; i < n_in; i++)
+	{
+		const XFLOAT w = FPW_in.weights[i];
+		if (!(w >= sigw_in) || !(w > (XFLOAT)0))
+			continue;
+		size_t h = FPW_in.ihidden_overs[i];
+		const long iover_trans = h % nrt; h /= nrt;
+		const long iover_rot_par = h % nro_par;
+		const size_t ihidden = h / nro_par;
+		const long itrans_local = ihidden % sp.nr_trans;
+		const size_t iorientclass = ihidden / sp.nr_trans;
+		mask.set(iorientclass, iover_rot_par, itrans_local * nrt + iover_trans);
+		nsig_in++;
+	}
+	const long parents = (long)mask.rowOf.size();
+
+	if (capture)
+	{
+		cap.sum_in = op.sum_weight;
+		cap.sigw_in = op.significant_weight;
+		cap.h_in.assign(&FPW_in.ihidden_overs[0], &FPW_in.ihidden_overs[0] + n_in);
+		cap.w_in.assign(&FPW_in.weights[0], &FPW_in.weights[0] + n_in);
+	}
+	FPW_in.dual_free_all();
+
+	sp.current_oversampling = child_level;
+	sp.nr_oversampled_rot = nro_chi;
+	op.min_diff2 = 0.;
+	op.d4p3 = &mask;
+	FPD_out.orientationNumAllClasses = 0;
+	for (int exp_iclass = sp.iclass_min; exp_iclass <= sp.iclass_max; exp_iclass++)
+	{
+		if (exp_iclass > 0)
+			FPD_out.class_idx[exp_iclass] = FPD_out.rots.size();
+		FPD_out.class_entries[exp_iclass] = 0;
+		FPD_out.orientationNumAllClasses += generateProjectionSetupFine(op, sp, baseMLO, exp_iclass, FPD_out);
+	}
+	const long children = (long)FPD_out.orientationNumAllClasses;
+	const long leaves_expected = nsig_in * nchild;
+	FPW_out.setDataSize(leaves_expected);
+	FPW_out.dual_alloc_all();
+	getAllSquaredDifferencesFine<MlClass>(2, op, sp, baseMLO, myInstance, FPW_out, FPCM_out, FPD_out, ptrFactory, ibody);
+	op.d4p3 = nullptr;
+	const long leaves = (long)FPW_out.weights.getSize();
+	if (children != parents * nchild || leaves != leaves_expected)
+	{
+		std::cerr << " D4L ERROR part_id= " << op.part_id << " child_level= " << child_level
+		          << " parents= " << parents << " children= " << children
+		          << " leaves= " << leaves << " expected " << leaves_expected << std::endl;
+		REPORT_ERROR("D4L: child/leaf count does not match the significant parent set");
+	}
+	if (capture)
+	{
+		cap.diff_out.resize(leaves);
+		DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
+		DEBUG_HANDLE_ERROR(cudaMemcpy(cap.diff_out.data(), ~FPW_out.weights, leaves * sizeof(XFLOAT), cudaMemcpyDeviceToHost));
+	}
+	AccPtr<XFLOAT> Mweight = ptrFactory.make<XFLOAT>();
+	convertAllSquaredDifferencesToWeights<MlClass>(2, op, sp, baseMLO, myInstance, FPW_out, FPCM_out, Mweight, ptrFactory, ibody);
+	elapsed_us = d4NowUs() - t0;
+
+	cap.nsig_in = nsig_in;
+	cap.parents = parents;
+	cap.children = children;
+	cap.leaves = leaves;
+	if (capture)
+	{
+		cap.sum_out = op.sum_weight;
+		cap.sigw_out = op.significant_weight;
+		cap.maxw_out = op.max_weight;
+		cap.h_out.assign(&FPW_out.ihidden_overs[0], &FPW_out.ihidden_overs[0] + leaves);
+		cap.w_out.assign(&FPW_out.weights[0], &FPW_out.weights[0] + leaves);
+	}
+}
+
+inline void d4lWriteGeoLines(FILE *f, const char *tag, HealpixSampling &S, long my_idir, long my_ipsi,
+		int parent_level, const D4P3Mask &mask,
+		const std::vector<RFLOAT> &r_chi, const std::vector<RFLOAT> &t_chi, const std::vector<RFLOAT> &p_chi)
+{
+	if (!S.is_3D) return;
+	const int child_level = parent_level + 1;
+	Healpix_Base Hpar(parent_level + S.healpix_order, NEST), Hchi(child_level + S.healpix_order, NEST);
+	const int fpar = Hpar.Nside() / S.healpix_base.Nside(), fchi = Hchi.Nside() / S.healpix_base.Nside();
+	const long npsi_par = 1L << parent_level, npsi_chi = 1L << child_level;
+	const long nro_chi = (long)r_chi.size();
+	int x, y, face;
+	S.healpix_base.nest2xyf(S.directions_ipix[my_idir], x, y, face);
+	const RFLOAT psi0 = S.psi_angles[my_ipsi], step = S.psi_step;
+	for (long k = 0; k < nro_chi; k++)
+	{
+		const long ip_chi = k % npsi_chi, d_chi = k / npsi_chi, jj_chi = d_chi / fchi, ii_chi = d_chi % fchi;
+		const int pix_chi = Hchi.xyf2nest(fchi * x + ii_chi, fchi * y + jj_chi, face);
+		const long par = mask.parentOf(k);
+		const long ip_par = par % npsi_par, d_par = par / npsi_par, jj_par = d_par / fpar, ii_par = d_par % fpar;
+		const int pix_par_idx = Hpar.xyf2nest(fpar * x + ii_par, fpar * y + jj_par, face);
+		double zz, phi;
+		Hchi.pix2ang_z_phi(pix_chi, zz, phi);
+		const int pix_par_ang = Hpar.ang2pix_z_phi(zz, phi);
+		const double psi_chi = psi0 - 0.5 * step + (0.5 + ip_chi) * step / npsi_chi;
+		const double lo_par = psi0 - 0.5 * step + ip_par * step / npsi_par, hi_par = lo_par + step / npsi_par;
+		const int psi_in = (psi_chi > lo_par && psi_chi < hi_par) ? 1 : 0;
+		RFLOAT rot = RAD2DEG(phi), tilt = ACOSD(zz);
+		S.checkDirection(rot, tilt);
+		Matrix2D<RFLOAT> Ac, Ag;
+		Euler_angles2matrix(rot, tilt, (RFLOAT)psi_chi, Ac);
+		if (ABS(S.random_perturbation) > 0.)
+		{
+			const RFLOAT myperturb = S.random_perturbation * S.getAngularSampling();
+			Matrix2D<RFLOAT> R;
+			Euler_angles2matrix(myperturb, myperturb, myperturb, R);
+			Ac = Ac * R;
+		}
+		Euler_angles2matrix(r_chi[k], t_chi[k], p_chi[k], Ag);
+		double tr = 0.;
+		for (int a = 0; a < 3; a++)
+			for (int c = 0; c < 3; c++)
+				tr += Ac(a, c) * Ag(a, c);
+		const double enum_deg = RAD2DEG(acos(std::max(-1., std::min(1., (tr - 1.) / 2.))));
+		fprintf(f, "%s %ld parent %ld pix_chi %d pix_par_idx %d pix_par_ang %d psi_in %d enum_deg %.6f\n",
+				tag, k, par, pix_chi, pix_par_idx, pix_par_ang, psi_in, enum_deg);
+	}
+}
+#endif
+
+template <class MlClass>
+bool d4lRunExtraPasses(MlClass *myInstance, OptimisationParamters &op, SamplingParameters &sp,
+		IndexedDataArray &FPW2, IndexedDataArray &FPW_out, std::vector<IndexedDataArrayMask> &FPCM_out,
+		ProjectionParams &FPD_out, AccPtrFactory ptrFactory, int ibody, int thread_id)
+{
+#ifdef _CUDA_ENABLED
+	if (!d4lExtraEligible(myInstance, sp)) return false;
+	MlOptimiser *baseMLO = myInstance->baseMLO;
+	const int S = baseMLO->d4lEffectiveStage();
+	const int A = baseMLO->adaptive_oversampling;
+	const long nro2 = sp.nr_oversampled_rot, nrt = sp.nr_oversampled_trans;
+	const long nro3 = baseMLO->sampling.oversamplingFactorOrientations(A + 1);
+	const long nro4 = baseMLO->sampling.oversamplingFactorOrientations(A + 2);
+
+	D4LDumpState &dst = d4lDumpState();
+	const bool dump = d4l::dumpEnabled() && dst.active;
+	D4P3Mask mask3, mask4;
+	D4LPassCapture cap3, cap4;
+	double us3 = 0., us4 = 0.;
+
+	d4l::addParticle();
+
+	if (S == 3)
+	{
+		d4lRunSingleChildPass<MlClass>(myInstance, op, sp, A, FPW2, FPW_out, FPCM_out, FPD_out,
+				mask3, ptrFactory, ibody, dump, cap3, us3);
+		d4l::addPass3(cap3.nsig_in, cap3.parents, cap3.children, cap3.leaves, us3);
+	}
+	else // S == 4
+	{
+		IndexedDataArray FPW3(ptrFactory);
+		std::vector<IndexedDataArrayMask> FPCM3(baseMLO->mymodel.nr_classes, ptrFactory);
+		ProjectionParams FPD3(baseMLO->mymodel.nr_classes);
+		d4lRunSingleChildPass<MlClass>(myInstance, op, sp, A, FPW2, FPW3, FPCM3, FPD3,
+				mask3, ptrFactory, ibody, dump, cap3, us3);
+		d4l::addPass3(cap3.nsig_in, cap3.parents, cap3.children, cap3.leaves, us3);
+
+		d4lRunSingleChildPass<MlClass>(myInstance, op, sp, A + 1, FPW3, FPW_out, FPCM_out, FPD_out,
+				mask4, ptrFactory, ibody, dump, cap4, us4);
+		d4l::addPass4(cap4.nsig_in, cap4.parents, cap4.children, cap4.leaves, us4);
+		FPW3.dual_free_all();
+	}
+
+	if (dump)
+	{
+		dst.done++;
+		dst.active = false;
+		char fn[1024];
+		snprintf(fn, sizeof(fn), "%s/d4l_s%d_it%03d_p%06ld.txt", d4l::dumpDir().c_str(), S,
+				baseMLO->iter, (long)op.part_id);
+		FILE *f = fopen(fn, "w");
+		if (f)
+		{
+			fprintf(f, "# iter %d part_id %ld stage %d A %d nro2 %ld nro3 %ld nro4 %ld nrt %ld nr_trans %lu nr_dir %lu nr_psi %lu prior_mode %d\n",
+					baseMLO->iter, (long)op.part_id, S, A, nro2, nro3, nro4, nrt, sp.nr_trans, sp.nr_dir, sp.nr_psi,
+					(int)baseMLO->mymodel.orientational_prior_mode);
+			fprintf(f, "# pass2 sum_weight %.10g significant_weight %.10g n %zu nsig %ld parents %ld\n",
+					cap3.sum_in, cap3.sigw_in, cap3.h_in.size(), cap3.nsig_in, cap3.parents);
+			fprintf(f, "# pass3 sum_weight %.10g significant_weight %.10g max_weight %.10g n %ld nsig %ld children %ld parents4 %ld\n",
+					cap3.sum_out, cap3.sigw_out, cap3.maxw_out, cap3.leaves, (S == 4 ? cap4.nsig_in : 0L),
+					cap3.children, (S == 4 ? cap4.parents : 0L));
+			if (S == 4)
+				fprintf(f, "# pass4 sum_weight %.10g significant_weight %.10g max_weight %.10g n %ld children %ld\n",
+						cap4.sum_out, cap4.sigw_out, cap4.maxw_out, cap4.leaves, cap4.children);
+			for (const auto &kv : mask3.orients)
+			{
+				const size_t ioc = kv.first;
+				const long iclass = (long)(ioc / (sp.nr_dir * sp.nr_psi));
+				const long iorient = (long)(ioc % (sp.nr_dir * sp.nr_psi));
+				const long idir = iorient / sp.nr_psi, ipsi = iorient % sp.nr_psi;
+				RFLOAT pdf = (baseMLO->mymodel.orientational_prior_mode == NOPRIOR)
+						? DIRECT_MULTIDIM_ELEM(baseMLO->mymodel.pdf_direction[iclass], idir)
+						: op.directions_prior[idir] * op.psi_prior[ipsi];
+				fprintf(f, "prior %zu %.10g\n", ioc, (double)pdf);
+			}
+			Indices mi = op.max_index;
+			mi.fineIndexToFineIndices(sp);
+			std::vector<RFLOAT> r2, t2, p2, r3, t3, p3, r4, t4, p4;
+			baseMLO->sampling.getOrientations(mi.idir, mi.ipsi, A, r2, t2, p2, op.pointer_dir_nonzeroprior, op.directions_prior,
+					op.pointer_psi_nonzeroprior, op.psi_prior);
+			baseMLO->sampling.getOrientations(mi.idir, mi.ipsi, A + 1, r3, t3, p3, op.pointer_dir_nonzeroprior, op.directions_prior,
+					op.pointer_psi_nonzeroprior, op.psi_prior);
+			if (S == 4)
+				baseMLO->sampling.getOrientations(mi.idir, mi.ipsi, A + 2, r4, t4, p4, op.pointer_dir_nonzeroprior, op.directions_prior,
+						op.pointer_psi_nonzeroprior, op.psi_prior);
+			const long best_par = (S == 4) ? mask4.parentOf((long)mi.ioverrot) : mask3.parentOf((long)mi.ioverrot);
+			const RFLOAT br = (S == 4) ? r4[mi.ioverrot] : r3[mi.ioverrot];
+			const RFLOAT bt = (S == 4) ? t4[mi.ioverrot] : t3[mi.ioverrot];
+			const RFLOAT bp = (S == 4) ? p4[mi.ioverrot] : p3[mi.ioverrot];
+			fprintf(f, "best fineIdx %zu iclass %zu idir %zu ipsi %zu itrans %zu ioverrot %zu iovertrans %zu parent %ld angles %.6f %.6f %.6f\n",
+					(size_t)op.max_index.fineIdx, mi.iclass, mi.idir, mi.ipsi, mi.itrans, mi.ioverrot, mi.iovertrans,
+					best_par, (double)br, (double)bt, (double)bp);
+			for (size_t k = 0; k < r2.size(); k++)
+				fprintf(f, "cell2 %zu %.6f %.6f %.6f\n", k, (double)r2[k], (double)t2[k], (double)p2[k]);
+			for (size_t k = 0; k < r3.size(); k++)
+				fprintf(f, "cell3 %zu parent %ld %.6f %.6f %.6f\n", k, mask3.parentOf((long)k), (double)r3[k], (double)t3[k], (double)p3[k]);
+			if (S == 4)
+				for (size_t k = 0; k < r4.size(); k++)
+					fprintf(f, "cell4 %zu parent %ld %.6f %.6f %.6f\n", k, mask4.parentOf((long)k), (double)r4[k], (double)t4[k], (double)p4[k]);
+			HealpixSampling &Samp = baseMLO->sampling;
+			const long my_idir = (op.pointer_dir_nonzeroprior.size() > mi.idir) ? op.pointer_dir_nonzeroprior[mi.idir] : (long)mi.idir;
+			const long my_ipsi = (op.pointer_psi_nonzeroprior.size() > mi.ipsi) ? op.pointer_psi_nonzeroprior[mi.ipsi] : (long)mi.ipsi;
+			d4lWriteGeoLines(f, "geo3", Samp, my_idir, my_ipsi, A, mask3, r3, t3, p3);
+			if (S == 4)
+				d4lWriteGeoLines(f, "geo4", Samp, my_idir, my_ipsi, A + 1, mask4, r4, t4, p4);
+			for (size_t i = 0; i < cap3.h_in.size(); i++)
+				fprintf(f, "p2 %zu %.9g %.9g\n", cap3.h_in[i], (double)dst.diff2_pass2[i], (double)cap3.w_in[i]);
+			for (size_t i = 0; i < cap3.h_out.size(); i++)
+				fprintf(f, "p3 %zu %.9g %.9g\n", cap3.h_out[i], (double)cap3.diff_out[i], (double)cap3.w_out[i]);
+			if (S == 4)
+				for (size_t i = 0; i < cap4.h_out.size(); i++)
+					fprintf(f, "p4 %zu %.9g %.9g\n", cap4.h_out[i], (double)cap4.diff_out[i], (double)cap4.w_out[i]);
+			fclose(f);
+		}
+	}
+	return true;
+#else
+	return false;
+#endif
+}
+
 // -------------------- accDoExpectationOneParticle ---------------------------
 // ----------------------------------------------------------------------------
 template <class MlClass>
@@ -4454,13 +4801,13 @@ baseMLO->timer.tic(baseMLO->TIMING_ESP_DIFF2_B);
 #endif
 
 			// Use coarse sampling in the first pass, oversampled one the second pass
-			sp.current_oversampling = (ipass == 0) ? 0 : baseMLO->adaptive_oversampling;
+			sp.current_oversampling = (ipass == 0) ? 0 : (d4l::refOversampling() > 0 ? d4l::refOversampling() : baseMLO->adaptive_oversampling);
 
 			sp.nr_dir = (baseMLO->do_skip_align || baseMLO->do_skip_rotate) ? 1 : baseMLO->sampling.NrDirections(0, &op.pointer_dir_nonzeroprior);
 			sp.nr_psi = (baseMLO->do_skip_align || baseMLO->do_skip_rotate) ? 1 : baseMLO->sampling.NrPsiSamplings(0, &op.pointer_psi_nonzeroprior);
 			sp.nr_trans = (baseMLO->do_skip_align) ? 1 : baseMLO->sampling.NrTranslationalSamplings();
 			sp.nr_oversampled_rot = baseMLO->sampling.oversamplingFactorOrientations(sp.current_oversampling);
-			sp.nr_oversampled_trans = baseMLO->sampling.oversamplingFactorTranslations(sp.current_oversampling);
+			sp.nr_oversampled_trans = baseMLO->sampling.oversamplingFactorTranslations(ipass == 0 ? 0 : baseMLO->adaptive_oversampling);
 #ifdef TIMING
 // Only time one thread
 if (thread_id == 0)
@@ -4555,25 +4902,30 @@ baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_D);
 				ACC_STAGE(D2_FINE, getAllSquaredDifferencesFine<MlClass>(ipass, op, sp, baseMLO, myInstance, FinePassWeights, FinePassClassMasks, FineProjectionData, ptrFactory, ibody));
 				CTOC(timer,"getAllSquaredDifferencesFine");
 				if (d4p3::dumpEnabled()) d4p3CapturePass2<MlClass>(myInstance, sp, FinePassWeights);  // D4 pass 3 debug dump only
+				if (d4l::dumpEnabled()) d4lCapturePass2<MlClass>(myInstance, sp, FinePassWeights);    // D4 pass ladder debug dump only
 
 				AccPtr<XFLOAT> Mweight = ptrFactory.make<XFLOAT>(); //DUMMY
 
 				CTIC(timer,"convertAllSquaredDifferencesToWeightsFine");
                 ACC_STAGE(W_FINE, convertAllSquaredDifferencesToWeights<MlClass>(ipass, op, sp, baseMLO, myInstance, FinePassWeights, FinePassClassMasks, Mweight, ptrFactory, ibody));
                 CTOC(timer,"convertAllSquaredDifferencesToWeightsFine");
+				if (d4l::refOversampling() > 0 && d4l::dumpEnabled())
+					d4lDumpRefPass2<MlClass>(myInstance, op, sp, FinePassWeights);
 				if (d4on) d4rec.t_pass2_us = d4NowUs() - d4t;
 
 			}
 
 			CTOC(timer,"weightPass");
 		}
-		// D4 pass 3 (RELION_D4_PASS3): angular-only third pass replacing the significant pass-2 samples by their
-		// children; when it runs, storeWeightedSums consumes the pass-3 structures. Off = not eligible, no-op.
+		// D4 pass 3 (RELION_D4_PASS3) or D4 pass ladder (RELION_D4_LADDER, stages S3/S4): angular-only extra pass(es)
+		// replacing significant parent samples by their children; storeWeightedSums consumes the finest pass. Off = no-op.
 		IndexedDataArray FinePassWeights3(ptrFactory);
 		std::vector <IndexedDataArrayMask > FinePassClassMasks3( std::vector <IndexedDataArrayMask >(baseMLO->mymodel.nr_classes, ptrFactory));
 		ProjectionParams FineProjectionData3( baseMLO->mymodel.nr_classes);
 		const bool d4p3ran = d4p3RunPass3<MlClass>(myInstance, op, sp, FinePassWeights, FinePassWeights3, FinePassClassMasks3,
-				FineProjectionData3, ptrFactory, ibody, thread_id);
+				FineProjectionData3, ptrFactory, ibody, thread_id) ||
+				d4lRunExtraPasses<MlClass>(myInstance, op, sp, FinePassWeights, FinePassWeights3, FinePassClassMasks3,
+						FineProjectionData3, ptrFactory, ibody, thread_id);
 		IndexedDataArray &FPWstore = d4p3ran ? FinePassWeights3 : FinePassWeights;
 		std::vector <IndexedDataArrayMask > &FPCMstore = d4p3ran ? FinePassClassMasks3 : FinePassClassMasks;
 		ProjectionParams &FPDstore = d4p3ran ? FineProjectionData3 : FineProjectionData;

@@ -992,12 +992,12 @@ void stageC(MlClass *myInstance, Member &m, int thread_id, AccPtrFactory ptrFact
 		if (thread_id == 0)
 			baseMLO->timer.tic(baseMLO->TIMING_ESP_DIFF2_B);
 #endif
-		sp.current_oversampling = baseMLO->adaptive_oversampling;
+		sp.current_oversampling = (d4l::refOversampling() > 0) ? d4l::refOversampling() : baseMLO->adaptive_oversampling;
 		sp.nr_dir = (baseMLO->do_skip_align || baseMLO->do_skip_rotate) ? 1 : baseMLO->sampling.NrDirections(0, &op.pointer_dir_nonzeroprior);
 		sp.nr_psi = (baseMLO->do_skip_align || baseMLO->do_skip_rotate) ? 1 : baseMLO->sampling.NrPsiSamplings(0, &op.pointer_psi_nonzeroprior);
 		sp.nr_trans = (baseMLO->do_skip_align) ? 1 : baseMLO->sampling.NrTranslationalSamplings();
 		sp.nr_oversampled_rot = baseMLO->sampling.oversamplingFactorOrientations(sp.current_oversampling);
-		sp.nr_oversampled_trans = baseMLO->sampling.oversamplingFactorTranslations(sp.current_oversampling);
+		sp.nr_oversampled_trans = baseMLO->sampling.oversamplingFactorTranslations(baseMLO->adaptive_oversampling);
 #ifdef TIMING
 		if (thread_id == 0)
 			baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_B);
@@ -1029,16 +1029,21 @@ void stageC(MlClass *myInstance, Member &m, int thread_id, AccPtrFactory ptrFact
 #endif
 		ACC_STAGE(D2_FINE, getAllSquaredDifferencesFine<MlClass>(ipass, op, sp, baseMLO, myInstance, m.FinePassWeights, m.FinePassClassMasks, m.FineProjectionData, ptrFactory, ibody));
 		if (d4p3::dumpEnabled()) d4p3CapturePass2<MlClass>(myInstance, sp, m.FinePassWeights);  // D4 pass 3 debug dump only
+		if (d4l::dumpEnabled()) d4lCapturePass2<MlClass>(myInstance, sp, m.FinePassWeights);    // D4 pass ladder debug dump only
 		AccPtr<XFLOAT> Mweight = ptrFactory.make<XFLOAT>(); //DUMMY
 		ACC_STAGE(W_FINE, convertAllSquaredDifferencesToWeights<MlClass>(ipass, op, sp, baseMLO, myInstance, m.FinePassWeights, m.FinePassClassMasks, Mweight, ptrFactory, ibody));
+		if (d4l::refOversampling() > 0 && d4l::dumpEnabled())
+			d4lDumpRefPass2<MlClass>(myInstance, op, sp, m.FinePassWeights);
 		if (d4on) d4rec.t_pass2_us = d4NowUs() - d4t;
 	}
-	// D4 pass 3 (RELION_D4_PASS3), identical to accDoExpectationOneParticle; off = no-op.
+	// D4 pass 3 (RELION_D4_PASS3) or D4 pass ladder (RELION_D4_LADDER, stages S3/S4), identical to accDoExpectationOneParticle.
 	IndexedDataArray FinePassWeights3(ptrFactory);
 	std::vector <IndexedDataArrayMask > FinePassClassMasks3( std::vector <IndexedDataArrayMask >(baseMLO->mymodel.nr_classes, ptrFactory));
 	ProjectionParams FineProjectionData3( baseMLO->mymodel.nr_classes);
 	const bool d4p3ran = d4p3RunPass3<MlClass>(myInstance, op, sp, m.FinePassWeights, FinePassWeights3, FinePassClassMasks3,
-			FineProjectionData3, ptrFactory, ibody, thread_id);
+			FineProjectionData3, ptrFactory, ibody, thread_id) ||
+			d4lRunExtraPasses<MlClass>(myInstance, op, sp, m.FinePassWeights, FinePassWeights3, FinePassClassMasks3,
+					FineProjectionData3, ptrFactory, ibody, thread_id);
 	IndexedDataArray &FPWstore = d4p3ran ? FinePassWeights3 : m.FinePassWeights;
 	std::vector <IndexedDataArrayMask > &FPCMstore = d4p3ran ? FinePassClassMasks3 : m.FinePassClassMasks;
 	ProjectionParams &FPDstore = d4p3ran ? FineProjectionData3 : m.FineProjectionData;

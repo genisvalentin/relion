@@ -133,10 +133,11 @@ public:
 	}
 };
 
-// D4 pass 3 (RELION_D4_PASS3, see src/d4_pass3.h): the set of significant pass-2 samples, organised by parent
-// orientation (iorientclass, oversampled rot index at level A) -> row over the pass-2 translation list
-// j = itrans_local * nr_oversampled_trans + iover_trans (1 = significant in pass 2). Used only while the pass-3 jobs
-// are built (generateProjectionSetupFine / makeJobsForDiff2Fine); null in native passes.
+// D4 pass 3 / pass 4 (RELION_D4_PASS3 / RELION_D4_LADDER, see src/d4_pass3.h and src/d4_ladder.h):
+// the set of significant parent-pass samples at orientation level A_parent (A for pass 3, A+1 for pass 4), organised
+// by parent orientation (iorientclass, oversampled rot index at level A_parent) -> row over the translation list
+// j = itrans_local * nr_oversampled_trans + iover_trans (1 = significant in parent pass). Used while child-pass jobs
+// at level A_parent + 1 are built (generateProjectionSetupFine / makeJobsForDiff2Fine); null in native passes.
 struct D4P3Mask
 {
 	bool is3D = true;

@@ -34,6 +34,7 @@
 #include "src/acc/acc_ctf_cache_job.h"
 #include "src/d4_trace.h"
 #include "src/d4_pass3.h"
+#include "src/d4_ladder.h"
 #include <sys/time.h>
 #include <stdio.h>
 #include <time.h>
@@ -1323,6 +1324,11 @@ void MlOptimiser::read(FileName fn_in, int rank, bool do_prevent_preread)
     // Testbed D4 mover M2: first mixed update (absent = none)
     if (!MD.getValue(EMDL_OPTIMISER_D4M2_START_ITER, d4m2_k))
         d4m2_k = -1;
+    // Testbed D4 pass ladder: global stage S in {2,3,4} (absent = 2)
+    if (!MD.getValue(EMDL_OPTIMISER_D4_LADDER_STAGE, d4l_stage))
+        d4l_stage = 2;
+    if (d4l_stage < 2 || d4l_stage > 4)
+        REPORT_ERROR("MlOptimiser::read: invalid rlnD4LadderStage (expected 2, 3, or 4)");
     if (!MD.getValue(EMDL_TOMO_TOMOGRAMS_FILE_NAME, fn_tomo))
         fn_tomo = "";
     if (!MD.getValue(EMDL_TOMO_TRAJECTORIES_FILE_NAME, fn_motion))
@@ -1608,6 +1614,8 @@ void MlOptimiser::write(bool do_write_sampling, bool do_write_data, bool do_writ
         }
         if (d4m2::requested())
             MD.setValue(EMDL_OPTIMISER_D4M2_START_ITER, d4m2_k); // testbed D4 mover M2
+        if (d4l::requested())
+            MD.setValue(EMDL_OPTIMISER_D4_LADDER_STAGE, d4l_stage); // testbed D4 pass ladder
         MD.setValue(EMDL_OPTIMISER_DO_CORRECT_NORM, do_norm_correction);
         MD.setValue(EMDL_OPTIMISER_DO_CORRECT_SCALE, do_scale_correction);
         MD.setValue(EMDL_OPTIMISER_DO_CORRECT_CTF, do_ctf_correction);
@@ -3563,6 +3571,12 @@ void MlOptimiser::iterate()
 			d4m2::take(cnt);
 			if (d4m2_mixed_now) d4m2::report(iter, d4m2_mixed_idx, cnt, d4m2_thr, d4m2_fr_order);
 		}
+		if (d4l::requested())
+		{
+			double cnt[d4l::C_N];
+			d4l::take(cnt);
+			d4l::report(iter, d4lEffectiveStage(), d4l_v, d4l_finest, d4l_event, cnt);
+		}
 
 
         // Sjors & Shaoda Apr 2015
@@ -3738,6 +3752,9 @@ void MlOptimiser::expectation()
     }
 
     // D. Update the angular sampling (all nodes except leader)
+    d4l_event = d4l::EV_NONE;
+    if (d4l::requested())
+        d4lPrepareUpdate(false);
     if ( ( (do_auto_refine || do_auto_sampling) && iter > 1) ||
          ( mymodel.nr_classes > 1 && allow_coarser_samplings) )
     {
@@ -3748,6 +3765,8 @@ void MlOptimiser::expectation()
             updateAngularSampling();
         }
     }
+    if (d4l::requested())
+        d4lPrepareUpdate(false);
 
     // Testbed D4 pass-3 resolution gate (RELION_D4_PASS3_GATE=resol); no-op otherwise
     if (d4p3::requested() && d4p3::gateResol())
@@ -9592,7 +9611,10 @@ void MlOptimiser::updateOverallChangesInHiddenVariables()
     sum_changes_optimal_offsets = 0.;
     sum_changes_count = 0.;
 
-    RFLOAT ratio_orient_changes = current_changes_optimal_orientations /  sampling.getAngularSampling(adaptive_oversampling);
+    const RFLOAT fine_ang_step = (d4lActive() && d4l_stage > 2 && mymodel.orientational_prior_mode == NOPRIOR)
+                                 ? sampling.getAngularSampling(adaptive_oversampling + d4l_stage - 2)
+                                 : sampling.getAngularSampling(adaptive_oversampling);
+    RFLOAT ratio_orient_changes = current_changes_optimal_orientations / fine_ang_step;
     RFLOAT ratio_trans_changes = current_changes_optimal_offsets /  sampling.getTranslationalSampling(adaptive_oversampling);
 
     // Update nr_iter_wo_large_hidden_variable_changes if all three assignment types are within 3% of the smallest thus far
@@ -10285,6 +10307,60 @@ void MlOptimiser::d4m2ReadSidecar(const FileName &fn)
     d4m2_have_frozen = true;
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Testbed D4 pass ladder (RELION_D4_LADDER, see src/d4_ladder.h)
+// ---------------------------------------------------------------------------------------------------------------
+bool MlOptimiser::d4lEligible() const
+{
+    return (do_auto_refine || d4l::allowNonAuto()) && mymodel.ref_dim == 3 && mymodel.data_dim == 2 &&
+           mymodel.nr_classes == 1 && mymodel.nr_bodies == 1 && adaptive_oversampling > 0 &&
+           !do_helical_refine && !mydata.is_tomo && !do_skip_align && !do_skip_rotate &&
+           !do_only_sample_tilt && !do_grad && !do_som && !do_always_cc;
+}
+
+bool MlOptimiser::d4lActive() const
+{
+    return d4l::requested() && d4lEligible();
+}
+
+int MlOptimiser::d4lEffectiveStage() const
+{
+    if (!d4lActive())
+        return 2;
+    if (mymodel.orientational_prior_mode != NOPRIOR || do_join_random_halves || (iter == 1 && do_firstiter_cc))
+        return 2;
+    return d4l_stage;
+}
+
+void MlOptimiser::d4lPrepareUpdate(bool is_leader)
+{
+    if (!d4l::requested())
+        return;
+    if (d4p3::requested())
+        REPORT_ERROR("RELION_D4_LADDER and RELION_D4_PASS3 are mutually exclusive (the ladder drives passes 3 and 4 itself)");
+    if (d4m::requested() || d4m2::requested())
+        REPORT_ERROR("RELION_D4_LADDER and RELION_D4_MOVER/RELION_D4_MOVER2 are mutually exclusive");
+    if (d4l::refOversampling() > 0)
+        REPORT_ERROR("RELION_D4_LADDER and RELION_D4_LADDER_REF_OVERSAMPLING are mutually exclusive");
+#ifndef _CUDA_ENABLED
+    REPORT_ERROR("RELION_D4_LADDER is implemented for CUDA builds only (--gpu)");
+#endif
+    if (!do_gpu || do_cpu || do_sycl)
+        REPORT_ERROR("RELION_D4_LADDER is implemented for the GPU (CUDA) E-step only (--gpu); unset it otherwise");
+    if (!d4lEligible())
+        REPORT_ERROR("RELION_D4_LADDER requires 3D single-class single-body non-helical non-tomo auto-refine with adaptive_oversampling > 0");
+    if (!do_auto_refine && d4l::testStage() > 0 && mymodel.orientational_prior_mode == NOPRIOR)
+        d4l_stage = d4l::testStage();
+    if (mymodel.orientational_prior_mode != NOPRIOR)
+        d4l_stage = 2;
+    if (!is_leader)
+    {
+        const int eff = d4lEffectiveStage();
+        d4l_v = sampling.healpix_order + (eff - 2);
+        d4l_finest = sampling.getAngularSampling(adaptive_oversampling + (eff - 2));
+    }
+}
+
 void MlOptimiser::updateAngularSampling(bool myverb)
 {
 
@@ -10372,7 +10448,10 @@ void MlOptimiser::updateAngularSampling(bool myverb)
 
         // Only change the sampling if the resolution has not improved during the last 2 iterations
         // AND the hidden variables have not changed during the last 2 iterations
-        RFLOAT old_rottilt_step = sampling.getAngularSampling(adaptive_oversampling);
+        const bool d4l_in_ladder = (d4lActive() && mymodel.orientational_prior_mode == NOPRIOR &&
+                                    sampling.healpix_order < autosampling_hporder_local_searches);
+        const int d4l_cur_v = d4l_in_ladder ? (sampling.healpix_order + d4l_stage - 2) : sampling.healpix_order;
+        RFLOAT old_rottilt_step = sampling.getAngularSampling(adaptive_oversampling + (d4l_in_ladder ? (d4l_stage - 2) : 0));
 
         // If the angular accuracy and the necessary angular step for the current resolution is finer than the current angular step, make it finer.
         // But don't go to local search until it stabilises or look at change in angles?
@@ -10381,7 +10460,7 @@ void MlOptimiser::updateAngularSampling(bool myverb)
         // But don't go down to local searches too early, i.e. at last exhaustive sampling first stabilise resolution
         bool do_proceed_resolution = (auto_resolution_based_angles &&
                                       myresol_angstep < old_rottilt_step &&
-                                      sampling.healpix_order + 1 != autosampling_hporder_local_searches);
+                                      d4l_cur_v + 1 != autosampling_hporder_local_searches);
         do_proceed_resolution = (do_proceed_resolution || nr_iter_wo_resol_gain >= MAX_NR_ITER_WO_RESOL_GAIN);
 
         // testbed D1: with random subsets the per-iteration changes in hidden variables compare poses from different iterations, so ignore them in the (subset) global phase
@@ -10474,10 +10553,15 @@ void MlOptimiser::updateAngularSampling(bool myverb)
             // If a minimum_angular_sampling is given and we're not there yet, also just continue
             if (all_bodies_are_done
                 || (maximum_angular_sampling > 0. && old_rottilt_step < maximum_angular_sampling)
-                || (old_rottilt_step < 0.75 * acc_rot && !(minimum_angular_sampling > 0. && old_rottilt_step > minimum_angular_sampling)))
+                || (old_rottilt_step < 0.75 * acc_rot && !(minimum_angular_sampling > 0. && old_rottilt_step > minimum_angular_sampling))
+                || (d4l_in_ladder && (has_converged || do_join_random_halves)))
             {
                 // don't change angular sampling, as it is already fine enough
                 has_fine_enough_angular_sampling = true;
+                if (d4l_in_ladder && !has_converged && !do_join_random_halves && myverb)
+                    std::cout << " D4L ANOMALY iter=" << iter << " has_fine_enough_angular_sampling fired during global ladder"
+                              << " (stage=" << d4l_stage << " v=" << d4l_cur_v << " finest=" << old_rottilt_step
+                              << " acc_rot=" << acc_rot << ")" << std::endl;
             }
             else
             {
@@ -10526,15 +10610,31 @@ void MlOptimiser::updateAngularSampling(bool myverb)
                 }
 
                 // B. Use twice as fine angular sampling
-                int new_hp_order;
-                RFLOAT new_rottilt_step, new_psi_step;
+                int new_hp_order = sampling.healpix_order;
+                RFLOAT new_rottilt_step = old_rottilt_step, new_psi_step = sampling.psi_step;
                 // For gradient-driven classifications/initial model calculations: don't go to samplings that require local searches!
                 if (mymodel.ref_dim == 3)
                 {
-
-                    if (!(do_grad && !do_auto_refine && sampling.healpix_order + 1 >= autosampling_hporder_local_searches) )
+                    if (d4l_in_ladder && d4l_stage < 4 && d4l_cur_v < autosampling_hporder_local_searches)
                     {
-                        new_hp_order = sampling.healpix_order + 1;
+                        // D4 pass ladder: S2 -> S3 or S3 -> S4 on the fixed coarse grid h0 (keep orientations and pdf_direction)
+                        d4l_event = (d4l_stage == 2) ? d4l::EV_S2_S3 : d4l::EV_S3_S4;
+                        d4l_stage++;
+                        new_hp_order = sampling.healpix_order;
+                    }
+                    else if (!(do_grad && !do_auto_refine && sampling.healpix_order + 1 >= autosampling_hporder_local_searches) )
+                    {
+                        if (d4l_in_ladder)
+                        {
+                            // D4 pass ladder: S4 -> local search at order L with 2 passes (native from now on)
+                            d4l_event = d4l::EV_S4_LOCAL;
+                            d4l_stage = 2;
+                            new_hp_order = autosampling_hporder_local_searches;
+                        }
+                        else
+                        {
+                            new_hp_order = sampling.healpix_order + 1;
+                        }
                         new_rottilt_step = new_psi_step = 360. / (6 * ROUND(std::pow(2., new_hp_order + adaptive_oversampling)));
 
                         // Testbed D4 mover M2: keep the order-(L-1) sampling parameters and pdf_direction at the step-down

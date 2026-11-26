@@ -20,6 +20,7 @@
 #include "src/acc/acc_ctf_cache_job.h"
 #include "src/d4_trace.h"
 #include "src/d4_pass3.h"
+#include "src/d4_ladder.h"
 #include "src/ml_optimiser_mpi.h"
 #include "src/ml_optimiser.h"
 #ifdef _CUDA_ENABLED
@@ -1102,6 +1103,9 @@ void MlOptimiserMpi::expectation()
 		timer.tic(TIMING_EXP_3);
 #endif
 	// D. Update the angular sampling (all nodes except leader)
+	d4l_event = d4l::EV_NONE;
+	if (d4l::requested())
+		d4lPrepareUpdate(node->isLeader());
 	if (!do_grad && !node->isLeader() && ( (do_auto_refine || do_auto_sampling) && iter > 1 || (mymodel.nr_classes > 1 && allow_coarser_samplings) ))
 		updateAngularSampling(node->rank == 1);
 
@@ -1147,6 +1151,31 @@ void MlOptimiserMpi::expectation()
 		}
 		else if ((m2i[0] != 0) != d4m2_mixed_now)
 			REPORT_ERROR("D4M2: followers disagree on the mixed update");
+	}
+	if (d4l::requested())
+	{
+		// D4 pass ladder: decided on the first follower in updateAngularSampling, broadcast to all ranks.
+		// Also sync healpix_order/psi_step/offset_step/prior_mode to the leader so updateOverallChangesInHiddenVariables
+		// evaluates the 40% ratios against the current update's finest angular and translational steps (restart-exact).
+		if (!node->isLeader())
+			d4lPrepareUpdate(false);
+		int l_i[5] = {d4l_stage, d4l_event, d4l_v, sampling.healpix_order, mymodel.orientational_prior_mode};
+		double l_d[3] = {d4l_finest, (double)sampling.psi_step, (double)sampling.offset_step};
+		node->relion_MPI_Bcast(l_i, 5, MPI_INT, first_follower, MPI_COMM_WORLD);
+		node->relion_MPI_Bcast(l_d, 3, MPI_DOUBLE, first_follower, MPI_COMM_WORLD);
+		if (node->isLeader())
+		{
+			d4l_stage = l_i[0];
+			d4l_event = l_i[1];
+			d4l_v = l_i[2];
+			sampling.healpix_order = l_i[3];
+			mymodel.orientational_prior_mode = l_i[4];
+			d4l_finest = l_d[0];
+			sampling.psi_step = l_d[1];
+			sampling.offset_step = l_d[2];
+		}
+		else if (l_i[0] != d4l_stage || l_i[1] != d4l_event)
+			REPORT_ERROR("D4L: followers disagree on the ladder stage/event");
 	}
 	node->relion_MPI_Bcast(&nr_iter_wo_resol_gain, 1, MPI_INT, first_follower, MPI_COMM_WORLD);
 	node->relion_MPI_Bcast(&nr_iter_wo_large_hidden_variable_changes, 1, MPI_INT, first_follower, MPI_COMM_WORLD);
@@ -4019,6 +4048,15 @@ void MlOptimiserMpi::iterate()
 			for (int i = 0; i < d4m2::C_N; i++) glob[i] = 0.;
 			MPI_Reduce(loc, glob, d4m2::C_N, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
 			if (node->isLeader() && d4m2_mixed_now) d4m2::report(iter, d4m2_mixed_idx, glob, d4m2_thr, d4m2_fr_order);
+		}
+		if (d4l::requested())
+		{
+			// D4 pass ladder (RELION_D4_LADDER): sum the per-follower counters to the leader and log one line per update.
+			double loc[d4l::C_N], glob[d4l::C_N];
+			d4l::take(loc);
+			for (int i = 0; i < d4l::C_N; i++) glob[i] = 0.;
+			MPI_Reduce(loc, glob, d4l::C_N, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
+			if (node->isLeader()) d4l::report(iter, d4lEffectiveStage(), d4l_v, d4l_finest, d4l_event, glob);
 		}
 #ifdef DEBUG
 		std::cerr << " finished expectation..." << std::endl;

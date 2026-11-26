@@ -3530,6 +3530,12 @@ void MlOptimiser::iterate()
 			d4p3::take(cnt);
 			d4p3::report(iter, cnt);
 		}
+		if (d4m::requested())
+		{
+			double cnt[d4m::C_N];
+			d4m::take(cnt);
+			d4m::report(iter, cnt);
+		}
 
 
         // Sjors & Shaoda Apr 2015
@@ -3666,6 +3672,8 @@ void MlOptimiser::iterate()
 
 void MlOptimiser::expectation()
 {
+    if (d4m::requested() && !(do_gpu || do_cpu || do_sycl))
+        REPORT_ERROR("RELION_D4_MOVER is implemented in the accelerated E-step only (--gpu / --cpu); unset it for the plain CPU path");
 
 //#define DEBUG_EXP
 #ifdef DEBUG_EXP
@@ -3712,6 +3720,13 @@ void MlOptimiser::expectation()
         {
             updateAngularSampling();
         }
+    }
+
+    // Testbed D4 pass-3 resolution gate (RELION_D4_PASS3_GATE=resol); no-op otherwise
+    if (d4p3::requested() && d4p3::gateResol())
+    {
+        d4p3EvaluateGate();
+        d4p3::reportGate(iter, d4p3_gate_on, d4p3_gate_req, d4p3_gate_fine);
     }
 
     // E. Check whether everything fits into memory
@@ -9407,6 +9422,9 @@ void MlOptimiser::monitorHiddenVariableChanges(long int my_first_part_id, long i
 
             // Some orientational distance....
             sum_changes_optimal_orientations += sampling.calculateAngularDistance(rot, tilt, psi, old_rot, old_tilt, old_psi);
+            // Testbed D4 mover: keep this particle's change for the mover decision of its next update (stored by setMetaDataSubset)
+            if (d4m::requested() && mymodel.nr_bodies == 1)
+                DIRECT_A2D_ELEM(exp_metadata, metadata_offset, d4mColPrev()) = sampling.calculateAngularDistance(rot, tilt, psi, old_rot, old_tilt, old_psi);
             sum_changes_optimal_offsets += (xoff-old_xoff)*(xoff-old_xoff) + (yoff-old_yoff)*(yoff-old_yoff) + (zoff-old_zoff)*(zoff-old_zoff);
             if (iclass != old_iclass)
                 sum_changes_optimal_classes += 1.;
@@ -9913,6 +9931,22 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
         std::cout << " Auto-refine: WARNING: Sometimes it is better to tune resolution yourself by adjusting T in a 3D-classification with a single class." << std::endl;
     }
 
+}
+
+// Testbed D4 pass-3 resolution gate (RELION_D4_PASS3_GATE=resol, see src/d4_pass3.h): pass 3 runs in this update only
+// if the angular step required by the current resolution (the same expression updateAngularSampling uses for its
+// resolution criterion, 360 / CEIL(PI * particle_diameter * current_resolution), current_resolution in 1/A) is finer
+// than the fine angular step this update samples (sampling.getAngularSampling(adaptive_oversampling), evaluated after
+// updateAngularSampling has set this update's grid).
+void MlOptimiser::d4p3EvaluateGate()
+{
+    d4p3_gate_on = 1;
+    if (!(d4p3::requested() && d4p3::gateResol()))
+        return;
+    const int nr_ang_steps = CEIL(PI * particle_diameter * mymodel.current_resolution);
+    d4p3_gate_req = (nr_ang_steps > 0) ? 360. / nr_ang_steps : 360.;
+    d4p3_gate_fine = sampling.getAngularSampling(adaptive_oversampling);
+    d4p3_gate_on = (d4p3_gate_req < d4p3_gate_fine) ? 1 : 0;
 }
 
 void MlOptimiser::updateAngularSampling(bool myverb)
@@ -10542,6 +10576,12 @@ void MlOptimiser::setMetaDataSubset(long int first_part_id, long int last_part_i
         mydata.MDimg.setValue(EMDL_PARTICLE_PMAX, DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_PMAX), part_id);
         mydata.MDimg.setValue(EMDL_PARTICLE_NR_SIGNIFICANT_SAMPLES,(int)DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_NR_SIGN), part_id);
         mydata.MDimg.setValue(EMDL_IMAGE_NORM_CORRECTION, DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_NORM), part_id);
+        if (d4m::requested() && mymodel.nr_bodies == 1)
+        {
+            // Testbed D4 mover: per-particle history (data.star columns, restored on --continue)
+            mydata.MDimg.setValue(EMDL_PARTICLE_D4M_PREV_ANGLE_CHANGE, DIRECT_A2D_ELEM(exp_metadata, metadata_offset, d4mColPrev()), part_id);
+            mydata.MDimg.setValue(EMDL_PARTICLE_D4M_STREAK, (int)ROUND(DIRECT_A2D_ELEM(exp_metadata, metadata_offset, d4mColStreak())), part_id);
+        }
 
         // For the moment, CTF, prior and transformation matrix info is NOT updated...
         RFLOAT prior_x = DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_XOFF_PRIOR);
@@ -10619,7 +10659,7 @@ void MlOptimiser::getMetaAndImageDataSubset(long int first_part_id, long int las
         long int part_id = mydata.sorted_idx[part_id_sorted];
         nr_images += mydata.numberOfImagesInParticle(part_id);
     }
-    exp_metadata.initZeros(last_part_id-first_part_id+1, METADATA_LINE_LENGTH_BEFORE_BODIES + (mymodel.nr_bodies) * METADATA_NR_BODY_PARAMS);
+    exp_metadata.initZeros(last_part_id-first_part_id+1, expMetadataWidth());
 
     // This assumes all images in first_part_id to last_part_id have the same image_size
     // If not, then do_also_imagedata will not work! Also warn during intialiseGeneral!
@@ -10796,6 +10836,19 @@ void MlOptimiser::getMetaAndImageDataSubset(long int first_part_id, long int las
         }
         if (!mydata.MDimg.getValue(EMDL_ORIENT_PSI_PRIOR_FLIP_RATIO,  DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_PSI_PRIOR_FLIP_RATIO), part_id))
             DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_PSI_PRIOR_FLIP_RATIO) = 999.;
+
+        // Testbed D4 mover (RELION_D4_MOVER): per-particle history for the mover decision (see src/d4_mover.h)
+        if (d4m::requested())
+        {
+            RFLOAT d4m_prev;
+            int d4m_streak;
+            if (!mydata.MDimg.getValue(EMDL_PARTICLE_D4M_PREV_ANGLE_CHANGE, d4m_prev, part_id))
+                d4m_prev = -1.;
+            if (!mydata.MDimg.getValue(EMDL_PARTICLE_D4M_STREAK, d4m_streak, part_id))
+                d4m_streak = 0;
+            DIRECT_A2D_ELEM(exp_metadata, metadata_offset, d4mColPrev()) = d4m_prev;
+            DIRECT_A2D_ELEM(exp_metadata, metadata_offset, d4mColStreak()) = d4m_streak;
+        }
 
         // The following per-particle parameters are passed around through metadata
         // Note beamtilt is no longer part of this: it is now in the optics group

@@ -7,6 +7,7 @@
 #include "src/acc/acc_ctf_cache_key.h"
 #include "src/d4_trace.h"
 #include "src/d4_pass3.h"
+#include "src/d4_mover.h"
 #include <chrono>
 #include <unistd.h>
 static omp_lock_t global_mutex;
@@ -15,6 +16,95 @@ static omp_lock_t global_mutex;
 #include "src/acc/sycl/sycl_virtual_dev.h"
 using deviceStream_t = virtualSYCL*;
 #endif
+
+// ----------------------------------------------------------------------------
+// -------------------- D4 mover (RELION_D4_MOVER, see src/d4_mover.h) ---------
+// ----------------------------------------------------------------------------
+// Mover status of the particle the calling thread is processing (for the time-share counter only).
+inline bool &d4mThreadMover()
+{
+	static thread_local bool m = false;
+	return m;
+}
+
+// Decide whether this particle is searched globally in this update and update its streak column in exp_metadata
+// (the column travels back to the MPI leader / setMetaDataSubset). Returns false without touching any state when
+// RELION_D4_MOVER is unset.
+inline bool d4mDecide(MlOptimiser *b, unsigned metadata_offset, int nr_images)
+{
+	if (!d4m::requested()) return false;
+	d4mThreadMover() = false;
+	const bool eligible = (b->do_auto_refine || d4m::allowNonAuto()) && b->mymodel.orientational_prior_mode != NOPRIOR &&
+			b->mymodel.ref_dim == 3 && b->mymodel.nr_bodies == 1 && b->mymodel.nr_classes == 1 && nr_images == 1 &&
+			!b->do_helical_refine && !b->mydata.is_tomo && !b->do_skip_align && !b->do_skip_rotate &&
+			!b->do_only_sample_tilt && !((b->iter == 1 && b->do_firstiter_cc) || b->do_always_cc) && !b->do_grad &&
+			!b->is_som_iter;
+	RFLOAT &streak = DIRECT_A2D_ELEM(b->exp_metadata, metadata_offset, b->d4mColStreak());
+	if (!eligible)
+	{
+		streak = 0.;
+		return false;
+	}
+	const RFLOAT prev = DIRECT_A2D_ELEM(b->exp_metadata, metadata_offset, b->d4mColPrev());
+	const RFLOAT thr = d4m::factor() * b->sampling.getAngularSampling(b->adaptive_oversampling);
+	const bool crit = prev >= 0. && prev > thr;
+	const bool mover = crit && ROUND(streak) < d4m::cap();
+	d4m::add(d4m::C_ELIGIBLE, 1.);
+	if (prev < 0.) d4m::add(d4m::C_UNKNOWN, 1.);
+	if (mover) d4m::add(d4m::C_MOVERS, 1.);
+	if (crit && !mover) d4m::add(d4m::C_CAPPED, 1.);
+	streak = mover ? (RFLOAT)(ROUND(streak) + 1) : 0.;
+	d4mThreadMover() = mover;
+	return mover;
+}
+
+// Global search on the current grid for a mover: all directions and psi angles, with the prior density a NOPRIOR
+// search uses (pdf_direction[class 0][idir], psi-independent). Identity pointer lists keep the local-search
+// bookkeeping (pointer_dir_nonzeroprior -> pdf_direction sums, pass-2/3 orientation generation) exact.
+inline void d4mGlobalLists(MlOptimiser *b, std::vector<int> &pdir, std::vector<RFLOAT> &dprior,
+		std::vector<int> &ppsi, std::vector<RFLOAT> &pprior)
+{
+	const long ndir = b->sampling.NrDirections();
+	const long npsi = b->sampling.NrPsiSamplings();
+	if (XSIZE(b->mymodel.pdf_direction[0]) != ndir)
+		REPORT_ERROR("D4 mover: pdf_direction size does not match the current number of directions");
+	pdir.resize(ndir);
+	dprior.resize(ndir);
+	for (long i = 0; i < ndir; i++)
+	{
+		pdir[i] = i;
+		dprior[i] = DIRECT_MULTIDIM_ELEM(b->mymodel.pdf_direction[0], i);
+	}
+	ppsi.resize(npsi);
+	pprior.resize(npsi);
+	for (long i = 0; i < npsi; i++)
+	{
+		ppsi[i] = i;
+		pprior[i] = 1.;
+	}
+}
+
+// Per-particle thread time, attributed to movers / all particles (RELION_D4_MOVER only).
+struct D4mParticleTimer
+{
+	bool on;
+	std::chrono::steady_clock::time_point t0;
+	D4mParticleTimer() : on(d4m::requested())
+	{
+		if (on)
+		{
+			d4mThreadMover() = false;
+			t0 = std::chrono::steady_clock::now();
+		}
+	}
+	~D4mParticleTimer()
+	{
+		if (!on) return;
+		const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+		d4m::add(d4m::C_US_ALL, us);
+		if (d4mThreadMover()) d4m::add(d4m::C_US_MOVER, us);
+	}
+};
 
 // ----------------------------------------------------------------------------
 // -------------------- getFourierTransformsAndCtfs ---------------------------
@@ -115,6 +205,8 @@ void getFourierTransformsAndCtfs(long int part_id,
     CTOC(accMLO->timer,"init");
 
     CTIC(accMLO->timer,"nonZeroProb");
+    // Testbed D4 mover: false (and no state touched) unless RELION_D4_MOVER is set
+    const bool d4m_mover = d4mDecide(baseMLO, op.metadata_offset, (int)op.Fimg.size());
     // Orientational priors
     if (baseMLO->mymodel.nr_bodies > 1 )
     {
@@ -173,6 +265,11 @@ void getFourierTransformsAndCtfs(long int part_id,
                                                                                                       sqrt(baseMLO->mymodel.sigma2_rot), sqrt(baseMLO->mymodel.sigma2_tilt), sqrt(baseMLO->mymodel.sigma2_psi),
                                                                                                       op.pointer_dir_nonzeroprior, op.directions_prior, op.pointer_psi_nonzeroprior, op.psi_prior,
                                                                                                       do_local_angular_searches, prior_psi_flip_ratio);
+        }
+        else if (d4m_mover)
+        {
+            // Testbed D4 mover: global search on the current grid (see src/d4_mover.h)
+            d4mGlobalLists(baseMLO, op.pointer_dir_nonzeroprior, op.directions_prior, op.pointer_psi_nonzeroprior, op.psi_prior);
         }
         else
         {
@@ -3948,6 +4045,7 @@ inline bool d4p3Eligible(MlClass *inst, SamplingParameters &sp)
 	// Global (NOPRIOR) and local (PRIOR_ROTTILT_PSI) searches: children inherit the coarse orientation's prior through
 	// the job's rot_id (see src/d4_pass3.h).
 	return b->iter >= d4p3::fromIter() && (b->do_auto_refine || d4p3::allowNonAuto()) && b->adaptive_oversampling > 0 &&
+			(!d4p3::gateResol() || b->d4p3_gate_on) &&
 			(b->mymodel.orientational_prior_mode == NOPRIOR || d4p3::localSearches()) &&
 			!((b->iter == 1 && b->do_firstiter_cc) || b->do_always_cc) && !b->do_join_random_halves &&
 			b->mymodel.nr_bodies == 1 && sp.nr_images == 1 && !b->do_skip_align && !b->do_skip_rotate &&
@@ -4197,6 +4295,7 @@ template <class MlClass>
 void accDoExpectationOneParticle(MlClass *myInstance, unsigned long part_id_sorted, int thread_id, AccPtrFactory ptrFactory)
 {
 	acc_stage_timer::Scope _acc_stage_total(acc_stage_timer::ONE_PARTICLE);
+	D4mParticleTimer _d4m_timer;  // testbed D4 mover time share; inert unless RELION_D4_MOVER is set
 	SamplingParameters sp;
 	MlOptimiser *baseMLO = myInstance->baseMLO;
 

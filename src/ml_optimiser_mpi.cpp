@@ -995,6 +995,8 @@ void MlOptimiserMpi::initialiseWorkLoad()
 
 void MlOptimiserMpi::expectation()
 {
+	if (d4m::requested() && !(do_gpu || do_cpu || do_sycl))
+		REPORT_ERROR("RELION_D4_MOVER is implemented in the accelerated E-step only (--gpu / --cpu); unset it for the plain CPU path");
 #ifdef TIMING
 	timer.tic(TIMING_EXP_1);
 #endif
@@ -1112,6 +1114,16 @@ void MlOptimiserMpi::expectation()
 	node->relion_MPI_Bcast(&grad_suspended_finer_sampling_iter, 1, MPI_INT, first_follower, MPI_COMM_WORLD);
 	node->relion_MPI_Bcast(&grad_suspended_local_searches_iter, 1, MPI_INT, first_follower, MPI_COMM_WORLD);
 	node->relion_MPI_Bcast(&has_fine_enough_angular_sampling, 1, MPI_INT, first_follower, MPI_COMM_WORLD);
+	if (d4p3::requested() && d4p3::gateResol())
+	{
+		// D4 pass-3 resolution gate: decided on the first follower (after its updateAngularSampling), broadcast so both
+		// halves (and the leader, for the log) agree.
+		if (node->rank == first_follower) d4p3EvaluateGate();
+		node->relion_MPI_Bcast(&d4p3_gate_on, 1, MPI_INT, first_follower, MPI_COMM_WORLD);
+		node->relion_MPI_Bcast(&d4p3_gate_req, 1, MPI_DOUBLE, first_follower, MPI_COMM_WORLD);
+		node->relion_MPI_Bcast(&d4p3_gate_fine, 1, MPI_DOUBLE, first_follower, MPI_COMM_WORLD);
+		if (node->isLeader()) d4p3::reportGate(iter, d4p3_gate_on, d4p3_gate_req, d4p3_gate_fine);
+	}
 	node->relion_MPI_Bcast(&nr_iter_wo_resol_gain, 1, MPI_INT, first_follower, MPI_COMM_WORLD);
 	node->relion_MPI_Bcast(&nr_iter_wo_large_hidden_variable_changes, 1, MPI_INT, first_follower, MPI_COMM_WORLD);
 	node->relion_MPI_Bcast(&smallest_changes_optimal_classes, 1, MPI_INT, first_follower, MPI_COMM_WORLD);
@@ -1440,7 +1452,7 @@ void MlOptimiserMpi::expectation()
 				// Otherwise, the leader needs to receive and handle the updated metadata from the followers
 				if (JOB_NIMG > 0)
 				{
-					exp_metadata.resize(JOB_NIMG, METADATA_LINE_LENGTH_BEFORE_BODIES + (mymodel.nr_bodies) * METADATA_NR_BODY_PARAMS);
+					exp_metadata.resize(JOB_NIMG, expMetadataWidth());
 					node->relion_MPI_Recv(MULTIDIM_ARRAY(exp_metadata), MULTIDIM_SIZE(exp_metadata), MY_MPI_DOUBLE, this_follower, MPITAG_METADATA, MPI_COMM_WORLD, status);
 
 					// The leader monitors the changes in the optimal orientations and classes
@@ -1622,7 +1634,7 @@ void MlOptimiserMpi::expectation()
 					timer.tic(TIMING_MPISLAVEWAIT2);
 #endif
 					// Also receive the imagedata and the metadata for these images from the leader
-					exp_metadata.resize(JOB_NIMG, METADATA_LINE_LENGTH_BEFORE_BODIES + (mymodel.nr_bodies) * METADATA_NR_BODY_PARAMS);
+					exp_metadata.resize(JOB_NIMG, expMetadataWidth());
 					node->relion_MPI_Recv(MULTIDIM_ARRAY(exp_metadata), MULTIDIM_SIZE(exp_metadata), MY_MPI_DOUBLE, 0, MPITAG_METADATA, MPI_COMM_WORLD, status);
 
 					// Receive the image filenames or the exp_imagedata
@@ -3660,7 +3672,7 @@ void MlOptimiserMpi::calculateExpectedAngularErrors(long int my_first_part_id, l
 	{
 		// Follower has to receive all metadata from the leader!
 		node->relion_MPI_Recv(&my_nr_images, 1, MPI_INT, 0, MPITAG_JOB_REQUEST, MPI_COMM_WORLD, status);
-		exp_metadata.resize(my_nr_images, METADATA_LINE_LENGTH_BEFORE_BODIES + (mymodel.nr_bodies) * METADATA_NR_BODY_PARAMS);
+		exp_metadata.resize(my_nr_images, expMetadataWidth());
 		node->relion_MPI_Recv(MULTIDIM_ARRAY(exp_metadata), MULTIDIM_SIZE(exp_metadata), MY_MPI_DOUBLE, 0, MPITAG_METADATA, MPI_COMM_WORLD, status);
 		node->relion_MPI_Recv(&length_fn_ctf, 1, MPI_INT, 0, MPITAG_JOB_REQUEST, MPI_COMM_WORLD, status);
 		if (length_fn_ctf > 1)
@@ -3965,6 +3977,15 @@ void MlOptimiserMpi::iterate()
 			for (int i = 0; i < d4p3::C_N; i++) glob[i] = 0.;
 			MPI_Reduce(loc, glob, d4p3::C_N, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
 			if (node->isLeader()) d4p3::report(iter, glob);
+		}
+		if (d4m::requested())
+		{
+			// D4 mover (RELION_D4_MOVER): sum the per-follower counters to the leader and log one line per update.
+			double loc[d4m::C_N], glob[d4m::C_N];
+			d4m::take(loc);
+			for (int i = 0; i < d4m::C_N; i++) glob[i] = 0.;
+			MPI_Reduce(loc, glob, d4m::C_N, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
+			if (node->isLeader()) d4m::report(iter, glob);
 		}
 #ifdef DEBUG
 		std::cerr << " finished expectation..." << std::endl;

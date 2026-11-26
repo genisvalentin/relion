@@ -28,6 +28,7 @@
 //   * the pass-3 leaves are normalised once per particle (native fine weight conversion incl. its own adaptive
 //     significance) and fed to the native storeWeightedSums / metadata as RELION's finest pass (pdf_direction sums
 //     and the local-search "changes in angles" statistics therefore see the level-A+1 best orientation).
+// RELION_D4_PASS3_GATE=resol additionally gates pass 3 per update on resolution (see gateResol below).
 // RELION_D4_PASS3_LOCAL=0 restricts pass 3 to the global updates again (measurement arm; default: global and local).
 // RELION_D4_PASS3_FROM=k restricts it to iterations >= k (the activation depends only on env + iteration number,
 // so --continue restarts reproduce it). RELION_D4_PASS3_DUMP=<dir> (+ RELION_D4_PASS3_DUMP_N=<n per thread>, default
@@ -45,6 +46,13 @@ int fromIter();
 bool localSearches();
 // RELION_D4_PASS3_ALLOW_NONAUTO=1: test-only, also engage in non-auto-refine global runs (L2 regimes such as G3).
 bool allowNonAuto();
+// RELION_D4_PASS3_GATE=resol: pass 3 runs in an update only if 360 / CEIL(PI * particle_diameter * current_resolution)
+// < sampling.getAngularSampling(adaptive_oversampling) (MlOptimiser::d4p3EvaluateGate; MPI: decided on the first
+// follower after updateAngularSampling and broadcast like has_fine_enough_angular_sampling). Unset = no gate.
+// Any other non-empty value is rejected (REPORT_ERROR at the first evaluation).
+bool gateResol();
+// Leader-side log line: D4P3 gate=<on/off> req=<deg> fine=<deg>
+void reportGate(int iter, int on, double req, double fine);
 
 // Per-expectation counters (process-wide, thread safe). Index: 0 particles, 1 parents, 2 children (orientations),
 // 3 leaves (child x translation samples), 4 significant pass-2 samples, 5 pass-3 host microseconds (summed over

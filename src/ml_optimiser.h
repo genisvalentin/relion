@@ -43,6 +43,7 @@
 #include "src/helix.h"
 #include "src/local_symmetry.h"
 #include "src/acc/settings.h"
+#include "src/d4_mover.h"
 #include <src/jaz/tomography/optimisation_set.h>
 
 #define ML_SIGNIFICANT_WEIGHT 1.e-8
@@ -296,6 +297,12 @@ public:
 
 	// Flag to indicate that angular sampling in auto-sampling has reached its limit
 	bool has_fine_enough_angular_sampling;
+	// Testbed D4 pass-3 resolution gate (RELION_D4_PASS3_GATE=resol): decided per update after updateAngularSampling on
+	// the first follower (serial: the process) and broadcast; 1 = pass 3 allowed in this update. Default 1 (no gate).
+	int d4p3_gate_on = 1;
+	double d4p3_gate_req = 0., d4p3_gate_fine = 0.;
+	// Evaluate the gate from the current model/sampling (no-op unless pass 3 and the gate are requested).
+	void d4p3EvaluateGate();
 
 	// Minimum and maximum angular sampling to achieve in auto-refinement (in degrees)
 	RFLOAT minimum_angular_sampling, maximum_angular_sampling;
@@ -1223,6 +1230,10 @@ public:
 
 	// Set metadata of a subset of particles to the experimental model
 	void setMetaDataSubset(long int my_first_part_id, long int my_last_part_id);
+	// Width of exp_metadata rows: native columns + (testbed D4 mover only) 2 columns appended after the bodies.
+	int expMetadataWidth() const { return METADATA_LINE_LENGTH_BEFORE_BODIES + mymodel.nr_bodies * METADATA_NR_BODY_PARAMS + d4m::extraCols(); }
+	int d4mColPrev() const { return METADATA_LINE_LENGTH_BEFORE_BODIES + mymodel.nr_bodies * METADATA_NR_BODY_PARAMS; }
+	int d4mColStreak() const { return d4mColPrev() + 1; }
 
 	// Get metadata array of a subset of particles from the experimental model
 	void getMetaAndImageDataSubset(long int my_first_part_id, long int my_last_part_id, bool do_also_imagedata = true);

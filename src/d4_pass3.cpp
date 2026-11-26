@@ -47,6 +47,28 @@ bool allowNonAuto()
 	return on;
 }
 
+bool gateResol()
+{
+	static const bool on = [] {
+		const char *e = getenv("RELION_D4_PASS3_GATE");
+		if (e == nullptr || e[0] == '\0') return false;
+		if (strcmp(e, "resol") != 0)
+		{
+			std::cerr << " RELION_D4_PASS3_GATE=" << e << ": unknown value (only 'resol' is implemented)" << std::endl;
+			exit(1);
+		}
+		return true;
+	}();
+	return on;
+}
+
+void reportGate(int iter, int on, double req, double fine)
+{
+	std::ostringstream os;
+	os << " D4P3 it=" << iter << " gate=" << (on ? "on" : "off") << std::setprecision(6) << " req=" << req << " fine=" << fine;
+	std::cout << os.str() << std::endl;
+}
+
 void add(long parents, long children, long leaves, long sig2, double us)
 {
 	std::lock_guard<std::mutex> lk(g_mutex);

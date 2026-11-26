@@ -29,6 +29,15 @@ int fromIter()
 	return k;
 }
 
+bool localSearches()
+{
+	static const bool on = [] {
+		const char *e = getenv("RELION_D4_PASS3_LOCAL");
+		return !(e != nullptr && strcmp(e, "0") == 0);
+	}();
+	return on;
+}
+
 bool allowNonAuto()
 {
 	static const bool on = [] {

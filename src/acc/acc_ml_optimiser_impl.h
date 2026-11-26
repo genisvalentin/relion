@@ -3948,6 +3948,7 @@ inline bool d4p3Eligible(MlClass *inst, SamplingParameters &sp)
 	// Global (NOPRIOR) and local (PRIOR_ROTTILT_PSI) searches: children inherit the coarse orientation's prior through
 	// the job's rot_id (see src/d4_pass3.h).
 	return b->iter >= d4p3::fromIter() && (b->do_auto_refine || d4p3::allowNonAuto()) && b->adaptive_oversampling > 0 &&
+			(b->mymodel.orientational_prior_mode == NOPRIOR || d4p3::localSearches()) &&
 			!((b->iter == 1 && b->do_firstiter_cc) || b->do_always_cc) && !b->do_join_random_halves &&
 			b->mymodel.nr_bodies == 1 && sp.nr_images == 1 && !b->do_skip_align && !b->do_skip_rotate &&
 			!b->do_only_sample_tilt && !b->mydata.is_tomo && !b->do_helical_refine && !b->is_som_iter &&

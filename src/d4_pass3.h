@@ -28,6 +28,7 @@
 //   * the pass-3 leaves are normalised once per particle (native fine weight conversion incl. its own adaptive
 //     significance) and fed to the native storeWeightedSums / metadata as RELION's finest pass (pdf_direction sums
 //     and the local-search "changes in angles" statistics therefore see the level-A+1 best orientation).
+// RELION_D4_PASS3_LOCAL=0 restricts pass 3 to the global updates again (measurement arm; default: global and local).
 // RELION_D4_PASS3_FROM=k restricts it to iterations >= k (the activation depends only on env + iteration number,
 // so --continue restarts reproduce it). RELION_D4_PASS3_DUMP=<dir> (+ RELION_D4_PASS3_DUMP_N=<n per thread>, default
 // 4) writes a per-particle debug dump for the host-side correctness check (tests/d4p3_check.py).
@@ -40,6 +41,8 @@ namespace d4p3
 bool requested();
 // RELION_D4_PASS3_FROM (default 1, cached).
 int fromIter();
+// RELION_D4_PASS3_LOCAL (default on; 0 = pass 3 only in global (NOPRIOR) updates, for cost attribution).
+bool localSearches();
 // RELION_D4_PASS3_ALLOW_NONAUTO=1: test-only, also engage in non-auto-refine global runs (L2 regimes such as G3).
 bool allowNonAuto();
 

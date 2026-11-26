@@ -109,6 +109,10 @@ public:
 	// A2 (RELION_A2_BATCH): per-thread cuBLAS state (a2::ThreadState); NULL unless batching ran
 	void *a2thread;
 	void a2ReleaseThread();
+	// I56: high-priority stream for the per-particle image preparation (getFourierTransformsAndCtfs).
+	// Its small FFTs/copies otherwise queue behind other threads' long scoring kernels (same results,
+	// scheduling only). Equals cudaStreamPerThread when disabled (RELION_PREP_PRIORITY=0).
+	cudaStream_t prepStream;
 
 	CudaFFT transformer1;
 	CudaFFT transformer2;
@@ -151,8 +155,15 @@ public:
 			generateProjectionPlanOnTheFly(bundle->generateProjectionPlanOnTheFly),
 			evFork(NULL),
 			devScalars(NULL),
-			a2thread(NULL)
+			a2thread(NULL),
+			prepStream(cudaStreamPerThread)
 	{};
+
+	static bool prepPriorityEnabled()
+	{
+		static const bool on = [] { const char *e = std::getenv("RELION_PREP_PRIORITY"); return e != nullptr && e[0] == '1'; }();
+		return on;
+	}
 
 	void resetData();
 
@@ -190,6 +201,16 @@ public:
 			HANDLE_ERROR(cudaFree(devScalars));
 		if (a2thread != NULL)
 			a2ReleaseThread();
+		if (prepStream != cudaStreamPerThread)
+		{
+			// transformer1 is a member and is destroyed after this body; release its buffers (their deferred
+			// frees record events on prepStream) while the stream still exists, then destroy the stream.
+			HANDLE_ERROR(cudaStreamSynchronize(prepStream));
+			transformer1.clear();
+			transformer1.setStream(cudaStreamPerThread);
+			HANDLE_ERROR(cudaStreamDestroy(prepStream));
+			prepStream = cudaStreamPerThread;
+		}
 	}
 
 	CudaCustomAllocator *getAllocator()	

@@ -489,7 +489,7 @@ void stageAPrepare(MlClass *myInstance, Member &m, int thread_id, AccPtrFactory 
 		op.metadata_offset += 1;
 	}
 
-	ACC_STAGE(FT_CTF, getFourierTransformsAndCtfs<MlClass>(m.part_id, op, sp, baseMLO, myInstance, ptrFactory, ibody));
+	ACC_STAGE(FT_CTF, getFourierTransformsAndCtfsStaged<MlClass>(m.part_id, op, sp, baseMLO, myInstance, ptrFactory, ibody));
 
 	sp.itrans_min = 0;
 	sp.itrans_max = baseMLO->sampling.NrTranslationalSamplings() - 1;

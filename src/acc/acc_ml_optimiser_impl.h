@@ -12,6 +12,14 @@ static omp_lock_t global_mutex;
 using deviceStream_t = virtualSYCL*;
 #endif
 
+// I56: stream for AccPtrs that the image-preparation stage creates with an explicit stream argument (upstream passes 0,
+// i.e. the per-thread default stream). With RELION_PREP_PRIORITY=1 they must live on the prep stream like every other
+// op of the stage; otherwise their init/reductions race with the stage's kernels on the prep stream.
+#ifdef _CUDA_ENABLED
+#define I56_PREP_STREAM(mlo) (((mlo)->prepStream == cudaStreamPerThread) ? (cudaStream_t)0 : (mlo)->prepStream)
+#else
+#define I56_PREP_STREAM(mlo) 0
+#endif
 // ----------------------------------------------------------------------------
 // -------------------- getFourierTransformsAndCtfs ---------------------------
 // ----------------------------------------------------------------------------
@@ -632,8 +640,8 @@ void getFourierTransformsAndCtfs(long int part_id,
 				AccPtr<XFLOAT> softMaskSum    = ptrFactory.make<XFLOAT>((size_t)SOFTMASK_BLOCK_SIZE);
 				AccPtr<XFLOAT> softMaskSum_bg = ptrFactory.make<XFLOAT>((size_t)SOFTMASK_BLOCK_SIZE);
 #else
-                AccPtr<XFLOAT> softMaskSum    = ptrFactory.make<XFLOAT>((size_t)SOFTMASK_BLOCK_SIZE, 0);
-                AccPtr<XFLOAT> softMaskSum_bg = ptrFactory.make<XFLOAT>((size_t)SOFTMASK_BLOCK_SIZE, 0);
+                AccPtr<XFLOAT> softMaskSum    = ptrFactory.make<XFLOAT>((size_t)SOFTMASK_BLOCK_SIZE, I56_PREP_STREAM(accMLO));
+                AccPtr<XFLOAT> softMaskSum_bg = ptrFactory.make<XFLOAT>((size_t)SOFTMASK_BLOCK_SIZE, I56_PREP_STREAM(accMLO));
 #endif
                 softMaskSum.accAlloc();
                 softMaskSum_bg.accAlloc();
@@ -723,7 +731,7 @@ void getFourierTransformsAndCtfs(long int part_id,
 #ifdef _SYCL_ENABLED
 			AccPtr<XFLOAT> spectrumAndXi2 = ptrFactory.make<XFLOAT>((size_t)((baseMLO->image_full_size[optics_group]/2+1)+1));
 #else
-            AccPtr<XFLOAT> spectrumAndXi2 = ptrFactory.make<XFLOAT>((size_t)((baseMLO->image_full_size[optics_group]/2+1)+1), 0); // last +1 is the Xi2, to remove an expensive memcpy
+            AccPtr<XFLOAT> spectrumAndXi2 = ptrFactory.make<XFLOAT>((size_t)((baseMLO->image_full_size[optics_group]/2+1)+1), I56_PREP_STREAM(accMLO)); // last +1 is the Xi2, to remove an expensive memcpy
 #endif
             spectrumAndXi2.allAlloc();
             spectrumAndXi2.accInit(0);
@@ -743,7 +751,7 @@ void getFourierTransformsAndCtfs(long int part_id,
 #ifdef _HIP_ENABLED
                                                hipStreamPerThread); // last element is the hihgres_Xi2
 #else
-                                               cudaStreamPerThread); // last element is the hihgres_Xi2
+                                               spectrumAndXi2.getStream()); // last element is the hihgres_Xi2
 #endif
         else
             AccUtilities::powerClass<false>(gridSize,POWERCLASS_BLOCK_SIZE,
@@ -759,7 +767,7 @@ void getFourierTransformsAndCtfs(long int part_id,
 #ifdef _HIP_ENABLED
                                             hipStreamPerThread); // last element is the hihgres_Xi2
 #else
-                                            cudaStreamPerThread); // last element is the hihgres_Xi2
+                                            spectrumAndXi2.getStream()); // last element is the hihgres_Xi2
 #endif
 
 #ifdef _CUDA_ENABLED
@@ -1060,6 +1068,33 @@ void getFourierTransformsAndCtfs(long int part_id,
 #endif
 	GTOC(accMLO->timer,"getFourierTransformsAndCtfs");
 	GATHERGPUTIMINGS(accMLO->timer);
+}
+
+// I56: run the image-preparation stage, on the instance's high-priority stream when RELION_PREP_PRIORITY=1
+// (MlOptimiserCuda::prepStream != cudaStreamPerThread), else exactly the native call. Used by the per-particle
+// path and by the A2 batched driver's stage A. Fenced on entry (the stage reuses transformer1/devScalars and
+// allocator blocks this thread's earlier per-thread-stream work may still touch) and on exit (all later stages
+// run on the per-thread stream and read its results; nothing created on prepStream escapes the stage).
+template <class MlClass>
+inline void getFourierTransformsAndCtfsStaged(long int part_id,
+		OptimisationParamters &op,
+		SamplingParameters &sp,
+		MlOptimiser *baseMLO,
+		MlClass *accMLO,
+		AccPtrFactory ptrFactory,
+		int ibody = 0)
+{
+#ifdef _CUDA_ENABLED
+	if (accMLO->prepStream != cudaStreamPerThread)
+	{
+		HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
+		AccPtrFactory prepFactory(accMLO->allocator, accMLO->prepStream);
+		getFourierTransformsAndCtfs<MlClass>(part_id, op, sp, baseMLO, accMLO, prepFactory, ibody);
+		HANDLE_ERROR(cudaStreamSynchronize(accMLO->prepStream));
+		return;
+	}
+#endif
+	getFourierTransformsAndCtfs<MlClass>(part_id, op, sp, baseMLO, accMLO, ptrFactory, ibody);
 }
 
 // ----------------------------------------------------------------------------
@@ -3944,7 +3979,7 @@ if (thread_id == 0)
 baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_A);
 #endif
 		CTIC(timer,"getFourierTransformsAndCtfs");
-		ACC_STAGE(FT_CTF, getFourierTransformsAndCtfs<MlClass>(part_id, op, sp, baseMLO, myInstance, ptrFactory, ibody));
+		ACC_STAGE(FT_CTF, getFourierTransformsAndCtfsStaged<MlClass>(part_id, op, sp, baseMLO, myInstance, ptrFactory, ibody));
 		CTOC(timer,"getFourierTransformsAndCtfs");
 
 		// To deal with skipped alignments/rotations

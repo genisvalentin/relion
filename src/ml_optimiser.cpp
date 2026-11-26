@@ -3403,6 +3403,13 @@ void MlOptimiser::iterate()
         expectation();
         acc_ctf_cache::Job::end_expectation();
 		d4trace::flush(this, 0);  // D4 trace (RELION_D4_TRACE); no-op when off
+		if (d4r1::enabled())  // D4-R1 schedule rule (serial): decide for this update, act in the next updateAngularSampling
+		{
+			double s4 = 0., n4 = 0.;
+			d4r1::take(s4, n4);
+			const bool elig = do_auto_refine && !(iter == 1 && do_firstiter_cc) && mymodel.orientational_prior_mode == NOPRIOR;
+			if (d4r1::decide(iter, sampling.healpix_order, s4, n4, elig, verb > 0)) d4r1::setAdvanceIter(iter + 1);
+		}
 
 
         // Sjors & Shaoda Apr 2015
@@ -9899,6 +9906,15 @@ void MlOptimiser::updateAngularSampling(bool myverb)
             do_proceed_resolution = true;
             if (myverb) std::cout << " Auto-refine: D0 diagnostic: forcing sampling advance at iteration " << iter << std::endl;
         }
+        // testbed D4-R1 (RELION_D4_R1=1): the rule decided after update iter-1 (population mean comp_dir_mass < tau) that
+        // the global grid advances now; same mechanism as D0 (both native gates treated as satisfied, then the native
+        // step-down runs unchanged). Never set when the rule is off.
+        const bool d4r1_force = d4r1::forceAdvanceAt(iter);
+        if (d4r1_force)
+        {
+            do_proceed_resolution = true;
+            if (myverb) std::cout << " Auto-refine: D4R1: forcing sampling advance at iteration " << iter << std::endl;
+        }
         // D2 slice 2 (RELION_D2_SIGNAL_GATE=1): in the global phase, advance the grid when the half-map signal stops
         // improving, regardless of the pose-change statistic. Signal = interpolated gold-standard FSC 0.5 crossing (shell
         // index, i.e. 1/resolution) of the model from iteration iter-1. Advance when it does not exceed the best value
@@ -9946,7 +9962,7 @@ void MlOptimiser::updateAngularSampling(bool myverb)
             }
         }
         if (d2_signal) do_proceed_resolution = true;
-        const bool do_proceed_hidden_variables = (d2_signal || d0_force || auto_ignore_angle_changes || d1_ignore_hidden || nr_iter_wo_large_hidden_variable_changes >= MAX_NR_ITER_WO_LARGE_HIDDEN_VARIABLE_CHANGES);
+        const bool do_proceed_hidden_variables = (d2_signal || d0_force || d4r1_force || auto_ignore_angle_changes || d1_ignore_hidden || nr_iter_wo_large_hidden_variable_changes >= MAX_NR_ITER_WO_LARGE_HIDDEN_VARIABLE_CHANGES);
 
         // Only use a finer angular sampling if the angular accuracy is still above 75% of the estimated accuracy
         // If it is already below, nothing will change and eventually nr_iter_wo_resol_gain or nr_iter_wo_large_hidden_variable_changes will go above MAX_NR_ITER_WO_RESOL_GAIN

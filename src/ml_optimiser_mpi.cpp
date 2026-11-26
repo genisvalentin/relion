@@ -3940,6 +3940,30 @@ void MlOptimiserMpi::iterate()
 		expectation();
 		acc_ctf_cache::Job::end_expectation();
 		d4trace::flush(this, node->rank);  // D4 trace (RELION_D4_TRACE); no-op when off
+		if (d4r1::enabled())
+		{
+			// D4-R1 schedule rule: reduce sum/count of comp_dir_mass over all followers (both half-sets) to the leader, which
+			// decides; the decision is broadcast so every rank (and thus both halves) acts identically in the next
+			// updateAngularSampling. Followers own the sampling state, so the order and the global-search flag are reduced too.
+			double loc[2] = {0., 0.}, glob[2] = {0., 0.};
+			d4r1::take(loc[0], loc[1]);
+			int lint[2] = {-1, 0}, gint[2] = {-1, 0};
+			if (!node->isLeader())
+			{
+				lint[0] = sampling.healpix_order;
+				lint[1] = (mymodel.orientational_prior_mode == NOPRIOR) ? 1 : 0;
+			}
+			MPI_Reduce(loc, glob, 2, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
+			MPI_Reduce(lint, gint, 2, MPI_INT, MPI_MAX, 0, MPI_COMM_WORLD);
+			int adv = 0;
+			if (node->isLeader())
+			{
+				const bool elig = do_auto_refine && !(iter == 1 && do_firstiter_cc) && gint[1] == 1;
+				adv = d4r1::decide(iter, gint[0], glob[0], glob[1], elig, true);
+			}
+			MPI_Bcast(&adv, 1, MPI_INT, 0, MPI_COMM_WORLD);
+			if (adv) d4r1::setAdvanceIter(iter + 1);
+		}
 #ifdef DEBUG
 		std::cerr << " finished expectation..." << std::endl;
 #endif

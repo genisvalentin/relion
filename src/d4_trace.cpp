@@ -175,7 +175,7 @@ static double orDist(const SymOps &ops, const double E1[3][3], const double E2[3
 }
 
 void analyse(const std::vector<double> &or_mass, int nr_dir, int nr_psi, HealpixSampling &sampling,
-		const std::vector<int> &dir_map, const std::vector<int> &psi_map, Record &rec)
+		const std::vector<int> &dir_map, const std::vector<int> &psi_map, Record &rec, bool full)
 {
 	const SymOps ops(sampling);
 	auto sdir = [&](int d) { return dir_map.empty() ? d : dir_map[d]; };
@@ -219,6 +219,7 @@ void analyse(const std::vector<double> &or_mass, int nr_dir, int nr_psi, Healpix
 		}
 	}
 	rec.eff_dirs = exp(H);
+	if (!full) return;
 	// orientation level
 	size_t n = or_mass.size(), itop = 0;
 	for (size_t i = 1; i < n; i++) if (or_mass[i] > or_mass[itop]) itop = i;
@@ -296,4 +297,52 @@ void flush(MlOptimiser *mlo, int rank)
 	}
 	for (auto &b : r.bufs) b->clear();
 }
+}
+
+namespace d4r1
+{
+bool enabled()
+{
+	static const bool on = [] { const char *e = std::getenv("RELION_D4_R1"); return e != nullptr && e[0] == '1' && e[1] == 0; }();
+	return on;
+}
+
+double tau()
+{
+	static const double t = [] { const char *e = std::getenv("RELION_D4_R1_TAU"); return (e && e[0]) ? std::atof(e) : 0.002; }();
+	return t;
+}
+
+static std::mutex acc_m;
+static double acc_sum = 0., acc_n = 0.;
+static int advance_iter = -1;
+
+void add(double comp_dir_mass)
+{
+	std::lock_guard<std::mutex> g(acc_m);
+	acc_sum += comp_dir_mass;
+	acc_n += 1.;
+}
+
+void take(double &sum, double &count)
+{
+	std::lock_guard<std::mutex> g(acc_m);
+	sum = acc_sum; count = acc_n;
+	acc_sum = 0.; acc_n = 0.;
+}
+
+int decide(int iter, int order, double sum, double count, bool eligible, bool verb)
+{
+	const double mean = (count > 0.) ? sum / count : std::nan("");
+	const int adv = (eligible && iter >= 3 && count > 0. && mean < tau()) ? 1 : 0;
+	if (verb)
+	{
+		std::printf("D4R1 it=%d order=%d mean_comp=%.6g n=%.0f decision=%s\n", iter, order, mean, count, adv ? "advance" : "native");
+		std::fflush(stdout);
+	}
+	return adv;
+}
+
+void setAdvanceIter(int iter) { advance_iter = iter; }
+bool forceAdvanceAt(int iter) { return enabled() && advance_iter > 0 && iter == advance_iter; }
 }

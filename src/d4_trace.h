@@ -43,14 +43,39 @@ const std::string &dir();
 // Reduce a coarse weight array (already summed over classes and translations) of size nr_dir*nr_psi, indexed
 // [idir*nr_psi + ipsi], into the Record fields. dir_map/psi_map map local indices to sampling indices
 // (empty = identity). Symmetry-aware angular distances use sampling.R_repository/L_repository.
+// full = false: direction-level fields only (top_dir*, comp_dir*, far_dir_mass, eff_dirs, n_dirs_gt1e3); the
+// orientation-level fields are skipped (used by the D4-R1 rule when the CSV trace is off).
 void analyse(const std::vector<double> &or_mass, int nr_dir, int nr_psi, HealpixSampling &sampling,
-		const std::vector<int> &dir_map, const std::vector<int> &psi_map, Record &rec);
+		const std::vector<int> &dir_map, const std::vector<int> &psi_map, Record &rec, bool full = true);
 
 // Append a finished record to the calling thread's buffer.
 void push(const Record &rec);
 
 // Write and clear all buffers (controller thread, no expectation running). Writes nothing if no records.
 void flush(MlOptimiser *mlo, int rank);
+}
+
+// D4-R1 schedule rule (opt-in RELION_D4_R1=1; unset/other = native schedule, no extra work).
+// Auto-refine global searches, from update u >= 3 (never the --firstiter_cc iteration): if the population mean of
+// comp_dir_mass (d4trace::Record, coarse pass-1 posterior, before significance truncation) over all particles of both
+// half-sets of update u is < tau (RELION_D4_R1_TAU, default 0.002), the native grid advance is forced in
+// updateAngularSampling at the start of update u+1 (exactly as RELION_D0_FORCE_ADVANCE_ITER does). Otherwise the
+// native rules decide. The decision is made once (MPI: leader, after reducing sum/count over all followers) and
+// broadcast, so it is identical for both halves.
+namespace d4r1
+{
+bool enabled();
+double tau();
+// Per-particle accumulation (worker threads; mutex-protected).
+void add(double comp_dir_mass);
+// Read and reset this process's accumulators (controller thread, workers joined).
+void take(double &sum, double &count);
+// Decide for update `iter` (global sum/count over all particles, `order` = healpix order of that update,
+// `eligible` = auto-refine and not the CC iteration). Prints the D4R1 log line if `verb`. Returns 1 = advance.
+int decide(int iter, int order, double sum, double count, bool eligible, bool verb);
+// Record a decision: the forced advance happens in updateAngularSampling of iteration `iter`.
+void setAdvanceIter(int iter);
+bool forceAdvanceAt(int iter);
 }
 
 #endif

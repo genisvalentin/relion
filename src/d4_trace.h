@@ -82,8 +82,11 @@ void setDeviceDrain(double (*drain)());
 // Read and reset this process's accumulators (controller thread, workers joined).
 void take(double &sum, double &count);
 // Decide for update `iter` (global sum/count over all particles, `order` = healpix order of that update,
-// `eligible` = auto-refine and not the CC iteration). Prints the D4R1 log line if `verb`. Returns 1 = advance.
-int decide(int iter, int order, double sum, double count, bool eligible, bool verb);
+// `eligible` = auto-refine, global search and not the CC iteration, `local_order` = auto_local_healpix_order).
+// Returns 1 = advance only if the statistic is below tau AND order+1 < local_order (the forced step stays a global
+// search); if the statistic is below tau but the next order would be local, returns 0 with decision
+// native_local_guard (native rules decide). Prints the D4R1 log line (advance | native | native_local_guard) if `verb`.
+int decide(int iter, int order, double sum, double count, bool eligible, int local_order, bool verb);
 // Record a decision: the forced advance happens in updateAngularSampling of iteration `iter`.
 void setAdvanceIter(int iter);
 bool forceAdvanceAt(int iter);

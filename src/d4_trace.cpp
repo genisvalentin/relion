@@ -387,15 +387,19 @@ void take(double &sum, double &count)
 	if (device_drain) sum += device_drain();
 }
 
-int decide(int iter, int order, double sum, double count, bool eligible, bool verb)
+int decide(int iter, int order, double sum, double count, bool eligible, int local_order, bool verb)
 {
 	const double mean = (count > 0.) ? sum / count : std::nan("");
-	const int adv = (eligible && iter >= 3 && count > 0. && mean < tau()) ? 1 : 0;
+	const bool below = (eligible && iter >= 3 && count > 0. && mean < tau());
+	// R1 only advances the GLOBAL grid: the forced next order must stay below auto_local_healpix_order. If the next
+	// step would enter local searches, R1 does nothing and RELION's native rules decide (as if R1 were off).
+	const bool global_next = (order >= 0 && order + 1 < local_order);
+	const int adv = (below && global_next) ? 1 : 0;
+	const char *dec = adv ? "advance" : (below ? "native_local_guard" : "native");
 	if (verb)
 	{
-		std::printf("D4R1 it=%d order=%d mean_comp=%.6g n=%.0f decision=%s\n", iter, order, mean, count, adv ? "advance" : "native");
+		std::printf("D4R1 it=%d order=%d mean_comp=%.6g n=%.0f local_order=%d decision=%s\n", iter, order, mean, count, local_order, dec);
 		std::fflush(stdout);
-
 	}
 	return adv;
 }

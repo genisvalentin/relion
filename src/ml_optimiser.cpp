@@ -3409,7 +3409,7 @@ void MlOptimiser::iterate()
 			d4r1::take(s4, n4);
 			d4r1::reportCheck(iter, 0);
 			const bool elig = do_auto_refine && !(iter == 1 && do_firstiter_cc) && mymodel.orientational_prior_mode == NOPRIOR;
-			if (d4r1::decide(iter, sampling.healpix_order, s4, n4, elig, verb > 0)) d4r1::setAdvanceIter(iter + 1);
+			if (d4r1::decide(iter, sampling.healpix_order, s4, n4, elig, autosampling_hporder_local_searches, verb > 0)) d4r1::setAdvanceIter(iter + 1);
 		}
 
 
@@ -9910,11 +9910,22 @@ void MlOptimiser::updateAngularSampling(bool myverb)
         // testbed D4-R1 (RELION_D4_R1=1): the rule decided after update iter-1 (population mean comp_dir_mass < tau) that
         // the global grid advances now; same mechanism as D0 (both native gates treated as satisfied, then the native
         // step-down runs unchanged). Never set when the rule is off.
-        const bool d4r1_force = d4r1::forceAdvanceAt(iter);
+        // Guard (second line of defence after d4r1::decide): R1 may only force a GLOBAL-to-GLOBAL step, i.e. the current
+        // sampling is a global search and the next order stays below auto_local_healpix_order. Otherwise the request is
+        // dropped and the native gates decide unchanged (as if R1 were off).
+        const bool d4r1_req = d4r1::forceAdvanceAt(iter);
+        const bool d4r1_force = d4r1_req && mymodel.ref_dim == 3 && mymodel.orientational_prior_mode == NOPRIOR &&
+                                sampling.healpix_order + 1 < autosampling_hporder_local_searches;
+        const int d4r1_order_before = sampling.healpix_order;
+        if (d4r1_req && !d4r1_force && myverb)
+            std::cout << " Auto-refine: D4R1: forced advance at iteration " << iter << " suppressed (order " << sampling.healpix_order
+                      << " + 1 would reach auto_local_healpix_order " << autosampling_hporder_local_searches << " or not global); native rules decide" << std::endl;
         if (d4r1_force)
         {
             do_proceed_resolution = true;
-            if (myverb) std::cout << " Auto-refine: D4R1: forcing sampling advance at iteration " << iter << std::endl;
+            if (myverb) std::cout << " Auto-refine: D4R1: forcing global sampling advance at iteration " << iter << " (order "
+                                  << sampling.healpix_order << " -> " << sampling.healpix_order + 1 << ", auto_local_healpix_order "
+                                  << autosampling_hporder_local_searches << ")" << std::endl;
         }
         // D2 slice 2 (RELION_D2_SIGNAL_GATE=1): in the global phase, advance the grid when the half-map signal stops
         // improving, regardless of the pose-change statistic. Signal = interpolated gold-standard FSC 0.5 crossing (shell
@@ -10115,6 +10126,17 @@ void MlOptimiser::updateAngularSampling(bool myverb)
                         mymodel.sigma2_rot = getHelicalSigma2Rot(helical_rise_initial, helical_twist_initial, sampling.helical_offset_step, new_rottilt_step, mymodel.sigma2_rot);
                 }
             }
+        }
+
+        // D4-R1 assertion: a forced advance must never have entered local searches (prior mode / sigma priors untouched).
+        if (d4r1_force)
+        {
+            const bool d4r1_still_global = (mymodel.orientational_prior_mode == NOPRIOR &&
+                                            sampling.healpix_order < autosampling_hporder_local_searches);
+            if (myverb) std::cout << " Auto-refine: D4R1: post-advance check: order " << d4r1_order_before << " -> " << sampling.healpix_order
+                                  << ", local searches= " << (d4r1_still_global ? "false (OK)" : "TRUE (VIOLATION)") << std::endl;
+            if (!d4r1_still_global)
+                REPORT_ERROR("MlOptimiser::updateAngularSampling: D4-R1 BUG: a forced advance entered local searches");
         }
 
         // Print to screen

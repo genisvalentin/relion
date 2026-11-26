@@ -3960,7 +3960,7 @@ void MlOptimiserMpi::iterate()
 			if (node->isLeader())
 			{
 				const bool elig = do_auto_refine && !(iter == 1 && do_firstiter_cc) && gint[1] == 1;
-				adv = d4r1::decide(iter, gint[0], glob[0], glob[1], elig, true);
+				adv = d4r1::decide(iter, gint[0], glob[0], glob[1], elig, autosampling_hporder_local_searches, true);
 			}
 			MPI_Bcast(&adv, 1, MPI_INT, 0, MPI_COMM_WORLD);
 			if (adv) d4r1::setAdvanceIter(iter + 1);

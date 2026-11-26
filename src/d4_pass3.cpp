@@ -28,6 +28,15 @@ int fromIter()
 	return k;
 }
 
+bool allowNonAuto()
+{
+	static const bool on = [] {
+		const char *e = getenv("RELION_D4_PASS3_ALLOW_NONAUTO");
+		return e != nullptr && e[0] != '\0' && strcmp(e, "0") != 0;
+	}();
+	return on;
+}
+
 void add(long parents, long children, long leaves, long sig2, double us)
 {
 	std::lock_guard<std::mutex> lk(g_mutex);

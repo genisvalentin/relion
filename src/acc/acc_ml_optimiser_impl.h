@@ -3945,7 +3945,7 @@ inline bool d4p3Eligible(MlClass *inst, SamplingParameters &sp)
 #ifdef _CUDA_ENABLED
 	if (!d4p3::requested()) return false;
 	MlOptimiser *b = inst->baseMLO;
-	return b->iter >= d4p3::fromIter() && b->do_auto_refine && b->adaptive_oversampling > 0 &&
+	return b->iter >= d4p3::fromIter() && (b->do_auto_refine || d4p3::allowNonAuto()) && b->adaptive_oversampling > 0 &&
 			b->mymodel.orientational_prior_mode == NOPRIOR &&
 			!((b->iter == 1 && b->do_firstiter_cc) || b->do_always_cc) && !b->do_join_random_halves &&
 			b->mymodel.nr_bodies == 1 && sp.nr_images == 1 && !b->do_skip_align && !b->do_skip_rotate &&

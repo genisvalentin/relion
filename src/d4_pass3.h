@@ -30,6 +30,8 @@ namespace d4p3
 bool requested();
 // RELION_D4_PASS3_FROM (default 1, cached).
 int fromIter();
+// RELION_D4_PASS3_ALLOW_NONAUTO=1: test-only, also engage in non-auto-refine global runs (L2 regimes such as G3).
+bool allowNonAuto();
 
 // Per-expectation counters (process-wide, thread safe). Index: 0 particles, 1 parents, 2 children (orientations),
 // 3 leaves (child x translation samples), 4 significant pass-2 samples, 5 pass-3 host microseconds (summed over

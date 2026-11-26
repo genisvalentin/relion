@@ -29,13 +29,14 @@ ap.add_argument('--harness', default='/opt/relion-opt-tools/testbed/src/wt/HARNE
 a = ap.parse_args()
 sys.path.insert(0, a.harness)
 from d2s4_shadow import euler, sym_ops, ang_dist  # noqa: E402
-from d4_trace import read_particles  # noqa: E402
 
 ops = sym_ops(a.sym)
 NUM = None
 
 
 def load_trace(d):
+    """Rows keyed by part_id (= row of run_itNNN_data.star). image_name is '?' in MPI followers (their MDimg has no
+    rlnImageName); the join is validated by the final-pose cross-check against data.star."""
     by_it = {}
     for f in sorted(glob.glob(f'{d}/d4_it*_rank*.csv')):
         it = int(re.search(r'_it(\d+)_', f).group(1))
@@ -43,12 +44,27 @@ def load_trace(d):
         by_it.setdefault(it, []).extend(rows)
     out = {}
     for it, rows in by_it.items():
-        names = np.array([r['image_name'] for r in rows])
         cols = [c for c in rows[0] if c != 'image_name']
         dat = {c: np.array([float(r[c]) for r in rows]) for c in cols}
-        o = np.argsort(names)
-        assert len(set(names)) == len(names), f'duplicate particles in it{it}'
-        out[it] = {'name': names[o], **{c: v[o] for c, v in dat.items()}}
+        pid = dat['part_id'].astype(np.int64)
+        assert len(set(pid)) == len(pid), f'duplicate particles in it{it}'
+        o = np.argsort(pid)
+        out[it] = {'pid': pid[o], **{c: v[o] for c, v in dat.items()}}
+    return out
+
+
+def read_rows(path):
+    """data_particles in file order (row index = Experiment part_id)."""
+    txt = open(path).read()
+    blk = txt[txt.index('data_particles'):]
+    lines = blk.splitlines()
+    cols = [l.split()[0] for l in lines if l.startswith('_rln')]
+    rows = [l.split() for l in lines if l.strip() and not l.startswith(('_', 'loop_', 'data_', '#'))]
+    rows = [r for r in rows if len(r) == len(cols)]
+    ix = {c: i for i, c in enumerate(cols)}
+    out = {'name': np.array([r[ix['_rlnImageName']] for r in rows])}
+    for c in ('AngleRot', 'AngleTilt', 'AnglePsi', 'NrOfSignificantSamples', 'RandomSubset'):
+        out[c] = np.array([float(r[ix['_rln' + c]]) for r in rows])
     return out
 
 
@@ -85,20 +101,19 @@ its = sorted(T)
 R = Path(a.run)
 P = {}
 for it in its:
-    p = read_particles(R / f'run_it{it:03d}_data.star')
+    p = read_rows(R / f'run_it{it:03d}_data.star')
     P[it] = p
 res = {'trace_dir': a.trace, 'run_dir': a.run, 'sym': a.sym, 'iters_traced': its, 'checks': {}, 'Q1': [], 'Q2': [], 'Q3': []}
 
 # join + cross-check trace final pose vs data.star
 for it in its:
     t, p = T[it], P[it]
-    idx = np.searchsorted(p['name'], t['name'])
-    ok = (idx < len(p['name'])) & (p['name'][np.minimum(idx, len(p['name']) - 1)] == t['name'])
-    assert ok.all(), f'it{it}: {np.sum(~ok)} trace particles not in data.star'
+    idx = t['pid']
+    assert idx.max() < len(p['name']), f'it{it}: part_id beyond data.star'
     t['_row'] = idx
     dd = ang_dist(euler(t['final_rot'], t['final_tilt'], t['final_psi']),
                   euler(p['AngleRot'][idx], p['AngleTilt'][idx], p['AnglePsi'][idx]), [np.eye(3)])
-    res['checks'][it] = {'n_trace': int(len(t['name'])), 'n_star': int(len(p['name'])),
+    res['checks'][it] = {'half_match': float(np.mean(t['half'] == p['RandomSubset'][idx])), 'n_trace': int(len(t['pid'])), 'n_star': int(len(p['name'])),
                          'pose_match_lt_0.01deg': float(np.mean(dd < 0.01)), 'pose_max_diff_deg': float(np.nanmax(dd)),
                          'nsig_match': float(np.mean(t['final_nsig'] == p['NrOfSignificantSamples'][idx])),
                          'cc': int(t['cc'].max()), 'nr_dir': int(np.median(t['nr_dir'])), 'nr_psi': int(np.median(t['nr_psi'])),
@@ -106,11 +121,11 @@ for it in its:
 
 # Q1
 preds = ['comp_dir_mass', 'one_minus_top', 'eff_dirs', 'far_dir_mass', 'comp_or_mass']
-pooled = {k: [] for k in preds}; pooled_lab = []
+POOL = []
 for u in its:
     if u + 1 not in T: continue
     t0, t1 = T[u], T[u + 1]
-    if not (len(t0['name']) == len(t1['name']) and (t0['name'] == t1['name']).all()): raise SystemExit('particle sets differ')
+    if not (len(t0['pid']) == len(t1['pid']) and (t0['pid'] == t1['pid']).all()): raise SystemExit('particle sets differ')
     p0, p1 = P[u], P[u + 1]
     i0, i1 = t0['_row'], t1['_row']
     dth = ang_dist(euler(p1['AngleRot'][i1], p1['AngleTilt'][i1], p1['AnglePsi'][i1]),
@@ -134,9 +149,7 @@ for u in its:
                          'near_comp_lt15_shuffled_null': float(np.mean(dn < 15)),
                          'median_dist_to_comp_deg': float(np.median(d))}
     res['Q1'].append(row)
-    if row['jump_rate'] >= 0.02:
-        for k in preds: pooled[k].append(sc[k])
-        pooled_lab.append(jump)
+    POOL.append({**sc, 'jump': jump})
 
 # Q2 + Q3
 for u in its:
@@ -154,20 +167,31 @@ for u in its:
                       'mean_store_ms': float(t['t_store_us'][m].mean() / 1e3) if m.any() else None,
                       'mean_trace_ms': float(t['t_trace_us'].mean() / 1e3)})
 
-qual = [r for r in res['Q1'] if r['jump_rate'] >= 0.02]
-pooled_auc = {k: auroc(np.concatenate(pooled[k]), np.concatenate(pooled_lab)) for k in preds} if qual else {}
-verdict = ('modes' if all(r['auroc']['comp_dir_mass'] >= 0.7 for r in qual) else 'grid noise') if qual else 'undetermined (no pair with jump rate >= 2%)'
-res['gate'] = {'qualifying_pairs': [f"{r['u']}->{r['u1']}" for r in qual],
-               'auroc_comp_dir_mass': {f"{r['u']}->{r['u1']}": r['auroc']['comp_dir_mass'] for r in qual},
-               'pooled_auroc': pooled_auc, 'verdict': verdict}
+qual_all = [r for r in res['Q1'] if r['jump_rate'] >= 0.02]
+# A pair whose update u is a cross-correlation iteration (--firstiter_cc) has 0/1 coarse weights: comp_dir_mass is
+# identically 0, so the predictor does not exist there (AUROC = 0.5 by construction). Reported both ways.
+for r in res['Q1']: r['u_is_cc'] = bool(T[r['u']]['cc'].max() > 0)
+qual = [r for r in qual_all if not r['u_is_cc']]
+def pooled_of(rows):
+    if not rows: return {}
+    idx = [res['Q1'].index(r) for r in rows]
+    return {k: auroc(np.concatenate([POOL[i][k] for i in idx]), np.concatenate([POOL[i]['jump'] for i in idx])) for k in preds}
+verdict_lit = ('modes' if all(r['auroc']['comp_dir_mass'] >= 0.7 for r in qual_all) else 'grid noise') if qual_all else 'undetermined'
+verdict = ('modes' if all(r['auroc']['comp_dir_mass'] >= 0.7 for r in qual) else 'grid noise') if qual else 'undetermined (no evaluable pair with jump rate >= 2%)'
+pooled_auc = pooled_of(qual)
+res['gate'] = {'qualifying_pairs_literal': [f"{r['u']}->{r['u1']}" for r in qual_all],
+               'verdict_literal_incl_cc_pair': verdict_lit,
+               'qualifying_pairs_evaluable': [f"{r['u']}->{r['u1']}" for r in qual],
+               'auroc_comp_dir_mass': {f"{r['u']}->{r['u1']}": r['auroc']['comp_dir_mass'] for r in qual_all},
+               'pooled_auroc_evaluable': pooled_auc, 'verdict': verdict}
 Path(a.out + '.json').write_text(json.dumps(res, indent=1))
 
 f3 = lambda x: '—' if x is None or (isinstance(x, float) and np.isnan(x)) else f'{x:.3f}'
 L = ['# D4 step 1 — posterior-mode trace analysis', '', f'trace `{a.trace}`, run `{a.run}`, sym {a.sym}. Script `tests/d4_modes.py` (predeclared questions in its docstring).', '',
      '## Join checks (trace final pose vs run_itNNN_data.star)', '',
-     '| it | n trace | n star | cc | nr_dir × nr_psi × nr_trans | pose match (<0.01°) | max Δ (°) | nsig match | A2 path frac |', '|---|---|---|---|---|---|---|---|---|']
+     '| it | n trace | n star | cc | nr_dir × nr_psi × nr_trans | pose match (<0.01°) | max Δ (°) | nsig match | half match | A2 path frac |', '|---|---|---|---|---|---|---|---|---|---|']
 for it, c in res['checks'].items():
-    L.append(f"| {it} | {c['n_trace']} | {c['n_star']} | {c['cc']} | {c['nr_dir']}×{c['nr_psi']}×{c['nr_trans']} | {c['pose_match_lt_0.01deg']:.4f} | {c['pose_max_diff_deg']:.3g} | {c['nsig_match']:.4f} | {c['path_A2_frac']:.2f} |")
+    L.append(f"| {it} | {c['n_trace']} | {c['n_star']} | {c['cc']} | {c['nr_dir']}×{c['nr_psi']}×{c['nr_trans']} | {c['pose_match_lt_0.01deg']:.4f} | {c['pose_max_diff_deg']:.3g} | {c['nsig_match']:.4f} | {c['half_match']:.4f} | {c['path_A2_frac']:.2f} |")
 L += ['', '## Q1 — competing-mode mass at u vs jump (>30°) at u+1', '',
       '| u→u+1 | n | jumps | jump rate | AUROC comp_dir_mass | AUROC 1−top | AUROC eff_dirs | AUROC far_dir_mass | AUROC comp_or_mass | jumpers near comp dir (<15°) | shuffled null | median dist to comp (°) |',
       '|---|---|---|---|---|---|---|---|---|---|---|---|']
@@ -187,8 +211,13 @@ L += ['', '## Q3 — pass-2 share of per-particle E-step (host wall, trace overh
       '| u | n timed | pass2 / (pass1+pass2) | mean pass1 (ms) | mean pass2 (ms) | mean FT/CTF (ms) | mean storeWS (ms) | mean trace overhead (ms) |', '|---|---|---|---|---|---|---|---|']
 for r in res['Q3']:
     L.append(f"| {r['u']} | {r['n_timed']} | {f3(r['pass2_share'])} | {f3(r['mean_pass1_ms'])} | {f3(r['mean_pass2_ms'])} | {f3(r['mean_ft_ms'])} | {f3(r['mean_store_ms'])} | {f3(r['mean_trace_ms'])} |")
-L += ['', '## Gate', '', f"Qualifying pairs (jump rate ≥ 2%): {', '.join(res['gate']['qualifying_pairs']) or 'none'}; AUROC(comp_dir_mass): "
-      + ', '.join(f'{k} {v:.3f}' for k, v in res['gate']['auroc_comp_dir_mass'].items()) + '. Pooled AUROC over qualifying pairs: '
-      + ', '.join(f'{k} {v:.3f}' for k, v in pooled_auc.items()) + '.', '', f"**Verdict (predeclared rule: AUROC ≥ 0.7 on every qualifying pair): {verdict}**", '']
+g = res['gate']
+L += ['', '## Gate', '',
+      f"Pairs with jump rate ≥ 2%: {', '.join(g['qualifying_pairs_literal']) or 'none'}; AUROC(comp_dir_mass): "
+      + ', '.join(f'{k} {v:.3f}' for k, v in g['auroc_comp_dir_mass'].items()) + '.',
+      f"- Literal rule over all of them: **{g['verdict_literal_incl_cc_pair']}** — but update 1 is the --firstiter_cc iteration (0/1 coarse weights, comp_dir_mass ≡ 0), so its pair cannot test the predictor.",
+      f"- Evaluable pairs (u not a CC iteration): {', '.join(g['qualifying_pairs_evaluable']) or 'none'}; pooled AUROC: "
+      + ', '.join(f'{k} {v:.3f}' for k, v in g['pooled_auroc_evaluable'].items()) + '.', '',
+      f"**Verdict on evaluable pairs (AUROC ≥ 0.7 on every pair with jump rate ≥ 2%): {g['verdict']}**", '']
 Path(a.out + '.md').write_text('\n'.join(L))
 print('\n'.join(L))

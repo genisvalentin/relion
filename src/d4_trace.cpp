@@ -174,6 +174,29 @@ static double orDist(const SymOps &ops, const double E1[3][3], const double E2[3
 	return best;
 }
 
+int buildDirTable(HealpixSampling &sampling, const std::vector<int> &dir_map, int nr_dir, std::vector<double> &v,
+		std::vector<double> &u)
+{
+	const SymOps ops(sampling);
+	const int nsym = (int)ops.R.size();
+	v.assign((size_t)nr_dir * 3, 0.);
+	u.assign((size_t)nsym * nr_dir * 3, 0.);
+	double E[3][3], Ep[3][3];
+	for (int d = 0; d < nr_dir; d++)
+	{
+		RFLOAT r, t;
+		sampling.getDirection(dir_map.empty() ? d : dir_map[d], r, t);
+		euler((double)r, (double)t, 0., E);
+		for (int k = 0; k < 3; k++) v[(size_t)d * 3 + k] = E[2][k];
+		for (int j = 0; j < nsym; j++)
+		{
+			ops.apply(j, E, Ep);
+			for (int k = 0; k < 3; k++) u[((size_t)j * nr_dir + d) * 3 + k] = Ep[2][k];
+		}
+	}
+	return nsym;
+}
+
 void analyse(const std::vector<double> &or_mass, int nr_dir, int nr_psi, HealpixSampling &sampling,
 		const std::vector<int> &dir_map, const std::vector<int> &psi_map, Record &rec, bool full)
 {
@@ -314,7 +337,25 @@ double tau()
 }
 
 static std::mutex acc_m;
-static double acc_sum = 0., acc_n = 0.;
+static double acc_sum = 0., acc_n = 0., acc_maxdiff = -1.;
+
+bool checkMode()
+{
+	static const bool on = [] { const char *e = std::getenv("RELION_D4_R1_CHECK"); return e != nullptr && e[0] == '1'; }();
+	return on;
+}
+
+bool forceHost()
+{
+	static const bool on = [] { const char *e = std::getenv("RELION_D4_R1_HOST"); return e != nullptr && e[0] == '1'; }();
+	return on;
+}
+
+void addCheck(double abs_diff)
+{
+	std::lock_guard<std::mutex> g(acc_m);
+	acc_maxdiff = std::max(acc_maxdiff, abs_diff);
+}
 static int advance_iter = -1;
 
 void add(double comp_dir_mass)
@@ -339,8 +380,18 @@ int decide(int iter, int order, double sum, double count, bool eligible, bool ve
 	{
 		std::printf("D4R1 it=%d order=%d mean_comp=%.6g n=%.0f decision=%s\n", iter, order, mean, count, adv ? "advance" : "native");
 		std::fflush(stdout);
+
 	}
 	return adv;
+}
+
+void reportCheck(int iter, int rank)
+{
+	if (!checkMode()) return;
+	double md;
+	{ std::lock_guard<std::mutex> g(acc_m); md = acc_maxdiff; acc_maxdiff = -1.; }
+	if (md >= 0.)
+		std::fprintf(stderr, "D4R1_CHECK it=%d rank=%d max_abs_diff_device_vs_host=%.3g\n", iter, rank, md);
 }
 
 void setAdvanceIter(int iter) { advance_iter = iter; }

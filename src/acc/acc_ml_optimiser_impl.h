@@ -1,6 +1,7 @@
 #ifdef _CUDA_ENABLED
 #include "src/acc/cuda/cuda_kernels/diff2_coarse_tiled.cuh"
 #include "src/acc/cuda/cuda_sigfinal.cuh"
+#include "src/acc/cuda/d4r1_device.cuh"
 #endif
 #include "src/acc/acc_stage_timer.h"
 #include "src/acc/acc_ctf_cache_job.h"
@@ -3895,7 +3896,7 @@ inline bool d4Active(MlClass *inst)
 // (class, direction, psi, translation); significance only reads it.
 template <class MlClass>
 void d4RecordCoarse(MlClass *inst, OptimisationParamters &op, SamplingParameters &sp, AccPtr<XFLOAT> &Mweight,
-		int thread_id, int path, d4trace::Record &rec)
+		int thread_id, int path, d4trace::Record &rec, AccPtrFactory ptrFactory)
 {
 #ifdef _CUDA_ENABLED
 	MlOptimiser *b = inst->baseMLO;
@@ -3905,8 +3906,52 @@ void d4RecordCoarse(MlClass *inst, OptimisationParamters &op, SamplingParameters
 	rec.nsig_coarse = DIRECT_A2D_ELEM(b->exp_metadata, op.metadata_offset, METADATA_NR_SIGN);
 	const size_t per_class = (size_t)sp.nr_dir * sp.nr_psi * sp.nr_trans;
 	const size_t offset = per_class * sp.iclass_min, len = per_class * rec.nr_classes;
-	std::vector<XFLOAT> h(len);
 	cudaStream_t st = Mweight.getStream();
+	const bool r1 = d4r1::enabled() && !rec.cc;
+	// D4-R1 production path (CSV trace off): device reduction, one double copied back. Host path below stays the
+	// reference (RELION_D4_R1_HOST=1, trace on, or table allocation failure).
+	if (r1 && !d4trace::enabled() && !d4r1::forceHost())
+	{
+		const d4r1dev::Table *tab = d4r1dev::getTable(b->sampling, op.pointer_dir_nonzeroprior, sp.nr_dir);
+		if (tab)
+		{
+			AccPtr<double> buf = ptrFactory.make<double>((size_t)sp.nr_dir + 2, st);
+			buf.deviceAlloc();
+			double *dbuf = ~buf;
+			d4r1dev::dirMassKernel<XFLOAT><<<sp.nr_dir, d4r1dev::kThreads, 0, st>>>(&(~Mweight)[offset], rec.nr_classes,
+					per_class, sp.nr_psi * sp.nr_trans, dbuf + 2);
+			d4r1dev::compKernel<<<1, d4r1dev::kThreads, 0, st>>>(dbuf + 2, sp.nr_dir, tab->dv, tab->du, tab->nsym, dbuf);
+			LAUNCH_HANDLE_ERROR(cudaGetLastError());
+			double comp = 0.;
+			DEBUG_HANDLE_ERROR(cudaMemcpyAsync(&comp, dbuf, sizeof(double), cudaMemcpyDeviceToHost, st));
+			DEBUG_HANDLE_ERROR(cudaStreamSynchronize(st));
+			rec.comp_dir_mass = comp;
+			if (d4r1::checkMode())
+			{
+				d4trace::Record hr = rec;
+				hr.comp_dir_mass = 0.;
+				std::vector<XFLOAT> h(len);
+				DEBUG_HANDLE_ERROR(cudaMemcpyAsync(h.data(), &(~Mweight)[offset], len * sizeof(XFLOAT), cudaMemcpyDeviceToHost, st));
+				DEBUG_HANDLE_ERROR(cudaStreamSynchronize(st));
+				const size_t nor = (size_t)sp.nr_dir * sp.nr_psi;
+				std::vector<double> om(nor, 0.);
+				for (int c = 0; c < rec.nr_classes; c++)
+					for (size_t o = 0; o < nor; o++)
+					{
+						const XFLOAT *w = &h[c * per_class + o * sp.nr_trans];
+						double acc = 0;
+						for (int t = 0; t < sp.nr_trans; t++)
+							if (w[t] > (XFLOAT)0 && std::isfinite((double)w[t])) acc += (double)w[t];
+						om[o] += acc;
+					}
+				d4trace::analyse(om, sp.nr_dir, sp.nr_psi, b->sampling, op.pointer_dir_nonzeroprior, op.pointer_psi_nonzeroprior, hr, false);
+				d4r1::addCheck(fabs(hr.comp_dir_mass - comp));
+			}
+			d4r1::add(comp);
+			return;
+		}
+	}
+	std::vector<XFLOAT> h(len);
 	DEBUG_HANDLE_ERROR(cudaMemcpyAsync(h.data(), &(~Mweight)[offset], len * sizeof(XFLOAT), cudaMemcpyDeviceToHost, st));
 	DEBUG_HANDLE_ERROR(cudaStreamSynchronize(st));
 	const size_t nor = (size_t)sp.nr_dir * sp.nr_psi;
@@ -3923,7 +3968,7 @@ void d4RecordCoarse(MlClass *inst, OptimisationParamters &op, SamplingParameters
 	d4trace::analyse(om, sp.nr_dir, sp.nr_psi, b->sampling, op.pointer_dir_nonzeroprior, op.pointer_psi_nonzeroprior, rec,
 			d4trace::enabled());
 	// D4-R1: every particle counts (comp_dir_mass = 0 if it has no competing direction or no coarse mass)
-	if (d4r1::enabled() && !rec.cc)
+	if (r1)
 		d4r1::add(rec.comp_dir_mass);
 #endif
 }
@@ -4140,7 +4185,7 @@ baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_B);
 				{
 					const double t1 = d4NowUs();
 					d4rec.t_pass1_us = t1 - d4t;
-					d4RecordCoarse<MlClass>(myInstance, op, sp, Mweight, thread_id, 0, d4rec);
+					d4RecordCoarse<MlClass>(myInstance, op, sp, Mweight, thread_id, 0, d4rec, ptrFactory);
 					d4rec.t_trace_us = d4NowUs() - t1;
 				}
 			}

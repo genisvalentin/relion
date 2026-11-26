@@ -3407,6 +3407,7 @@ void MlOptimiser::iterate()
 		{
 			double s4 = 0., n4 = 0.;
 			d4r1::take(s4, n4);
+			d4r1::reportCheck(iter, 0);
 			const bool elig = do_auto_refine && !(iter == 1 && do_firstiter_cc) && mymodel.orientational_prior_mode == NOPRIOR;
 			if (d4r1::decide(iter, sampling.healpix_order, s4, n4, elig, verb > 0)) d4r1::setAdvanceIter(iter + 1);
 		}

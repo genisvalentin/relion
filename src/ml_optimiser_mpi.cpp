@@ -3947,6 +3947,7 @@ void MlOptimiserMpi::iterate()
 			// updateAngularSampling. Followers own the sampling state, so the order and the global-search flag are reduced too.
 			double loc[2] = {0., 0.}, glob[2] = {0., 0.};
 			d4r1::take(loc[0], loc[1]);
+			d4r1::reportCheck(iter, node->rank);
 			int lint[2] = {-1, 0}, gint[2] = {-1, 0};
 			if (!node->isLeader())
 			{

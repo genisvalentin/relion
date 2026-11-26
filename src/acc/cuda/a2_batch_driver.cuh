@@ -979,7 +979,7 @@ void stageC(MlClass *myInstance, Member &m, int thread_id, AccPtrFactory ptrFact
 	if (d4on)
 	{
 		const double t1 = d4NowUs();
-		d4RecordCoarse<MlClass>(myInstance, op, sp, m.Mweight, thread_id, 1, d4rec);
+		d4RecordCoarse<MlClass>(myInstance, op, sp, m.Mweight, thread_id, 1, d4rec, ptrFactory);
 		d4rec.t_trace_us = d4NowUs() - t1;
 	}
 	m.Mweight.freeDeviceIfSet();

@@ -48,6 +48,12 @@ const std::string &dir();
 void analyse(const std::vector<double> &or_mass, int nr_dir, int nr_psi, HealpixSampling &sampling,
 		const std::vector<int> &dir_map, const std::vector<int> &psi_map, Record &rec, bool full = true);
 
+// Direction table for the device-side D4-R1 reduction (same geometry as analyse): for local direction d (sampling
+// index dir_map[d], identity if empty), v[3d..3d+2] = row 2 of Euler(rot, tilt, 0) and, for every symmetry operator j,
+// u[(j*nr_dir + d)*3 ..] = row 2 of L_j Euler(rot, tilt, 0) R_j. Returns nsym.
+int buildDirTable(HealpixSampling &sampling, const std::vector<int> &dir_map, int nr_dir, std::vector<double> &v,
+		std::vector<double> &u);
+
 // Append a finished record to the calling thread's buffer.
 void push(const Record &rec);
 
@@ -76,6 +82,13 @@ int decide(int iter, int order, double sum, double count, bool eligible, bool ve
 // Record a decision: the forced advance happens in updateAngularSampling of iteration `iter`.
 void setAdvanceIter(int iter);
 bool forceAdvanceAt(int iter);
+// Validation mode RELION_D4_R1_CHECK=1: the device statistic is also computed on the host path and the largest
+// absolute difference is reported in the D4R1 log line (untimed; off by default).
+bool checkMode();
+void addCheck(double abs_diff);
+void reportCheck(int iter, int rank);  // prints D4R1_CHECK to stderr (check mode only)
+// RELION_D4_R1_HOST=1 forces the original host path (full coarse-weight copy) instead of the device reduction.
+bool forceHost();
 }
 
 #endif

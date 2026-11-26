@@ -47,6 +47,7 @@
 #include "src/macros.h"
 #include "src/error.h"
 #include "src/ml_optimiser.h"
+#include "src/d4_exact_ckpt.h"
 #ifdef _CUDA_ENABLED
     #include "src/acc/cuda/cuda_ml_optimiser.h"
     #ifdef CUDA_PROFILING
@@ -1380,6 +1381,19 @@ void MlOptimiser::read(FileName fn_in, int rank, bool do_prevent_preread)
     {
         mymodel.read(fn_model, mydata.obsModel.numberOfOpticsGroups(), do_grad, grad_pseudo_halfsets);
     }
+    // Testbed restart parity (D4): full-precision sidecars written with RELION_CHECKPOINT_EXACT (see src/d4_exact_ckpt.h)
+    if (relionContinueParity())
+    {
+        FileName fn_model_used = fn_model;
+        if (do_split_random_halves)
+            fn_model_used = (debug_split_random_half == 1) ? fn_model : (debug_split_random_half == 2) ? fn_model2 : (rank % 2 == 1) ? fn_model : fn_model2;
+        const bool m_ok = d4exact::readModel(d4exact::sidecarName(fn_model_used), mymodel);
+        const bool d_ok = d4exact::readData(d4exact::sidecarName(fn_data), mydata.MDimg);
+        if (m_ok || d_ok)
+            std::cout << " Continue parity: rank " << rank << " loaded exact checkpoint sidecars: model " << (m_ok ? "yes" : "no")
+                      << ", data " << (d_ok ? "yes" : "no") << std::endl;
+    }
+
     // Set up the bodies in the model, if this is a continuation of a multibody refinement (otherwise this is done in initialiseGeneral)
     if (fn_body_masks != "None")
     {
@@ -1604,11 +1618,19 @@ void MlOptimiser::write(bool do_write_sampling, bool do_write_data, bool do_writ
             mymodel.write(fn_root2 + "_half" + integerToString(random_subset), sampling, do_write_bild);
         else
             mymodel.write(fn_root2, sampling, do_write_bild, false);
+        // Testbed restart parity (D4, opt-in RELION_CHECKPOINT_EXACT): full-precision model sidecar
+        if (iter > -1 && d4exact::writeRequested(iter))
+            d4exact::writeModel(d4exact::sidecarName((do_split_random_halves && !do_join_random_halves) ?
+                    fn_root2 + "_half" + integerToString(random_subset) + "_model.star" : fn_root2 + "_model.star"), mymodel);
     }
 
     // And write the mydata to file
     if (do_write_data)
+    {
         mydata.write(fn_root + "_data.star", remove_offset_priors_again);
+        if (iter > -1 && d4exact::writeRequested(iter))
+            d4exact::writeData(d4exact::sidecarName(fn_root + "_data.star"), mydata.MDimg);
+    }
 
     // And write the sampling object
     if (do_write_sampling)

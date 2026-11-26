@@ -29,12 +29,13 @@ def logs(path):
 
 A, B = sys.argv[1], sys.argv[2]
 ma, fa = logs(os.path.join(A, 'run.log')); mb, fb = logs(os.path.join(B, 'run.log'))
+ranb = {int(m.group(1)) for m in re.finditer(r'Expectation iteration (\d+)', open(os.path.join(B, 'run.log'), errors='replace').read())}
 itsb = sorted(int(re.search(r'_it(\d+)_data', p).group(1)) for p in glob.glob(os.path.join(B, 'run', 'run_it*_data.star')))
 bad = 0
 pose = ['_rlnAngleRot', '_rlnAngleTilt', '_rlnAnglePsi', '_rlnOriginXAngst', '_rlnOriginYAngst']
 for it in itsb:
     pa = os.path.join(A, 'run', 'run_it%03d_data.star' % it)
-    if not os.path.exists(pa): continue
+    if not os.path.exists(pa) or it not in ranb: continue   # only updates B actually ran
     ca, ra = table(pa); cb, rb = table(os.path.join(B, 'run', 'run_it%03d_data.star' % it))
     ia = {r[ca.index('_rlnImageName')]: r for r in ra}; ib = {r[cb.index('_rlnImageName')]: r for r in rb}
     sa = {k for k, r in ia.items() if '_rlnD4MoverStreak' in ca and int(r[ca.index('_rlnD4MoverStreak')]) == 1}

@@ -1129,7 +1129,7 @@ void MlOptimiserMpi::expectation()
 		// D4 mover M2: k is set by the followers' updateAngularSampling (or read from the optimiser file); each follower
 		// sets up its own half's mixed update; the leader gets the decision state from the first follower (for the log).
 		node->relion_MPI_Bcast(&d4m2_k, 1, MPI_INT, first_follower, MPI_COMM_WORLD);
-		d4m2PrepareUpdate(node->rank == 1, node->isLeader());
+		d4m2PrepareUpdate(node->rank == 1, node->isLeader(), (!node->isLeader() && node->rank <= 2) ? node->rank : 0);
 		int m2i[4] = {d4m2_mixed_now ? 1 : 0, d4m2_mixed_idx, d4m2_gateA_on, d4m2_fr_order};
 		double m2d[2] = {(double)d4m2_thr, d4m2_gateA_fine};
 		node->relion_MPI_Bcast(m2i, 4, MPI_INT, first_follower, MPI_COMM_WORLD);

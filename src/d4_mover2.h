@@ -26,10 +26,16 @@
 // History columns: shared with RELION_D4_MOVER (rlnD4MoverPrevAngleChange, rlnD4MoverStreak, see src/d4_mover.h).
 // Under M2, rlnD4MoverStreak = 1 if the particle was a pass-A mover in the update that wrote the file, 0 otherwise.
 //
-// Restart: k is written to the optimiser STAR file (rlnD4Mover2StartIter, only when the switch is set). At iteration k
-// each half's model writer also writes <root>_half<h>_d4m2.txt (frozen order, psi step, offset step/range and the frozen
-// pdf_direction at %.17g), so --continue from run_it<k> reproduces mixed update k+1. --continue from run_it<k-1>
-// reproduces the native step-down itself.
+// Restart: k is written to the optimiser STAR file (rlnD4Mover2StartIter, only when the switch is set). The frozen state
+// is NOT kept only in memory: at iterations k and k+1 each half's model writer also writes an explicit D4M2 file
+// <root>_it<NNN>_half<h>_d4m2.txt (frozen HEALPix order, psi step, offset step/range and the frozen pdf_direction of
+// that half, all at %.17g). --continue from run_it<k> (or run_it<k+1>) reads the file of its own half; the pass-A
+// sampling is rebuilt deterministically from these parameters (setOrientations/setTranslations on a copy of the
+// restored native sampling; the per-update random perturbation is the native one). --continue from run_it<k-1> redoes
+// the native step-down and captures the frozen prior from the restored model (STAR precision unless
+// RELION_CHECKPOINT_EXACT sidecars exist). The frozen prior is used unchanged in BOTH mixed updates (movers' pass-A
+// pdf_direction sums are dropped). Each mixed update logs " D4M2 frozen iter= half= pdf_sum= pdf_fnv= grid_fnv= ..."
+// per half (checksums of the frozen prior and the pass-A grid).
 //
 // Scope: auto-refine, 3D reference, single class, single body, not helical/tomo, no skip-align/rotate, not gradient/SOM,
 // not the final joined iteration; GPU (CUDA) E-step only (REPORT_ERROR otherwise). Mutually exclusive with

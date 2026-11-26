@@ -1386,7 +1386,7 @@ void MlOptimiser::read(FileName fn_in, int rank, bool do_prevent_preread)
         mymodel.read(fn_model, mydata.obsModel.numberOfOpticsGroups(), do_grad, grad_pseudo_halfsets);
     }
     // Testbed D4 mover M2: --continue from the first mixed update k restores the frozen order-(L-1) state of this half
-    if (d4m2::requested() && d4m2_k > 0 && iter == d4m2_k)
+    if (d4m2::requested() && d4m2_k > 0 && (iter == d4m2_k || iter == d4m2_k + 1))
     {
         FileName fn_m = fn_model;
         if (do_split_random_halves)
@@ -1636,7 +1636,7 @@ void MlOptimiser::write(bool do_write_sampling, bool do_write_data, bool do_writ
         else
             mymodel.write(fn_root2, sampling, do_write_bild, false);
         // Testbed D4 mover M2: frozen order-(L-1) state for --continue from the first mixed update
-        if (d4m2::requested() && d4m2_have_frozen && iter > -1 && iter == d4m2_k)
+        if (d4m2::requested() && d4m2_have_frozen && iter > -1 && (iter == d4m2_k || iter == d4m2_k + 1))
             d4m2WriteSidecar((do_split_random_halves && !do_join_random_halves) ?
                     fn_root2 + "_half" + integerToString(random_subset) + "_d4m2.txt" : fn_root2 + "_d4m2.txt");
         // Testbed restart parity (D4, opt-in RELION_CHECKPOINT_EXACT): full-precision model sidecar
@@ -3759,7 +3759,7 @@ void MlOptimiser::expectation()
     // Testbed D4 mover M2 (RELION_D4_MOVER2): mixed-update setup; no-op otherwise
     if (d4m2::requested())
     {
-        d4m2PrepareUpdate(verb > 0, false);
+        d4m2PrepareUpdate(verb > 0, false, verb > 0 ? 1 : 0);
         if (d4m2_mixed_now && d4p3::requested() && d4p3::gateResol())
             d4m2::reportGateA(iter, d4m2_gateA_on, d4p3_gate_req, d4m2_gateA_fine);
     }
@@ -10112,7 +10112,7 @@ void MlOptimiser::d4m2BuildFrozenSampling(HealpixSampling &out) const
     out.random_perturbation = sampling.random_perturbation;   // this update's perturbation, as a native update would use
 }
 
-void MlOptimiser::d4m2PrepareUpdate(bool myverb, bool is_leader)
+void MlOptimiser::d4m2PrepareUpdate(bool myverb, bool is_leader, int print_half)
 {
     d4m2_mixed_now = false;
     d4m2_mixed_idx = 0;
@@ -10172,6 +10172,31 @@ void MlOptimiser::d4m2PrepareUpdate(bool myverb, bool is_leader)
             REPORT_ERROR("D4M2: frozen pdf_direction size does not match the pass-A sampling");
     d4m2_gateA_fine = d4m2_fr_sampling.getAngularSampling(adaptive_oversampling);
     d4m2_gateA_on = (d4p3::requested() && d4p3::gateResol()) ? ((d4p3_gate_req < d4m2_gateA_fine) ? 1 : 0) : 1;
+    if (print_half > 0)
+    {
+        // checksum of the frozen order-(L-1) prior and pass-A grid of this half (must be identical in a continued run)
+        unsigned long long h = 1469598103934665603ULL;
+        double sum = 0.;
+        long n = 0;
+        auto mix = [&h](const void *p, size_t len) { const unsigned char *c = (const unsigned char *)p; for (size_t i = 0; i < len; i++) { h ^= c[i]; h *= 1099511628211ULL; } };
+        for (size_t i = 0; i < d4m2_fr_pdf.size(); i++)
+            for (long j = 0; j < MULTIDIM_SIZE(d4m2_fr_pdf[i]); j++)
+            {
+                const double v = DIRECT_MULTIDIM_ELEM(d4m2_fr_pdf[i], j);
+                mix(&v, sizeof(v)); sum += v; n++;
+            }
+        unsigned long long hs = 1469598103934665603ULL;
+        std::swap(h, hs);
+        for (size_t i = 0; i < d4m2_fr_sampling.rot_angles.size(); i++) { const double a = d4m2_fr_sampling.rot_angles[i], b = d4m2_fr_sampling.tilt_angles[i]; mix(&a, 8); mix(&b, 8); }
+        for (double a : d4m2_fr_sampling.psi_angles) mix(&a, 8);
+        for (size_t i = 0; i < d4m2_fr_sampling.translations_x.size(); i++) { const double a = d4m2_fr_sampling.translations_x[i], b = d4m2_fr_sampling.translations_y[i]; mix(&a, 8); mix(&b, 8); }
+        std::swap(h, hs);
+        char buf[512];
+        snprintf(buf, sizeof(buf), " D4M2 frozen iter=%d mixed=%d half=%d pdf_n=%ld pdf_sum=%.17g pdf_fnv=%016llx grid_fnv=%016llx order=%d psi_step=%.17g offset_step=%.17g offset_range=%.17g perturb=%.17g",
+                 iter, d4m2_mixed_idx, print_half, n, sum, h, hs, d4m2_fr_order, (double)d4m2_fr_psi, (double)d4m2_fr_offstep,
+                 (double)d4m2_fr_offrange, (double)d4m2_fr_sampling.random_perturbation);
+        std::cout << buf << std::endl;
+    }
     if (myverb)
     {
         std::cout << " D4M2 setup: iter=" << iter << " mixed=" << d4m2_mixed_idx << " thr_deg=" << d4m2_thr

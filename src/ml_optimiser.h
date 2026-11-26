@@ -320,7 +320,7 @@ public:
 	// Called at the step-down into local searches (updateAngularSampling), before the sampling is changed.
 	void d4m2CaptureStepDown();
 	// Set up the current update (mixed or not); called on every rank after updateAngularSampling / broadcasts.
-	void d4m2PrepareUpdate(bool myverb, bool is_leader);
+	void d4m2PrepareUpdate(bool myverb, bool is_leader, int print_half);
 	// Is the global (not per-particle) M2 scope satisfied?
 	bool d4m2Eligible() const;
 	// Rebuild the pass-A sampling from the current native sampling and the frozen parameters.

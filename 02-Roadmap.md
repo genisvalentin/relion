@@ -26,6 +26,22 @@ Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely b
 - **Within the E-step:** the global phases (35–64% of wall) are GPU-bound, and the coarse kernel is 77% of GPU time on RIB ([[EXP-A3-RIB-REG]]). The local phases and the final iteration are host-bound, with the GPU about 17% busy.
 - **Consequences:** reconstruction ([[I49]]) and MPI overhead ([[T1]], [[T2]]) have little to win at these layouts. Single-particle scorer tuning is exhausted ([[EXP-A3-S2]]).
 
+
+**Wall time on the current head `54e2dc7c`** (inventory of `runs/A2k/qual`):
+
+| | RIB 1625 s | BG 160 s |
+|---|---|---|
+| iterations 1–2 | **223 s, 14%** (each ≈3× a later order-2 update) | — |
+| later order-2 updates | ≈465 s, 29% (≈39 s each) | — |
+| order 2 overall | 688 s, 42% | 51 s, 32% |
+| order 3 | 264 s, 16% | 15 s, 10% |
+| orders 4–6 | 308 s, 19% | 43 s, 27% |
+| order 7 | 230 s, 14% | 29 s, 18% |
+| untimed tail | 136 s, 8% | 20 s, 13% |
+
+- **Global phase (orders 2–3):** 1657 s in the pre-A2 baseline vs 952 s now.
+- **Next:** profile iterations 1–3 on RIB (`runs/A2/early-rib`, nsys per rank). Iteration 1 is CC and ineligible for A2. In iteration 2 the posteriors are broad, so the fine pass and weighted sums should dominate. Choose between [[A2]] slice 2b (weight pipeline) and an early-iteration target based on that.
+
 **Order, by measured headroom × feasibility.** Each item keeps its own gates; screens come first, and a failed screen closes the item with a recorded no-go.
 1. **Global phase: cross-particle projection reuse.** [[A2]] (bounded batched driver and telemetry), then [[A3]] (shared-view global scoring). Up to about a third of the coarse kernel is per-projection work that a batch of particles sharing the orientation set and active size could amortise.
    - **Screen done ([[EXP-A3-GEMM-SCREEN]]): GO.** Batched FP32 SGEMM is 2.5–3.6× faster per particle at B ≥ 8, with FP32-equivalent scores.

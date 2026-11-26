@@ -40,7 +40,13 @@ Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely b
 | untimed tail | 136 s, 8% | 20 s, 13% |
 
 - **Global phase (orders 2–3):** 1657 s in the pre-A2 baseline vs 952 s now.
-- **Next:** profile iterations 1–3 on RIB (`runs/A2/early-rib`, nsys per rank). Iteration 1 is CC and ineligible for A2. In iteration 2 the posteriors are broad, so the fine pass and weighted sums should dominate. Choose between [[A2]] slice 2b (weight pipeline) and an early-iteration target based on that.
+- **Early-iteration analysis (2026-11-26):**
+  - **Tooling:** nsys segfaults (exit 139) under MPI on this host. This happens with the pre-A2 build `builds/INT3` too, with per-rank wrappers, with a wrapper around mpirun, and on `--continue`. It is a profiler problem, not a RELION defect; profile single-process replays only.
+  - **Iteration timings:** the native 3-iteration RIB run (`runs/A2/early-rib-noprof`, 274 s, exit 0) gives E-step 104.9 s (it1, CC, uses `diff2_CC_coarse`, A2-ineligible), 118.0 s (it2) and 33.1 s (it3).
+  - **Cause of it2:** broad posteriors. Significant samples average 351 per particle (median 94, max 24k) vs 70 in it3.
+  - **Replay:** new regime `fixtures/regimes/RE2.sh` (it001 half map, 22 Å, `RE2_HIGH=22`) reproduces that distribution (mean 351, median 92).
+  - **RE2 profile:** GPU kernels take 1.35 of 2.36 s E-step: `diff2_fine` 36%, backprojection 22%, `wavg` 9%, A2 SGEMM 1.8%. The host profile is flat (top line 3.2%). Neither side has a single target.
+- **Recurring stage:** `convertAllSquaredDifferencesToWeights` is the largest E-step stage in every profile (G3 40.6%, RE2 17%, L5 15% of host samples). Its host samples are blocking waits that overlap with other threads' GPU work. Its GPU share is ≈13–15% of global-phase kernel time, so the ceiling of [[A2]] slice 2b is ≈2–3% of RIB wall.
 
 **Order, by measured headroom × feasibility.** Each item keeps its own gates; screens come first, and a failed screen closes the item with a recorded no-go.
 1. **Global phase: cross-particle projection reuse.** [[A2]] (bounded batched driver and telemetry), then [[A3]] (shared-view global scoring). Up to about a third of the coarse kernel is per-projection work that a batch of particles sharing the orientation set and active size could amortise.

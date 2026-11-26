@@ -3945,8 +3945,9 @@ inline bool d4p3Eligible(MlClass *inst, SamplingParameters &sp)
 #ifdef _CUDA_ENABLED
 	if (!d4p3::requested()) return false;
 	MlOptimiser *b = inst->baseMLO;
+	// Global (NOPRIOR) and local (PRIOR_ROTTILT_PSI) searches: children inherit the coarse orientation's prior through
+	// the job's rot_id (see src/d4_pass3.h).
 	return b->iter >= d4p3::fromIter() && (b->do_auto_refine || d4p3::allowNonAuto()) && b->adaptive_oversampling > 0 &&
-			b->mymodel.orientational_prior_mode == NOPRIOR &&
 			!((b->iter == 1 && b->do_firstiter_cc) || b->do_always_cc) && !b->do_join_random_halves &&
 			b->mymodel.nr_bodies == 1 && sp.nr_images == 1 && !b->do_skip_align && !b->do_skip_rotate &&
 			!b->do_only_sample_tilt && !b->mydata.is_tomo && !b->do_helical_refine && !b->is_som_iter &&
@@ -4094,6 +4095,24 @@ bool d4p3RunPass3(MlClass *myInstance, OptimisationParamters &op, SamplingParame
 			fprintf(f, "# pass2 sum_weight %.10g significant_weight %.10g n %zu nsig %ld parents %ld\n", sum2, sigw2d, n2, nsig2, parents);
 			fprintf(f, "# pass3 sum_weight %.10g significant_weight %.10g max_weight %.10g n %ld children %ld\n", op.sum_weight,
 					op.significant_weight, op.max_weight, leaves, children);
+			// Orientational prior of every coarse orientation that holds a parent, exactly as the native weight conversion
+			// evaluates it (pdf_direction in global searches, directions_prior x psi_prior in local searches): index =
+			// iorientclass (class x local dir x local psi), value = pdf.
+			fprintf(f, "# prior_mode %d nr_dir_prior %zu nr_psi_prior %zu\n", (int)baseMLO->mymodel.orientational_prior_mode,
+					op.pointer_dir_nonzeroprior.size(), op.pointer_psi_nonzeroprior.size());
+			for (const auto &kv : mask.orients)
+			{
+				const size_t ioc = kv.first;
+				const long iclass = (long)(ioc / (sp.nr_dir * sp.nr_psi));
+				const long iorient = (long)(ioc % (sp.nr_dir * sp.nr_psi));
+				const long idir = iorient / sp.nr_psi, ipsi = iorient % sp.nr_psi;
+				RFLOAT pdf;
+				if (baseMLO->mymodel.orientational_prior_mode == NOPRIOR)
+					pdf = DIRECT_MULTIDIM_ELEM(baseMLO->mymodel.pdf_direction[iclass], idir);
+				else
+					pdf = op.directions_prior[idir] * op.psi_prior[ipsi];
+				fprintf(f, "prior %zu %.10g\n", ioc, (double)pdf);
+			}
 			// best pass-3 leaf, its parent and all level-A orientations of its coarse cell
 			Indices mi = op.max_index;
 			mi.fineIndexToFineIndices(sp);

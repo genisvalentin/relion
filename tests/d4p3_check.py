@@ -16,6 +16,12 @@ For every dumped particle (one file each, written by d4p3RunPass3) it verifies, 
      (enumeration order); hence the best pass-3 orientation lies in its parent's cell. The best leaf's parent sample
      must also be significant in pass 2. (Nearest level-A centre by rotation distance is reported for information
      only: HEALPix cells are not Voronoi cells.)
+  5. orientational prior (dumped 'prior' lines: the pdf the native weight conversion uses for each coarse orientation
+     of a parent, i.e. pdf_direction in global searches, directions_prior x psi_prior in local searches): within each
+     translation (same offset prior), (log w + diff2 - log prior(coarse orientation)) is constant over all significant
+     pass-2 samples and, separately, over all pass-3 leaves, so pass 2 gives each oversampled orientation its coarse
+     parent's prior density and every pass-3 child carries that same density. Also reports the log-prior range over the
+     parents (non-zero in local searches, so 3 and 5 are not vacuous there).
 Usage: d4p3_check.py DUMP_DIR [--fraction 0.999] [--json out.json]
 """
 import sys, glob, math, json, argparse
@@ -34,7 +40,7 @@ def rotdist(A, B):
     return math.degrees(math.acos(max(-1., min(1., c))))
 
 def parse(fn):
-    d = {'p2': [], 'p3': [], 'cell2': {}, 'cell3': {}, 'geo': []}
+    d = {'p2': [], 'p3': [], 'cell2': {}, 'cell3': {}, 'geo': [], 'prior': {}}
     for l in open(fn):
         t = l.split()
         if not t: continue
@@ -53,6 +59,8 @@ def parse(fn):
             d['cell3'][int(t[1])] = (int(t[3]), tuple(map(float, t[4:7])))
         elif t[0] == 'geo':
             kv = dict(zip(t[2::2], t[3::2])); kv['k'] = t[1]; d['geo'].append(kv)
+        elif t[0] == 'prior':
+            d['prior'][int(t[1])] = float(t[2])
         elif t[0] == 'p2':
             d['p2'].append((int(t[1]), float(t[2]), float(t[3])))
         elif t[0] == 'p3':
@@ -101,6 +109,28 @@ def check(fn, frac):
     for k, dd, w in leafpar: m3[k] = m3.get(k, 0.) + w / S3
     best2 = max(sig2set, key=lambda k: sig2set[k][1])
     r['best2_parent_mass2'] = float(sig2set[best2][1] / S2); r['best2_parent_mass3'] = float(m3.get(best2, 0.))
+    # 5. orientational prior per coarse orientation, checked within translation groups
+    ntr = int(d['hdr.nr_trans'])
+    r['prior_mode'] = int(d.get('hdr.prior_mode', -1))
+    if d['prior']:
+        lp = {k: math.log(v) for k, v in d['prior'].items() if v > 0}
+        s2 = [((k[0], k[2]), math.log(w) + dd - lp[k[0] // ntr]) for k, (dd, w) in sig2set.items() if w > 0]
+        s3 = [((k[0], k[2]), math.log(w) + dd - lp[k[0] // ntr]) for k, dd, w in leafpar if w > 0]
+        # group key: (itrans_local, iovertrans) = (ihidden % nr_trans, iover_trans)
+        def dev(samples):
+            g = {}
+            for (ih, it), val in samples:
+                g.setdefault((ih % ntr, it), []).append(val)
+            devs = [max(v) - min(v) for v in g.values() if len(v) > 1]
+            return (max(devs) if devs else 0.), sum(len(v) for v in g.values() if len(v) > 1)
+        r['prior2_dev'], r['prior2_n'] = dev(s2)
+        r['prior3_dev'], r['prior3_n'] = dev(s3)
+        par_or = {k[0] // ntr for k in sig2set}
+        r['prior_missing'] = sum(1 for o in par_or if o not in lp)
+        vals = [lp[o] for o in par_or if o in lp]
+        r['prior_logrange'] = (max(vals) - min(vals)) if vals else 0.
+    else:
+        r['prior2_dev'] = r['prior3_dev'] = r['prior_logrange'] = None; r['prior2_n'] = r['prior3_n'] = 0; r['prior_missing'] = None
     # 4. geometry
     c2 = {k: euler2mat(*v) for k, v in d['cell2'].items()}
     near_bad = 0
@@ -120,7 +150,8 @@ def check(fn, frac):
     r['best_parent_sig2'] = (ih_best, b['parent'], b['iovertrans']) in sig2set
     r['PASS'] = bool(abs(r['sum_all_over_sumw'] - 1) < 1e-4 and r['sum_sig_over_sumw'] >= frac - 1e-4 and
                      r['parents_equal_sig2'] and r['all_have_nchild'] and r['prior_D_maxdev'] is not None and
-                     r['prior_D_maxdev'] < 0.05 and bad == 0 and len(geo) == nro3 and r['best_parent_sig2'])
+                     r['prior_D_maxdev'] < 0.05 and bad == 0 and len(geo) == nro3 and r['best_parent_sig2'] and
+                     (r['prior2_dev'] is None or (r['prior2_dev'] < 0.05 and r['prior3_dev'] < 0.05 and r['prior_missing'] == 0)))
     return r
 
 if __name__ == '__main__':
@@ -130,7 +161,8 @@ if __name__ == '__main__':
     cols = ['iter', 'part_id', 'n_sig2', 'parent_orients', 'n_leaves', 'sum_all_over_sumw', 'sum_sig_over_sumw',
             'parents_equal_sig2', 'all_have_nchild', 'prior_D_maxdev', 'geo_n', 'cell_children_misassigned', 'enum_max_deg', 'best_parent',
             'best_nearest_lvlA', 'best_dist_to_parent_deg', 'best_dist_to_other_min_deg', 'best_parent_sig2',
-            'pmax2', 'pmax3', 'best2_parent_mass2', 'best2_parent_mass3', 'PASS']
+            'pmax2', 'pmax3', 'best2_parent_mass2', 'best2_parent_mass3', 'prior_mode', 'prior_logrange', 'prior2_dev', 'prior2_n',
+            'prior3_dev', 'prior3_n', 'PASS']
     print('| ' + ' | '.join(cols) + ' |'); print('|' + '---|' * len(cols))
     for r in res:
         print('| ' + ' | '.join(f'{r[c]:.6g}' if isinstance(r[c], float) else str(r[c]) for c in cols) + ' |')

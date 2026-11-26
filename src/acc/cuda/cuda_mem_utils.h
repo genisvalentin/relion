@@ -6,6 +6,7 @@
 #include <curand.h>
 #include "src/acc/cuda/cuda_settings.h"
 #include "src/acc/cuda/custom_allocator.cuh"
+#include "src/acc/cuda/pin_stage.h"
 #endif
 
 
@@ -47,6 +48,7 @@ template< typename T>
 static inline
 void cudaCpyHostToDevice( T *h_ptr, T *d_ptr, size_t size, cudaStream_t &stream)
 {
+	if (PinStage::h2d(d_ptr, h_ptr, size * sizeof(T), stream)) return;   // I58, RELION_PIN_STAGE=1
 	DEBUG_HANDLE_ERROR(cudaMemcpyAsync( d_ptr, h_ptr, size * sizeof(T), cudaMemcpyHostToDevice, stream));
 };
 
@@ -61,6 +63,7 @@ template< typename T>
 static inline
 void cudaCpyDeviceToHost( T *d_ptr, T *h_ptr, size_t size, cudaStream_t &stream)
 {
+	if (PinStage::d2h(h_ptr, d_ptr, size * sizeof(T), stream)) return;   // I58, RELION_PIN_STAGE=1
 	DEBUG_HANDLE_ERROR(cudaMemcpyAsync( h_ptr, d_ptr, size * sizeof(T), cudaMemcpyDeviceToHost, stream));
 };
 

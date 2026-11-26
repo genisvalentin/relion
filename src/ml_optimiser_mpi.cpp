@@ -1752,6 +1752,9 @@ void MlOptimiserMpi::expectation()
 					delete (MlOptimiserAccGPU*) gpuOptimisers[i];
 
 				gpuOptimisers.clear();
+#ifdef _CUDA_ENABLED
+				PinStage::releaseAll("expectation");   // I58: free pinned staging arenas (workers joined)
+#endif
 
 
 				for (int i = 0; i < accDataBundles.size(); i ++)

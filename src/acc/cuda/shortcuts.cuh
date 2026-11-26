@@ -1,6 +1,8 @@
 #ifndef CUDA_SHORTCUTS_CUH_
 #define CUDA_SHORTCUTS_CUH_
 
+#include "src/acc/cuda/pin_stage.h"
+
 namespace CudaShortcuts
 {
 
@@ -29,6 +31,7 @@ template< typename T>
 static inline
 void cpyHostToDevice( T *h_ptr, T *d_ptr, size_t size, cudaStream_t stream)
 {
+	if (PinStage::h2d(d_ptr, h_ptr, size * sizeof(T), stream)) return;   // I58, RELION_PIN_STAGE=1
 	DEBUG_HANDLE_ERROR(cudaMemcpyAsync( d_ptr, h_ptr, size * sizeof(T), cudaMemcpyHostToDevice, stream));
 };
 
@@ -43,6 +46,7 @@ template< typename T>
 static inline
 void cpyDeviceToHost( T *d_ptr, T *h_ptr, size_t size, cudaStream_t &stream)
 {
+	if (PinStage::d2h(h_ptr, d_ptr, size * sizeof(T), stream)) return;   // I58, RELION_PIN_STAGE=1
 	DEBUG_HANDLE_ERROR(cudaMemcpyAsync( h_ptr, d_ptr, size * sizeof(T), cudaMemcpyDeviceToHost, stream));
 };
 

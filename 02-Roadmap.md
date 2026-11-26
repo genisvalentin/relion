@@ -31,7 +31,7 @@ Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely b
    - **Screen done ([[EXP-A3-GEMM-SCREEN]]): GO.** Batched FP32 SGEMM is 2.5–3.6× faster per particle at B ≥ 8, with FP32-equivalent scores.
    - **[[A2]] slice 1 done and default-on** (see item 9).
    - **Next on the global phase:**
-     - (a) Zero-column K compaction: 1.29× smaller GEMM, exact.
+     - (a) Zero-column K compaction: **merged** (`54e2dc7c`); SGEMM −25%, memory −22%, L3 wall within spread.
      - (b) The coarse-weight pipeline (filter, sort, scan and readback over O×T per particle). On G3 it is the largest host-wait block (19% of samples at `:2317`, [[EXP-Q5B-PROF]]). Measure its GPU share on the A2 head first.
 2. **Host-bound local phase.** Re-profile the current head on RL5/L5 (nsys CPU sampling, `-O3` build); the [[Q5b]]-era profile is stale. Then take the stages in order of share: preparation ([[I48]]: exact only, the shift–mask order blocks a naive cache), weights/significance, [[I56]] (parked), [[A4]] local tiles.
 3. **Pruning** ([[E0]] → [[E1]]), gated by [[I07]] posterior calibration; [[E2]] CTF shell cutoff screen.

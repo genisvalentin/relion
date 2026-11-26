@@ -754,6 +754,11 @@ will still yield good performance and possibly a more stable execution. \n" << s
         MlOptimiser::initialiseReferences();
 
 	// Now the first follower broadcasts resulting sigma2_noise to everyone else
+	// Testbed restart parity (D4): on --continue (iter > 0) every rank has just read the noise spectra of its own
+	// half-set model; broadcasting rank 1's (half 1) spectra would make half 2 continue with half 1's sigma2_noise
+	// (an upstream restart divergence for --split_random_halves). Only broadcast what initialiseSigma2Noise() computed.
+	const bool sigma2_computed_here = (fn_sigma != "" || do_calculate_initial_sigma_noise || do_average_unaligned);
+	if (sigma2_computed_here || !(iter > 0 && relionContinueParity()))
 	for (int i = 0; i < mymodel.sigma2_noise.size(); i++)
 	{
 		node->relion_MPI_Bcast(MULTIDIM_ARRAY(mymodel.sigma2_noise[i]),

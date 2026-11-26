@@ -63,7 +63,15 @@ Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely b
 5. **Weighted sums and backprojection:** [[I51]] capture → [[A6]] / [[A6-BIN]]; [[A5]] fine-stage MMA.
 6. **Specialisation and precision:** [[A7]], [[Q1]], [[G0]] / [[I22]] graphs, [[I50]] / [[A0]] reduced precision (FP32 first).
 7. **Low expected value at these layouts:** [[T1]], [[T2]] and [[A6-BIN]] are **closed by upper bound** (≤1.2–3.6%, 0 s and ≤1.6% of wall). Still to screen: [[I49]] GPU reconstruction (M-step: 8% of BG wall, 2.6% RIB, 0.6% HA), [[I46]], [[X1]].
-8. **Iteration count:** [[D4]] runs in parallel when GPU time allows (instrumented BG diagnostic run next), with [[D0]] as the outcome tracker.
+8. **Iteration count:** [[D4]] runs in parallel when GPU time allows, with [[D0]] as the outcome tracker. **State on 2026-11-26** (details and verified tables in [[D4]]):
+   - Upstream `--continue` restart parity is fixed (4 defects, `wp/D4-pass3`). Every fork arm uses it.
+   - **Pass 3 at a fixed order** saves updates on BG only. On HA and RIB it costs wall and fails the 0.5 crossing.
+   - **The native minimum of two updates per order** comes from the reset sentinels plus the resolution counter; the 40% escape never fires.
+   - **`--auto_resol_angles --auto_ignore_angles` (F):** BG −25 to −29% with a strict pass. HA and RIB fail at 0.5: F leaves 13–20% of particles >10° from their native pose (native floor 1.5–1.7%), because it shortens the global phase.
+   - **Mover safeguards** (`D4M`, `D4M2`): correct but not a remedy; they recover 3–6% of those particles, as predicted beforehand.
+   - **Timing:** wall is only valid on AC power. The harness enforces this, and RIB walls from runs on battery are invalid.
+   - **Running:** arm FL (native global phase, flags only in the local phase) with instrumented native repeats; the **pass ladder** (user design: 2→3→4 passes on the fixed order-2 grid, then local search at order 4), implementation and checks first.
+   - **No D4 default candidate yet.**
 
 ## Background — cut per-particle host CUDA call overhead ([[Q5b]])
 

@@ -1100,6 +1100,36 @@ void MlOptimiser::parseInitial(int argc, char **argv)
 #endif
 }
 
+bool relionContinueParity()
+{
+    static const bool on = [] { const char *e = getenv("RELION_CONTINUE_PARITY"); return !(e != NULL && strcmp(e, "0") == 0); }();
+    return on;
+}
+
+int continueParitySeedIter(int iter, long int subset_size, long int nr_particles)
+{
+    // Experiment::randomiseParticlesOrder() shuffles only on its first call per process (unless subsets are used), so an
+    // uninterrupted run keeps the order drawn with random_seed+1 for all iterations, while a --continue run would draw
+    // it with random_seed+<first continued iteration>: different particles in the accuracy estimate and a different
+    // particle-to-follower assignment. Without subsets, use the seed of iteration 1 (identical in fresh runs).
+    const bool doing_subset = 0 < subset_size && subset_size < nr_particles;
+    return (relionContinueParity() && !doing_subset) ? 1 : iter;
+}
+
+// Testbed restart parity (D4): sampling and optimiser state saved by write() that read()/initialiseGeneral() do not
+// restore upstream. read() stashes it here; initialiseGeneral() applies it after sampling.initialise() (which would
+// otherwise reset the *_ori values and add a fresh random increment to the perturbation instance) when iter > 0.
+struct D4ContinueState
+{
+    bool have = false;
+    RFLOAT random_perturbation = 0.;
+    bool have_ori = false;
+    int healpix_order_ori = -1;
+    RFLOAT psi_step_ori = -1., offset_range_ori = -1., offset_step_ori = -1.;
+    bool have_fine = false, has_fine_enough_angular_sampling = false;
+};
+static D4ContinueState d4_continue_state;
+
 void MlOptimiser::read(FileName fn_in, int rank, bool do_prevent_preread)
 {
 //#define DEBUG_READ
@@ -1364,6 +1394,28 @@ void MlOptimiser::read(FileName fn_in, int rank, bool do_prevent_preread)
 #endif
     sampling.read(fn_sampling);
 
+    // Testbed restart parity (D4): stash what HealpixSampling::read() and this function do not restore
+    {
+        d4_continue_state = D4ContinueState();
+        bool fine = false;
+        if (MD.getValue(EMDL_OPTIMISER_HAS_FINE_ENOUGH_ANGULAR_SAMPLING, fine))
+        {
+            d4_continue_state.have_fine = true;
+            d4_continue_state.has_fine_enough_angular_sampling = fine;
+        }
+        std::ifstream ins(fn_sampling.data(), std::ios_base::in);
+        MetaDataTable MDs;
+        MDs.readStar(ins, "sampling_general");
+        ins.close();
+        if (MDs.getValue(EMDL_SAMPLING_PERTURB, d4_continue_state.random_perturbation))
+            d4_continue_state.have = true;
+        d4_continue_state.have_ori =
+            MDs.getValue(EMDL_SAMPLING_HEALPIX_ORDER_ORI, d4_continue_state.healpix_order_ori) &&
+            MDs.getValue(EMDL_SAMPLING_PSI_STEP_ORI, d4_continue_state.psi_step_ori) &&
+            MDs.getValue(EMDL_SAMPLING_OFFSET_RANGE_ORI, d4_continue_state.offset_range_ori) &&
+            MDs.getValue(EMDL_SAMPLING_OFFSET_STEP_ORI, d4_continue_state.offset_step_ori);
+    }
+
 #ifdef DEBUG_READ
     std::cerr<<"MlOptimiser::readStar done."<<std::endl;
 #endif
@@ -1513,6 +1565,7 @@ void MlOptimiser::write(bool do_write_sampling, bool do_write_data, bool do_writ
         MD.setValue(EMDL_OPTIMISER_HAS_CONVERGED, has_converged);
         MD.setValue(EMDL_OPTIMISER_HAS_HIGH_FSC_AT_LIMIT, has_high_fsc_at_limit);
         MD.setValue(EMDL_OPTIMISER_HAS_LARGE_INCR_SIZE_ITER_AGO, has_large_incr_size_iter_ago);
+        MD.setValue(EMDL_OPTIMISER_HAS_FINE_ENOUGH_ANGULAR_SAMPLING, has_fine_enough_angular_sampling); // testbed D4 restart parity
         MD.setValue(EMDL_OPTIMISER_DO_CORRECT_NORM, do_norm_correction);
         MD.setValue(EMDL_OPTIMISER_DO_CORRECT_SCALE, do_scale_correction);
         MD.setValue(EMDL_OPTIMISER_DO_CORRECT_CTF, do_ctf_correction);
@@ -2382,6 +2435,29 @@ void MlOptimiser::initialiseGeneral(int rank)
     sampling.initialise(mymodel.ref_dim, (mymodel.data_dim == 3 || mydata.is_tomo), do_gpu || do_sycl || do_cpu, (verb>0),
             do_local_searches_helical, (do_helical_refine) && (!ignore_helical_symmetry),
             helical_rise_initial, helical_twist_initial);
+
+    // Testbed restart parity (D4): on --continue, sampling.initialise() reset the *_ori values to the current sampling and
+    // added a random increment to the perturbation instance, and has_fine_enough_angular_sampling was reset above.
+    // Restore the checkpoint's values so the continued run samples the same grid as the uninterrupted one.
+    if (iter > 0 && relionContinueParity())
+    {
+        if (d4_continue_state.have)
+            sampling.random_perturbation = d4_continue_state.random_perturbation;
+        if (d4_continue_state.have_ori)
+        {
+            sampling.healpix_order_ori = d4_continue_state.healpix_order_ori;
+            sampling.psi_step_ori = d4_continue_state.psi_step_ori;
+            sampling.offset_range_ori = d4_continue_state.offset_range_ori;
+            sampling.offset_step_ori = d4_continue_state.offset_step_ori;
+        }
+        if (do_auto_refine && d4_continue_state.have_fine)
+            has_fine_enough_angular_sampling = d4_continue_state.has_fine_enough_angular_sampling;
+        if (verb > 0)
+            std::cout << " Continue parity: restored perturbation instance " << sampling.random_perturbation
+                      << "; has_fine_enough_angular_sampling= " << has_fine_enough_angular_sampling
+                      << (d4_continue_state.have_fine ? "" : " (not in checkpoint)")
+                      << "; nr_iter_wo_resol_gain= " << nr_iter_wo_resol_gain << " (RELION_CONTINUE_PARITY=0 disables)" << std::endl;
+    }
 
     // Now that sampling is initialised, also modify sigma2_rot for the helical refinement
     if ((do_auto_refine || do_auto_sampling) && do_helical_refine && !ignore_helical_symmetry && iter == 0 && sampling.healpix_order >= autosampling_hporder_local_searches)
@@ -3295,7 +3371,18 @@ void MlOptimiser::iterate()
     // Update the current resolution and image sizes, and precalculate resolution pointers
     // The rest of the time this will be done after maximization and before writing output files,
     // so that current resolution is in the output files of the current iteration
-    updateCurrentResolution();
+    {
+        // Testbed restart parity (D4): on --continue (iter > 0) the checkpoint's resolution is recomputed from the same
+        // data_vs_prior, which upstream counts as one more iteration without resolution gain. Keep the saved counters.
+        const int keep_wo_gain = nr_iter_wo_resol_gain;
+        const RFLOAT keep_best = best_resol_thus_far;
+        updateCurrentResolution();
+        if (iter > 0 && relionContinueParity())
+        {
+            nr_iter_wo_resol_gain = keep_wo_gain;
+            best_resol_thus_far = keep_best;
+        }
+    }
 
     /*
     // If we're doing a restart from subsets, then do not increment the iteration number in the restart!
@@ -3389,7 +3476,7 @@ void MlOptimiser::iterate()
         // Randomly take different subset of the particles each time we do a new "iteration" in SGD
         if (random_seed != 0)
         {
-            mydata.randomiseParticlesOrder(random_seed+iter, do_split_random_halves,  subset_size);
+            mydata.randomiseParticlesOrder(random_seed+continueParitySeedIter(iter, subset_size, mydata.numberOfParticles()), do_split_random_halves,  subset_size);
         }
         else if (verb > 0)
         {

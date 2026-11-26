@@ -1240,6 +1240,14 @@ public:
 
 };
 
+// Testbed restart parity (D4): true unless RELION_CONTINUE_PARITY=0. When true, --continue restores the optimiser state
+// that upstream RELION loses on a restart (sampling perturbation instance and *_ori sampling values,
+// has_fine_enough_angular_sampling), the particle order is drawn with the seed of iteration 1, and the pre-loop updateCurrentResolution() no longer counts the restart as an
+// iteration without resolution gain. Fresh runs (iter == 0) are unaffected.
+bool relionContinueParity();
+// Iteration number whose seed randomiseParticlesOrder() should use (1 without subsets when parity is on, else iter).
+int continueParitySeedIter(int iter, long int subset_size, long int nr_particles);
+
 // Global call to threaded core of doThreadExpectationSomeParticles
 void globalThreadExpectationSomeParticles(void *self, int thread_id);
 

@@ -3879,7 +3879,18 @@ void MlOptimiserMpi::iterate()
 	MlOptimiser::iterateSetup();
 
 	// Initialize the current resolution
-	updateCurrentResolution();
+	{
+		// Testbed restart parity (D4): see MlOptimiser::iterate(); --continue must not count the restart as an iteration
+		// without resolution gain.
+		const int keep_wo_gain = nr_iter_wo_resol_gain;
+		const RFLOAT keep_best = best_resol_thus_far;
+		updateCurrentResolution();
+		if (iter > 0 && relionContinueParity())
+		{
+			nr_iter_wo_resol_gain = keep_wo_gain;
+			best_resol_thus_far = keep_best;
+		}
+	}
 
 	for (iter = iter + 1; iter <= nr_iter; iter++)
     {
@@ -3931,7 +3942,7 @@ void MlOptimiserMpi::iterate()
 		// Randomly take different subset of the particles each time we do a new "iteration" in SGD
 		if (random_seed != 0)
 		{
-			mydata.randomiseParticlesOrder(random_seed+iter, do_split_random_halves,  subset_size);
+			mydata.randomiseParticlesOrder(random_seed+continueParitySeedIter(iter, subset_size, mydata.numberOfParticles()), do_split_random_halves,  subset_size);
 		}
 		else if (verb > 0)
 		{

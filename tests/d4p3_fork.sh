@@ -30,6 +30,8 @@ mkdir -p "$D/run" "$D/tmp"; cp "$T/$B/source.sha" "$D/source.sha"; echo "$envs" 
 ) > "$D/run.log" 2>&1
 fi
 grep -q "EXIT_CODE 0" "$D/run.log"
+# SCORE_LOCK=1: hold the bench lock during scoring (postprocess jobs) so they cannot overlap other agents' timed runs.
+if [[ ${SCORE_LOCK:-0} == 1 ]]; then exec 8<>/tmp/relion-opt-build-or-bench.lock; flock -x 8; fi
 # prefix (trunk it000..itCK, read-only symlinks; RELION --continue rewrites the restored itCK files itself, keep those)
 # and combined log for the inventory
 for f in "$TR"/run/run_it00[0-$3]_*; do [[ -e $D/run/$(basename "$f") ]] || ln -s "$f" "$D/run/$(basename "$f")"; done

@@ -16,7 +16,8 @@ Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely b
 8. [[A3-SINGLE]] on [[FIX-RIB-30K]]: ribosome regimes and NCU ([[EXP-A3-RIB-REG]]); slice 2, the expanded form at 2 blocks/SM, is a **no-go** ([[EXP-A3-S2]]). The default kernel's inner loop is at its arithmetic floor, so single-particle tuning stops; cross-particle projection reuse ([[A2]]) is the remaining coarse-scoring lever.
    - [[D4]] supersedes [[D2]]/[[D3]] (user, 2026-11-25). Start with step 1 (particle traces) **offline** from the saved per-iteration STARs of the native BG/HA/RIB trajectories; implement the third-pass arm only after that.
 9. [[A2]] slice 1c **merged default-on** (`opt/int3` @ `e2b4d58b`; build `builds/A2c`): **[[FIX-RIB-30K]] −25.1% wall** (2190 → 1641 s), **[[FIX-BG-L3]] −4.9/−5.5%** (168.7 → 160.4/159.5 s), all strict pass ([[EXP-A2-S1]]). Review fixes in slice 1b. [[B3]] low-rank screen **STOP**. [[A6-BIN]], [[T1]] and [[T2]] closed by upper bound. [[I57]] kept as hardening.
-10. (was) [[A3-SINGLE]] (fixture: beta-gal, else [[FIX-HA-50K]]). Base: `relion-opt-v4` (tree = `d90621db`); controls built with plain CMake defaults.
+10. [[I56]] merged **opt-in** (`opt/int3` @ `e0e71826`, build `builds/I56`): BG L3 −1.5% at j4; default flip pending. `--j 8` re-tested on the post-[[I54]] head: still +2.7%, no throttling → keep n3/j4.
+11. (was) [[A3-SINGLE]] (fixture: beta-gal, else [[FIX-HA-50K]]). Base: `relion-opt-v4` (tree = `d90621db`); controls built with plain CMake defaults.
 
 ## Execution order to the end of the roadmap (user: "complete the roadmap", 2026-11-25)
 

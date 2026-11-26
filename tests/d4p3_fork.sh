@@ -23,7 +23,7 @@ mkdir -p "$D/run" "$D/tmp"; cp "$T/$B/source.sha" "$D/source.sha"; echo "$envs" 
     unset GPU_LOCK_ALLOW_BUSY
     env | grep '^RELION_' | sort > "$D/env.txt" || true
     cd /tmp && flock /tmp/relion-opt-build-or-bench.lock "$T/gpu_lock.sh" env TMPDIR=$D/tmp OPENBLAS_NUM_THREADS=1 \
-        LD_LIBRARY_PATH=/opt/cuda/current/lib64 bash -c "cd $PROJ; t0=\$(date +%s.%N); rc=0; \
+        LD_LIBRARY_PATH=/opt/cuda/current/lib64 bash -c "cd $PROJ; { $T/tools/runmon.sh $D/runmon.csv \$\$ $(ls $PROJ/*.mrcs 2>/dev/null | tr '\n' ' ') & } ; t0=\$(date +%s.%N); rc=0; \
         mpirun --allow-run-as-root -n 3 $T/$B/bin/relion_refine_mpi --continue $CKPT --o $D/run/run \
           $CONT_FLAGS || rc=\$?; \
         echo WALL_SECONDS \$(python3 -c \"print(round(\$(date +%s.%N) - \$t0, 1))\"); echo EXIT_CODE \$rc"

@@ -38,6 +38,19 @@ At the user's request, `/opt/relion-opt-tools` was cleaned from 98% to 72% full:
 
 [[FIX-BG-L3]] run-to-run spread on the current head is low: identical-config arms within ~0.4% ([[EXP-J8]]). **Screen a change with 1–2 alternating pairs** using `tests/l3_pairs.sh` (branch `bench/harness`: env/thread arms on one build, relopt scoring, maps removed after scoring). Extend to ≥ 3 pairs only for a performance claim ([[POL-GATES]]) or when the screen is within the spread. Quality gates apply to every run.
 
+## Analysis tools (2026-11-27)
+
+Read-only reporting over finished runs; neither tool writes into a run directory.
+
+| tool | entry point | what it does |
+|---|---|---|
+| `refine_report.py` | `testbed/tools/refine_report.py` (docstring = usage; stdlib + numpy) | `table RUN [--md] [--json] [--log-kv TAG]` — one row per iteration: `res_A`, `img`, `hp`, `ang_deg`, `local`, offsets, `d_ang`/`d_off`, no-gain counters, `pmax`, `wall_s`, `cum_s`, `ac`, `sm_mhz`; ladder runs add `stage`. `fsc CURVE... --svg OUT.svg [--md] [--title] [--diff]` — FSC overlays with 0.143/0.5 crossings; `CURVE = [label=]RUN[@final|@final:corrected|@final:masked|@final:unmasked|@final:phase|@gold|@itN|@all]`. `compare RUN... [--from-iter K] [--md] [--json]` — own updates, HEALPix schedule, wall, crossings and Δ vs the first run, AC/clock status. Plots are standalone SVG; gates are **not** recomputed (`gates.py` / `d4p3_fork.sh` scoring owns them). |
+| `runmon.sh` | `testbed/tools/runmon.sh OUT.csv PID [STACK...]` | 10 s sampler started by `d4p3_fork.sh`: host load/CPU MHz, cgroup usage/throttle/file cache, GPU SM+mem clock, power, temperature, utilisation, clock-throttle reasons, compute-process count and per-stack residency, plus `ac_online`. `compare`'s `ac` column comes from it. |
+
+- **Fork layout:** `refine_report.py` takes the harness layout (`DIR/run/run_it*_*.star`, `run.log`, `runmon.csv`, `run/pp/postprocess.star`) or a bare RELION output directory. Prefix iterations of a `--continue` fork are symlinks to the origin: marked `prefix:<origin>`, and their wall is taken from the origin's file times. The restart checkpoint is the first regular file after the symlinks.
+- **Wall scope:** `startup_s` (launch → checkpoint rewrite) is excluded from `wall_own_s`; `wall_from_K_s` counts from the common fork iteration K.
+- **AC enforcement:** `d4p3_fork.sh` refuses to start a timed run unless `/sys/class/power_supply/AC/online` is 1; `ALLOW_BATTERY=1` overrides it and is recorded, so a battery-measured wall is invalid as evidence.
+
 ## Profiling: nsys and perf (2026-11-25)
 
 CPU sampling (perf, `nsys --sample`) and CUDA call stacks (`nsys --cudabacktrace`) work in the testbed sandbox once the host and container are set up as below. All four container settings are required; each one was found missing the hard way.

@@ -71,6 +71,7 @@ Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely b
    - **Mover safeguards** (`D4M`, `D4M2`): correct but not a remedy; they recover 3–6% of those particles, as predicted beforehand.
    - **Timing:** wall is only valid on AC power. The harness enforces this, and RIB walls from runs on battery are invalid.
    - **Running:** arm FL (native global phase, flags only in the local phase) with instrumented native repeats; the **pass ladder** (user design: 2→3→4 passes on the fixed order-2 grid, then local search at order 4), implementation and checks first.
+   - **Pass ladder (PL/PLF), 2026-11-27, full tables and FSC in [[EXP-D4-STRATEGY-REPORTS]]:** BG PLF −17% wall, pass. HA PL (+25.9%, Δ0.5 +0.602 Å), HA PLF-b (+0.375 Å) and RIB PLF (+0.223 Å) **fail the 0.5 gate**; RIB PL passes (Δ0.5 +0.008 Å) at **+57% wall**. **Next:** jumper-fraction exit criterion (offline).
    - **No D4 default candidate yet.**
 
 ## Background — cut per-particle host CUDA call overhead ([[Q5b]])

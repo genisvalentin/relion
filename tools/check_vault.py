@@ -13,6 +13,8 @@ args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
 paths = [p for p in root.rglob('*') if p.suffix in ('.md', '.base') and '.git' not in p.parts]
 lookup = {p.stem for p in paths} | {p.name for p in paths}
+# attachments (figures) may be linked or embedded by file name: ![[name.svg]]
+lookup |= {a.name for a in root.rglob('*') if a.suffix.lower() in ('.svg', '.png', '.jpg', '.jpeg', '.pdf') and '.git' not in a.parts}
 errors = []
 
 def check(value, message):

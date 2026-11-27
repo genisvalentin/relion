@@ -127,7 +127,10 @@ Per-iteration resolution: cell = `res_A (hp)` = half1 `rlnCurrentResolution` and
 
 Figures:
 
-- `/opt/relion-opt-tools/testbed/runs/D4/reports/bg/fsc_strategies.svg` — vault copy: [bg_fsc_strategies.svg](assets/D4-reports/bg_fsc_strategies.svg)
+- `/opt/relion-opt-tools/testbed/runs/D4/reports/bg/fsc_strategies.svg` 
+
+![[bg_fsc_strategies.svg]]
+
 
 ## HA — hemagglutinin 50k (FIX-HA-50K, C3)
 
@@ -190,7 +193,10 @@ Per-iteration resolution: cell = `res_A (hp)` = half1 `rlnCurrentResolution` and
 
 Figures:
 
-- `/opt/relion-opt-tools/testbed/runs/D4/reports/ha/fsc_strategies.svg` — vault copy: [ha_fsc_strategies.svg](assets/D4-reports/ha_fsc_strategies.svg)
+- `/opt/relion-opt-tools/testbed/runs/D4/reports/ha/fsc_strategies.svg` 
+
+![[ha_fsc_strategies.svg]]
+
 
 ## RIB — ribosome 30k (FIX-RIB-30K, C1)
 
@@ -263,9 +269,18 @@ Per-iteration resolution: cell = `res_A (hp)` = half1 `rlnCurrentResolution` and
 
 Figures:
 
-- `/opt/relion-opt-tools/testbed/runs/D4/reports/rib/fsc_strategies.svg` — vault copy: [rib_fsc_strategies.svg](assets/D4-reports/rib_fsc_strategies.svg)
-- `/opt/relion-opt-tools/testbed/runs/D4/reports/rib/fsc_evo_native-cont.svg` — vault copy: [rib_fsc_evo_native-cont.svg](assets/D4-reports/rib_fsc_evo_native-cont.svg)
-- `/opt/relion-opt-tools/testbed/runs/D4/reports/rib/fsc_evo_F.svg` — vault copy: [rib_fsc_evo_F.svg](assets/D4-reports/rib_fsc_evo_F.svg)
+- `/opt/relion-opt-tools/testbed/runs/D4/reports/rib/fsc_strategies.svg` 
+
+![[rib_fsc_strategies.svg]]
+
+- `/opt/relion-opt-tools/testbed/runs/D4/reports/rib/fsc_evo_native-cont.svg` 
+
+![[rib_fsc_evo_native-cont.svg]]
+
+- `/opt/relion-opt-tools/testbed/runs/D4/reports/rib/fsc_evo_F.svg` 
+
+![[rib_fsc_evo_F.svg]]
+
 
 ## Key finding: map resolution at the switch does not predict final quality
 

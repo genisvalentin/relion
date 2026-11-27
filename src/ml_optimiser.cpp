@@ -10551,17 +10551,18 @@ void MlOptimiser::updateAngularSampling(bool myverb)
 
             // Old rottilt step is already below 75% of estimated accuracy: have to stop refinement?
             // If a minimum_angular_sampling is given and we're not there yet, also just continue
+            // D4 pass ladder: the native "fine enough" tests must not end the refinement while the search is still global
+            // on the coarse grid (the final joined iteration would then run on that grid with 2 passes). Instead they
+            // send the ladder straight into local searches at order L, where the native tests apply on the real grid.
+            const bool native_fine_enough = (maximum_angular_sampling > 0. && old_rottilt_step < maximum_angular_sampling)
+                || (old_rottilt_step < 0.75 * acc_rot && !(minimum_angular_sampling > 0. && old_rottilt_step > minimum_angular_sampling));
+            const bool d4l_fine_to_local = d4l_in_ladder && !has_converged && !do_join_random_halves && native_fine_enough;
             if (all_bodies_are_done
-                || (maximum_angular_sampling > 0. && old_rottilt_step < maximum_angular_sampling)
-                || (old_rottilt_step < 0.75 * acc_rot && !(minimum_angular_sampling > 0. && old_rottilt_step > minimum_angular_sampling))
+                || (native_fine_enough && !d4l_fine_to_local)
                 || (d4l_in_ladder && (has_converged || do_join_random_halves)))
             {
                 // don't change angular sampling, as it is already fine enough
                 has_fine_enough_angular_sampling = true;
-                if (d4l_in_ladder && !has_converged && !do_join_random_halves && myverb)
-                    std::cout << " D4L ANOMALY iter=" << iter << " has_fine_enough_angular_sampling fired during global ladder"
-                              << " (stage=" << d4l_stage << " v=" << d4l_cur_v << " finest=" << old_rottilt_step
-                              << " acc_rot=" << acc_rot << ")" << std::endl;
             }
             else
             {
@@ -10615,7 +10616,11 @@ void MlOptimiser::updateAngularSampling(bool myverb)
                 // For gradient-driven classifications/initial model calculations: don't go to samplings that require local searches!
                 if (mymodel.ref_dim == 3)
                 {
-                    if (d4l_in_ladder && d4l_stage < 4 && d4l_cur_v < autosampling_hporder_local_searches)
+                    if (d4l_fine_to_local && myverb)
+                        std::cout << " D4L fine-enough in global ladder iter=" << iter << " (stage=" << d4l_stage << " v=" << d4l_cur_v
+                                  << " finest=" << old_rottilt_step << " acc_rot=" << acc_rot << "): -> local searches at order "
+                                  << autosampling_hporder_local_searches << std::endl;
+                    if (d4l_in_ladder && d4l_stage < 4 && d4l_cur_v < autosampling_hporder_local_searches && !d4l_fine_to_local)
                     {
                         // D4 pass ladder: S2 -> S3 or S3 -> S4 on the fixed coarse grid h0 (keep orientations and pdf_direction)
                         d4l_event = (d4l_stage == 2) ? d4l::EV_S2_S3 : d4l::EV_S3_S4;

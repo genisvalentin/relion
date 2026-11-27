@@ -29,10 +29,10 @@ Source bundle (read-only): `/opt/relion-opt-tools/testbed/runs/D4/reports`, inde
 | key | what it is |
 |---|---|
 | native | native schedule, no intervention: the uninterrupted trunk or a no-intervention `--continue` repeat (`cnf-1` BG, `cont` HA/RIB; `cnf`/`cont` are the repeats, `N2` the FL-campaign native baseline) |
-| p3g | pass 3 in the **global** phase only (`RELION_D4_PASS3=1`, `PASS3_LOCAL=0`), from order 4 |
-| p3f | pass 3 **global + local** (`PASS3_LOCAL` default on) |
+| p3g | pass 3 in the **global** phase only (`RELION_D4_PASS3=1`, `PASS3_LOCAL=0`), from update 4 (`PASS3_FROM=4`); native flags |
+| p3f | pass 3 **global + local** (`PASS3_LOCAL` default on), from update 4; native flags (no `--auto_*`) |
 | F | `--auto_resol_angles --auto_ignore_angles` from it003, no mover — flags alone |
-| M / MG / M2 / MG2 | mover safeguards **with F**: `D4_MOVER` (M), M + pass 3 gated on resolution (MG), `D4_MOVER2` pass-A/pass-B split (M2), M2 + pass 3 (MG2) |
+| M / MG / M2 / MG2 | mover safeguards **with F** (F = both flags on native two-pass RELION, no pass 3): `D4_MOVER` (M), M + pass 3 gated on resolution (MG), `D4_MOVER2` pass-A/pass-B split (M2), M2 + pass 3 (MG2) |
 | FL | F's flags applied **only from the local phase** (continuation from N2's last global update: BG it010, HA it011, RIB it018); the global phase stays native |
 | PL | pass ladder: 2 → 3 → 4 passes on the order-2 grid, then local search at order 4; no auto flags |
 | PLF | PL + the F flags |
@@ -86,7 +86,7 @@ Per-iteration resolution: cell = `res_A (hp)` = half1 `rlnCurrentResolution` and
 |---|---|---|---|
 | native | `runs/D4/pass3b/bg2/cnf-1` | native cont repeat (cnf-1) | it010 |
 | p3g | `runs/D4/pass3b/bg2/p3g-1` | pass 3 global | it008 |
-| p3f | `runs/D4/pass3b/bg2/p3f-1` | pass 3 + flags F | it008 |
+| p3f | `runs/D4/pass3b/bg2/p3f-1` | pass 3 global + local (no flags) | it008 |
 | F | `runs/D4/fm/bg/F` | flags F | it005 |
 | M2 | `runs/D4/m2/bg/M2` | mover M2 | it005 |
 | MG2 | `runs/D4/m2/bg/MG2` | mover MG2 | it005 |
@@ -159,7 +159,7 @@ Per-iteration resolution: cell = `res_A (hp)` = half1 `rlnCurrentResolution` and
 |---|---|---|---|
 | native | `runs/D4/pass3c/ha/cont` | native cont repeat | it011 |
 | p3g | `runs/D4/pass3c/ha/p3g` | pass 3 global | it011 |
-| p3f | `runs/D4/pass3c/ha/p3f` | pass 3 + flags F | it011 |
+| p3f | `runs/D4/pass3c/ha/p3f` | pass 3 global + local (no flags) | it011 |
 | F | `runs/D4/fm/ha/F` | flags F | it006 |
 | M2 | `runs/D4/m2/ha/M2` | mover M2 | it006 |
 | MG2 | `runs/D4/m2/ha/MG2` | mover MG2 | it006 |
@@ -222,7 +222,7 @@ Per-iteration resolution: cell = `res_A (hp)` = half1 `rlnCurrentResolution` and
 |---|---|---|---|
 | native | `runs/D4/pass3c/rib/cont` | native cont repeat | it018 |
 | p3g | `runs/D4/pass3c/rib/p3g` | pass 3 global | it015 |
-| p3f | `runs/D4/pass3c/rib/p3f` | pass 3 + flags F | it018 |
+| p3f | `runs/D4/pass3c/rib/p3f` | pass 3 global + local (no flags) | it018 |
 | F | `runs/D4/fm/rib/F` | flags F | it009 |
 | M2 | `runs/D4/m2/rib/M2` | mover M2 | it009 |
 | MG2 | `runs/D4/m2/rib/MG2` | mover MG2 | it009 |

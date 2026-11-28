@@ -398,6 +398,9 @@ Full per-update `J30` / `W30` / `pmax` / `nsig` for every update of `GO` and `GO
   local-refined runs only through those two quantities. Both are far worse than the native
   rows on resolution (`d05` +0.34 BG, +0.71/+0.75 HA, +1.39/+1.61 RIB), which is the
   global-only null result of [[EXP-D4-STRATEGY-REPORTS]]; the pose metrics here do not rescue it.
+
+**Lead reading of the GO/GOF rows (2026-11-28).** HA and RIB GO/GOF are pose-region failures like PL/PLF (W30 at the end 22-24 % HA, 5-10 % RIB vs native 1.5-1.7 %). BG GO/GOF are not (W30 0.4 %) yet lose 0.34 A at 0.5: at equal finest step the posterior is far broader than native local search (pmax 0.55 vs 0.94 BG, 0.30 vs 0.95 RIB; nsig 15-20 vs 3), i.e. without the local-search orientational prior the weight spreads over many significant leaves, which blurs the reconstruction. Both failure modes point to the same conclusion: the native global phase length and the native local-search prior are both needed; D4 has no default candidate.
+
 - **BG counts are small.** BG's W30 sets at g are 0–29 particles of 4501 (0.0–0.6%) and its
   W10 at the end 0–1.2%; BG correlations therefore rest on those counts.
 - **Runs with an empty W30 set** (all five BG native runs and BG FL/FL-2) leave

@@ -1,3 +1,4 @@
+#include <memory>
 #ifdef _CUDA_ENABLED
 #include "src/acc/cuda/cuda_kernels/diff2_coarse_tiled.cuh"
 #include "src/acc/cuda/cuda_sigfinal.cuh"
@@ -4579,16 +4580,24 @@ bool d4lRunExtraPasses(MlClass *myInstance, OptimisationParamters &op, SamplingP
 	else // S >= 5 (global-only ladder): passes 3 .. S, each refining the previous pass's significant samples
 	{
 		const int nclass = baseMLO->mymodel.nr_classes;
-		IndexedDataArray FPWa(ptrFactory), FPWb(ptrFactory);
-		std::vector<IndexedDataArrayMask> FPCMa(nclass, ptrFactory), FPCMb(nclass, ptrFactory);
-		ProjectionParams FPDa(nclass), FPDb(nclass);
+		// fresh output containers for every intermediate pass (class masks and projection lists accumulate, so they
+		// must never be reused across passes)
+		std::vector<std::unique_ptr<IndexedDataArray> > fpw;
+		std::vector<std::unique_ptr<std::vector<IndexedDataArrayMask> > > fpcm;
+		std::vector<std::unique_ptr<ProjectionParams> > fpd;
 		IndexedDataArray *in = &FPW2;
 		for (int pass = 3; pass <= S; pass++)
 		{
 			const bool last = (pass == S);
-			IndexedDataArray &out = last ? FPW_out : ((pass % 2) ? FPWa : FPWb);
-			std::vector<IndexedDataArrayMask> &cm = last ? FPCM_out : ((pass % 2) ? FPCMa : FPCMb);
-			ProjectionParams &pd = last ? FPD_out : ((pass % 2) ? FPDa : FPDb);
+			if (!last)
+			{
+				fpw.emplace_back(new IndexedDataArray(ptrFactory));
+				fpcm.emplace_back(new std::vector<IndexedDataArrayMask>(nclass, ptrFactory));
+				fpd.emplace_back(new ProjectionParams(nclass));
+			}
+			IndexedDataArray &out = last ? FPW_out : *fpw.back();
+			std::vector<IndexedDataArrayMask> &cm = last ? FPCM_out : *fpcm.back();
+			ProjectionParams &pd = last ? FPD_out : *fpd.back();
 			D4P3Mask mk;
 			D4LPassCapture cp;
 			double us = 0.;

@@ -1,7 +1,7 @@
 ---
 type: "experiment"
 id: "EXP-D4-STRATEGY-REPORTS"
-title: "D4 strategy report bundle: per-iteration tables, run comparisons and FSC figures for all 49 arms"
+title: "D4 strategy report bundle: per-iteration tables, run comparisons and FSC figures for all 51 runs (FP3 on BG only)"
 issues: ["[[D4]]"]
 kind: "comparison"
 test_layer: "L3"
@@ -14,13 +14,13 @@ harness_shas: []
 artifact_paths: ["runs/D4/reports"]
 ---
 
-# D4 strategy report bundle: per-iteration tables, run comparisons and FSC figures for all 49 arms
+# D4 strategy report bundle: per-iteration tables, run comparisons and FSC figures for all 51 runs (FP3 on BG only)
 
 **Issues:** [[D4]]
 
 ## Purpose
 
-One place for the per-iteration and final-FSC evidence of every D4 refinement-strategy arm on BG, HA and RIB, so a strategy can be read without opening 49 run directories. Inputs are the saved iteration STARs and `postprocess.star` of each run; no new run and no re-scoring. Gates shown are the campaign's own ([[POL-GATES]]); `refine_report.py` does not recompute them.
+One place for the per-iteration and final-FSC evidence of every D4 refinement-strategy arm on BG, HA and RIB, so a strategy can be read without opening 51 run directories. Inputs are the saved iteration STARs and `postprocess.star` of each run; no new run and no re-scoring. Gates shown are the campaign's own ([[POL-GATES]]); `refine_report.py` does not recompute them.
 
 Source bundle (read-only): `/opt/relion-opt-tools/testbed/runs/D4/reports`, indexed by its `README.md`. Figures are copied to `Experiments/assets/D4-reports/`.
 
@@ -36,6 +36,7 @@ Source bundle (read-only): `/opt/relion-opt-tools/testbed/runs/D4/reports`, inde
 | FL | F's flags applied **only from the local phase** (continuation from N2's last global update: BG it010, HA it011, RIB it018); the global phase stays native |
 | PL | pass ladder: 2 → 3 → 4 passes on the order-2 grid, then local search at order 4; no auto flags |
 | PLF | PL + the F flags |
+| FP3 | F's two flags **plus** pass 3 global + local, ungated (`RELION_D4_PASS3=1`, `PASS3_FROM=4`, no `PASS3_GATE`), `--continue` from it003. BG only: the HA/RIB fork points and fixtures were lost to the testbed map deletion of 2026-11-27 ([[D4]]) |
 | R5 / R7 | PLF restart checks, `--continue` from `bg/PLF-v` it005 (stage S3) / it007 (stage S4) |
 | HA PLF | first ladder build `274fc274`: fine-enough fired mid-ladder, converged wrongly at it009 (6 own updates, 2-pass order-2 final iteration) |
 | HA PLF-b | the PLF arm re-run on the fixed build `087eaf39` (9 own updates); this is the HA PLF column of the tables and figure |
@@ -79,6 +80,8 @@ Comparison (`compare --from-iter 3`; wall relative to the specimen's reference r
 | PLF-3 | 13 | 2222222244556677 | 105.6 | -17.0% | 3.0070 | 3.4902 | -0.0031 | -0.0037 |
 | R5 | 11 | 2222222244556677 | 94.3 | -16.8% | 3.0053 | 3.4896 | -0.0048 | -0.0043 |
 | R7 | 9 | 2222222244556677 | 81.6 | -16.5% | 3.0061 | 3.4898 | -0.0040 | -0.0041 |
+| FP3 | 11 | 22233334455677 | 146.1 | +14.8% | 3.0047 | 3.4862 | -0.0054 | -0.0077 |
+| FP3-2 | 11 | 22233334455677 | 147.0 | +15.5% | 3.0051 | 3.4863 | -0.0050 | -0.0076 |
 
 Per-iteration resolution: cell = `res_A (hp)` = half1 `rlnCurrentResolution` and HEALPix order; `*` = local search; **bold** = that run's last global iteration; blank = no such iteration.
 
@@ -93,37 +96,38 @@ Per-iteration resolution: cell = `res_A (hp)` = half1 `rlnCurrentResolution` and
 | FL | `runs/D4/fl/bg/FL` | continued from N2 it010 | it010 |
 | PL | `runs/D4/ladder/bg/PL-v` | ladder only | it014 |
 | PLF | `runs/D4/ladder/bg/PLF-v` | ladder + auto flags | it008 |
+| FP3 | `runs/D4/fp3/bg/FP3` | flags + pass 3 global+local | it007 |
 
-| iter | native | p3g | p3f | F | M2 | MG2 | FL | PL | PLF |
-|---|---|---|---|---|---|---|---|---|---|
-| 3 | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) |
-| 4 | 9.099 (2) | 8.381 (2) | 8.381 (2) | 7.767 (3) | 7.767 (3) | 7.767 (3) | 9.099 (2) | 9.099 (2) | 8.166 (2) |
-| 5 | 9.367 (2) | 8.166 (2) | 8.166 (2) | **7.767 (3)** | **7.767 (3)** | **7.767 (3)** | 9.367 (2) | 9.367 (2) | 7.767 (2) |
-| 6 | 9.099 (2) | 8.166 (2) | 8.166 (2) | 6.776 (4)* | 6.776 (4)* | 6.776 (4)* | 9.099 (2) | 9.099 (2) | 7.767 (2) |
-| 7 | 8.846 (2) | 7.077 (3) | 7.077 (3) | 6.635 (4)* | 6.635 (4)* | 6.635 (4)* | 8.846 (2) | 8.846 (2) | 7.582 (2) |
-| 8 | 9.099 (2) | **7.077 (3)** | **7.077 (3)** | 6.635 (4)* | 6.635 (4)* | 6.635 (4)* | 9.099 (2) | 9.099 (2) | **7.582 (2)** |
-| 9 | 7.582 (3) | 6.635 (4)* | 4.825 (4)* | 4.825 (5)* | 4.825 (5)* | 4.825 (5)* | 7.582 (3) | 7.767 (2) | 6.635 (4)* |
-| 10 | **7.582 (3)** | 6.635 (4)* | 4.825 (4)* | 4.825 (5)* | 4.825 (5)* | 4.825 (5)* | **7.582 (3)** | 7.767 (2) | 6.635 (4)* |
-| 11 | 6.635 (4)* | 4.825 (5)* | 4.615 (5)* | 4.615 (6)* | 4.615 (6)* | 4.615 (6)* | 6.635 (4)* | 7.767 (2) | 4.825 (5)* |
-| 12 | 6.635 (4)* | 4.825 (5)* | 4.615 (5)* | 4.615 (6)* | 4.615 (6)* | 4.615 (6)* | 6.635 (4)* | 7.582 (2) | 4.825 (5)* |
-| 13 | 4.825 (5)* | 4.615 (6)* | 4.615 (6)* | 4.615 (7)* | 4.615 (7)* | 4.615 (7)* | 4.825 (5)* | 7.582 (2) | 4.615 (6)* |
-| 14 | 4.615 (5)* | 4.615 (6)* | 4.615 (6)* | 4.615 (7)* | 4.615 (7)* | 4.615 (7)* | 4.615 (5)* | **7.582 (2)** | 4.615 (6)* |
-| 15 | 4.615 (5)* | 4.615 (7)* | 4.615 (7)* |  |  |  | 4.615 (5)* | 6.635 (4)* | 4.615 (7)* |
-| 16 | 4.615 (6)* | 4.615 (7)* | 4.615 (7)* |  |  |  | 4.615 (6)* | 6.635 (4)* | 4.615 (7)* |
-| 17 | 4.615 (6)* | 4.615 (7)* | 4.615 (7)* |  |  |  | 4.615 (7)* | 6.635 (4)* |  |
-| 18 | 4.615 (7)* |  |  |  |  |  | 4.615 (7)* | 6.635 (4)* |  |
-| 19 | 4.615 (7)* |  |  |  |  |  |  | 4.825 (5)* |  |
-| 20 | 4.615 (7)* |  |  |  |  |  |  | 4.825 (5)* |  |
-| 21 |  |  |  |  |  |  |  | 4.825 (5)* |  |
-| 22 |  |  |  |  |  |  |  | 4.825 (5)* |  |
-| 23 |  |  |  |  |  |  |  | 4.825 (5)* |  |
-| 24 |  |  |  |  |  |  |  | 4.615 (6)* |  |
-| 25 |  |  |  |  |  |  |  | 4.615 (6)* |  |
-| 26 |  |  |  |  |  |  |  | 4.615 (6)* |  |
-| 27 |  |  |  |  |  |  |  | 4.615 (7)* |  |
-| 28 |  |  |  |  |  |  |  | 4.615 (7)* |  |
-| 29 |  |  |  |  |  |  |  | 4.615 (7)* |  |
-| 30 |  |  |  |  |  |  |  | 4.615 (7)* |  |
+| iter | native | p3g | p3f | F | M2 | MG2 | FL | PL | PLF | FP3 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 3 | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) |
+| 4 | 9.099 (2) | 8.381 (2) | 8.381 (2) | 7.767 (3) | 7.767 (3) | 7.767 (3) | 9.099 (2) | 9.099 (2) | 8.166 (2) | 7.582 (3) |
+| 5 | 9.367 (2) | 8.166 (2) | 8.166 (2) | **7.767 (3)** | **7.767 (3)** | **7.767 (3)** | 9.367 (2) | 9.367 (2) | 7.767 (2) | 7.406 (3) |
+| 6 | 9.099 (2) | 8.166 (2) | 8.166 (2) | 6.776 (4)* | 6.776 (4)* | 6.776 (4)* | 9.099 (2) | 9.099 (2) | 7.767 (2) | 6.923 (3) |
+| 7 | 8.846 (2) | 7.077 (3) | 7.077 (3) | 6.635 (4)* | 6.635 (4)* | 6.635 (4)* | 8.846 (2) | 8.846 (2) | 7.582 (2) | **7.077 (3)** |
+| 8 | 9.099 (2) | **7.077 (3)** | **7.077 (3)** | 6.635 (4)* | 6.635 (4)* | 6.635 (4)* | 9.099 (2) | 9.099 (2) | **7.582 (2)** | 4.825 (4)* |
+| 9 | 7.582 (3) | 6.635 (4)* | 4.825 (4)* | 4.825 (5)* | 4.825 (5)* | 4.825 (5)* | 7.582 (3) | 7.767 (2) | 6.635 (4)* | 4.825 (4)* |
+| 10 | **7.582 (3)** | 6.635 (4)* | 4.825 (4)* | 4.825 (5)* | 4.825 (5)* | 4.825 (5)* | **7.582 (3)** | 7.767 (2) | 6.635 (4)* | 4.615 (5)* |
+| 11 | 6.635 (4)* | 4.825 (5)* | 4.615 (5)* | 4.615 (6)* | 4.615 (6)* | 4.615 (6)* | 6.635 (4)* | 7.767 (2) | 4.825 (5)* | 4.615 (5)* |
+| 12 | 6.635 (4)* | 4.825 (5)* | 4.615 (5)* | 4.615 (6)* | 4.615 (6)* | 4.615 (6)* | 6.635 (4)* | 7.582 (2) | 4.825 (5)* | 4.615 (6)* |
+| 13 | 4.825 (5)* | 4.615 (6)* | 4.615 (6)* | 4.615 (7)* | 4.615 (7)* | 4.615 (7)* | 4.825 (5)* | 7.582 (2) | 4.615 (6)* | 4.615 (7)* |
+| 14 | 4.615 (5)* | 4.615 (6)* | 4.615 (6)* | 4.615 (7)* | 4.615 (7)* | 4.615 (7)* | 4.615 (5)* | **7.582 (2)** | 4.615 (6)* | 4.615 (7)* |
+| 15 | 4.615 (5)* | 4.615 (7)* | 4.615 (7)* |  |  |  | 4.615 (5)* | 6.635 (4)* | 4.615 (7)* |  |
+| 16 | 4.615 (6)* | 4.615 (7)* | 4.615 (7)* |  |  |  | 4.615 (6)* | 6.635 (4)* | 4.615 (7)* |  |
+| 17 | 4.615 (6)* | 4.615 (7)* | 4.615 (7)* |  |  |  | 4.615 (7)* | 6.635 (4)* |  |  |
+| 18 | 4.615 (7)* |  |  |  |  |  | 4.615 (7)* | 6.635 (4)* |  |  |
+| 19 | 4.615 (7)* |  |  |  |  |  |  | 4.825 (5)* |  |  |
+| 20 | 4.615 (7)* |  |  |  |  |  |  | 4.825 (5)* |  |  |
+| 21 |  |  |  |  |  |  |  | 4.825 (5)* |  |  |
+| 22 |  |  |  |  |  |  |  | 4.825 (5)* |  |  |
+| 23 |  |  |  |  |  |  |  | 4.825 (5)* |  |  |
+| 24 |  |  |  |  |  |  |  | 4.615 (6)* |  |  |
+| 25 |  |  |  |  |  |  |  | 4.615 (6)* |  |  |
+| 26 |  |  |  |  |  |  |  | 4.615 (6)* |  |  |
+| 27 |  |  |  |  |  |  |  | 4.615 (7)* |  |  |
+| 28 |  |  |  |  |  |  |  | 4.615 (7)* |  |  |
+| 29 |  |  |  |  |  |  |  | 4.615 (7)* |  |  |
+| 30 |  |  |  |  |  |  |  | 4.615 (7)* |  |  |
 
 Figures:
 
@@ -318,13 +322,13 @@ Measure the fraction of particles still jumping >30° between updates at each st
 
 ```bash
 cd /opt/relion-opt-tools/testbed
-# per-run table (49 runs; ladder runs add --log-kv D4L)
+# per-run table (51 runs; ladder runs add --log-kv D4L)
 python3 tools/refine_report.py table runs/D4/pass3b/bg2/cnf-1 \
     --md runs/D4/reports/bg/tables/pass3b_bg2_cnf-1.md \
     --json runs/D4/reports/bg/tables/pass3b_bg2_cnf-1.json
 python3 tools/refine_report.py table runs/D4/ladder/bg/PL-v --log-kv D4L \
     --md runs/D4/reports/bg/tables/ladder_bg_PL-v.md --json runs/D4/reports/bg/tables/ladder_bg_PL-v.json
-#   driven by reports/_make_tables.sh (26 BG + 12 HA + 11 RIB)
+#   driven by reports/_make_tables.sh (28 BG + 12 HA + 11 RIB)
 # per-specimen comparison
 python3 tools/refine_report.py compare native-cnf1=runs/D4/pass3b/bg2/cnf-1 ... \
     --from-iter 3 --md runs/D4/reports/bg/compare.md --json runs/D4/reports/bg/compare.json
@@ -340,4 +344,4 @@ python3 reports/res_by_iter.py --from-iter 3
 
 - `table` reports `ang_deg` as the ladder **stage's** finest angular step (`360/(6·2^(hp+A+S−2))`, S2 = native), not the nominal order-2 step; the tool was fixed for this, so ladder rows read as they actually search.
 - `compare` wall columns: `wall_own_s` from the checkpoint rewrite (or it000) to the final joined model, **excluding** fork start-up (`startup_s`, launch → checkpoint rewrite); `wall_from_K_vs_first` is Δ vs the first run in the call.
-- All 49 `table`, 3 `compare` and 15 `fsc` calls exited 0 (`reports/_logs/`).
+- All 51 `table`, 3 `compare` and 15 `fsc` calls exited 0 (`reports/_logs/`).

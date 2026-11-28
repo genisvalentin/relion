@@ -363,6 +363,12 @@ public:
      * If only_nonzero_prior is true, then only the orientations with non-zero prior probabilities will be returned
      * This is for local angular searches
      */
+    // Testbed D4 ladder: the single oversampled orientation iover_rot of getOrientations(idir, ipsi, oversampling_order, ...),
+    // computed with the identical arithmetic (enumeration order ((j - fact*y) * fact + (i - fact*x)) * npsi + ipsi_over).
+    void getOrientationOversampled(long int idir, long int ipsi, int oversampling_order, long int iover_rot,
+            RFLOAT &rot, RFLOAT &tilt, RFLOAT &psi,
+            std::vector<int> &pointer_dir_nonzeroprior, std::vector<int> &pointer_psi_nonzeroprior);
+
     void getOrientations(long int idir, long int ipsi, int oversampling_order,
     		std::vector<RFLOAT > &my_rot, std::vector<RFLOAT > &my_tilt, std::vector<RFLOAT > &my_psi,
     		std::vector<int> &pointer_dir_nonzeroprior, std::vector<RFLOAT> &directions_prior,

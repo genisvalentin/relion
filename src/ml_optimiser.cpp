@@ -1327,8 +1327,8 @@ void MlOptimiser::read(FileName fn_in, int rank, bool do_prevent_preread)
     // Testbed D4 pass ladder: global stage S in {2,3,4} (absent = 2)
     if (!MD.getValue(EMDL_OPTIMISER_D4_LADDER_STAGE, d4l_stage))
         d4l_stage = 2;
-    if (d4l_stage < 2 || d4l_stage > 4)
-        REPORT_ERROR("MlOptimiser::read: invalid rlnD4LadderStage (expected 2, 3, or 4)");
+    if (d4l_stage < 2 || d4l_stage > 9 || (d4l::requested() && d4l_stage > d4l::maxStage()))
+        REPORT_ERROR("MlOptimiser::read: invalid rlnD4LadderStage (expected 2..RELION_D4_LADDER_MAX_STAGE)");
     if (!MD.getValue(EMDL_TOMO_TOMOGRAMS_FILE_NAME, fn_tomo))
         fn_tomo = "";
     if (!MD.getValue(EMDL_TOMO_TRAJECTORIES_FILE_NAME, fn_motion))
@@ -10327,7 +10327,10 @@ int MlOptimiser::d4lEffectiveStage() const
 {
     if (!d4lActive())
         return 2;
-    if (mymodel.orientational_prior_mode != NOPRIOR || do_join_random_halves || (iter == 1 && do_firstiter_cc))
+    if (mymodel.orientational_prior_mode != NOPRIOR || (iter == 1 && do_firstiter_cc))
+        return 2;
+    // the final joined iteration keeps the finest passes in the global-only variant (it never reaches a finer grid)
+    if (do_join_random_halves && !d4l::globalOnly())
         return 2;
     return d4l_stage;
 }
@@ -10460,7 +10463,7 @@ void MlOptimiser::updateAngularSampling(bool myverb)
         // But don't go down to local searches too early, i.e. at last exhaustive sampling first stabilise resolution
         bool do_proceed_resolution = (auto_resolution_based_angles &&
                                       myresol_angstep < old_rottilt_step &&
-                                      d4l_cur_v + 1 != autosampling_hporder_local_searches);
+                                      (d4l::globalOnly() || d4l_cur_v + 1 != autosampling_hporder_local_searches));
         do_proceed_resolution = (do_proceed_resolution || nr_iter_wo_resol_gain >= MAX_NR_ITER_WO_RESOL_GAIN);
 
         // testbed D1: with random subsets the per-iteration changes in hidden variables compare poses from different iterations, so ignore them in the (subset) global phase
@@ -10556,11 +10559,21 @@ void MlOptimiser::updateAngularSampling(bool myverb)
             // send the ladder straight into local searches at order L, where the native tests apply on the real grid.
             const bool native_fine_enough = (maximum_angular_sampling > 0. && old_rottilt_step < maximum_angular_sampling)
                 || (old_rottilt_step < 0.75 * acc_rot && !(minimum_angular_sampling > 0. && old_rottilt_step > minimum_angular_sampling));
-            const bool d4l_fine_to_local = d4l_in_ladder && !has_converged && !do_join_random_halves && native_fine_enough;
+            const bool d4l_fine_to_local = d4l_in_ladder && !d4l::globalOnly() && !has_converged && !do_join_random_halves && native_fine_enough;
+            // D4 global-only ladder: no local phase; at the last stage a further step-down is "fine enough"
+            const bool d4l_global_cap = d4l_in_ladder && d4l::globalOnly() && d4l_stage >= d4l::maxStage();
             if (all_bodies_are_done
                 || (native_fine_enough && !d4l_fine_to_local)
+                || d4l_global_cap
                 || (d4l_in_ladder && (has_converged || do_join_random_halves)))
             {
+                if (d4l_in_ladder && d4l::globalOnly() && !has_fine_enough_angular_sampling && !has_converged && !do_join_random_halves)
+                {
+                    d4l_event = d4l::EV_GLOBAL_FINE;
+                    if (myverb)
+                        std::cout << " D4L global-only fine enough iter=" << iter << " stage=" << d4l_stage << " finest=" << old_rottilt_step
+                                  << " acc_rot=" << acc_rot << (d4l_global_cap ? " (max stage)" : "") << std::endl;
+                }
                 // don't change angular sampling, as it is already fine enough
                 has_fine_enough_angular_sampling = true;
             }
@@ -10620,10 +10633,12 @@ void MlOptimiser::updateAngularSampling(bool myverb)
                         std::cout << " D4L fine-enough in global ladder iter=" << iter << " (stage=" << d4l_stage << " v=" << d4l_cur_v
                                   << " finest=" << old_rottilt_step << " acc_rot=" << acc_rot << "): -> local searches at order "
                                   << autosampling_hporder_local_searches << std::endl;
-                    if (d4l_in_ladder && d4l_stage < 4 && d4l_cur_v < autosampling_hporder_local_searches && !d4l_fine_to_local)
+                    if (d4l_in_ladder && !d4l_fine_to_local &&
+                        (d4l::globalOnly() ? d4l_stage < d4l::maxStage()
+                                           : (d4l_stage < 4 && d4l_cur_v < autosampling_hporder_local_searches)))
                     {
-                        // D4 pass ladder: S2 -> S3 or S3 -> S4 on the fixed coarse grid h0 (keep orientations and pdf_direction)
-                        d4l_event = (d4l_stage == 2) ? d4l::EV_S2_S3 : d4l::EV_S3_S4;
+                        // D4 pass ladder: S -> S+1 on the fixed coarse grid h0 (keep orientations and pdf_direction)
+                        d4l_event = (d4l_stage == 2) ? d4l::EV_S2_S3 : (d4l_stage == 3) ? d4l::EV_S3_S4 : d4l::EV_DEEPER;
                         d4l_stage++;
                         new_hp_order = sampling.healpix_order;
                     }

@@ -2015,6 +2015,72 @@ void HealpixSampling::getOrientations(long int idir, long int ipsi, int oversamp
 }
 
 
+void HealpixSampling::getOrientationOversampled(long int idir, long int ipsi, int oversampling_order, long int iover_rot,
+		RFLOAT &rot_out, RFLOAT &tilt_out, RFLOAT &psi_out,
+		std::vector<int> &pointer_dir_nonzeroprior, std::vector<int> &pointer_psi_nonzeroprior)
+{
+	long int my_idir, my_ipsi;
+	if (pointer_dir_nonzeroprior.size() > idir && pointer_psi_nonzeroprior.size() > ipsi)
+	{
+		my_idir = pointer_dir_nonzeroprior[idir];
+		my_ipsi = pointer_psi_nonzeroprior[ipsi];
+	}
+	else
+	{
+		my_idir = idir;
+		my_ipsi = ipsi;
+	}
+	RFLOAT rot = 0., tilt = 0., psi;
+	if (oversampling_order == 0)
+	{
+		rot = rot_angles[my_idir];
+		tilt = tilt_angles[my_idir];
+		psi = psi_angles[my_ipsi];
+	}
+	else
+	{
+		const int nr_ipsi_over = ROUND(std::pow(2., oversampling_order));
+		const int ipsi_over = (int)(iover_rot % nr_ipsi_over);
+		psi = psi_angles[my_ipsi] - 0.5 * psi_step + (0.5 + ipsi_over) * psi_step / nr_ipsi_over;
+		if (!is_3D)
+		{
+			if (psi > 180.)
+				psi -= 360.;
+		}
+		else
+		{
+			Healpix_Base HealPixOver(oversampling_order + healpix_order, NEST);
+			const int fact = HealPixOver.Nside()/healpix_base.Nside();
+			int x, y, face;
+			healpix_base.nest2xyf(directions_ipix[my_idir], x, y, face);
+			const long int d = iover_rot / nr_ipsi_over;
+			const int j = fact * y + (int)(d / fact), i = fact * x + (int)(d % fact);
+			const long int overpix = HealPixOver.xyf2nest(i, j, face);
+			double zz, phi;
+			HealPixOver.pix2ang_z_phi(overpix, zz, phi);
+			rot = RAD2DEG(phi);
+			tilt = ACOSD(zz);
+			checkDirection(rot, tilt);
+		}
+	}
+	if (ABS(random_perturbation) > 0.)
+	{
+		RFLOAT myperturb = random_perturbation * getAngularSampling();
+		if (is_3D)
+		{
+			Matrix2D<RFLOAT> A(3,3), R(3,3);
+			Euler_angles2matrix(rot, tilt, psi, A);
+			Euler_angles2matrix(myperturb, myperturb, myperturb, R);
+			A = A * R;
+			Euler_matrix2angles(A, rot, tilt, psi);
+		}
+		else
+			psi += myperturb;
+	}
+	rot_out = rot; tilt_out = tilt; psi_out = psi;
+}
+
+
 void HealpixSampling::pushbackOversampledPsiAngles(long int ipsi, int oversampling_order,
 		RFLOAT rot, RFLOAT tilt, std::vector<RFLOAT> &oversampled_rot,
 		std::vector<RFLOAT> &oversampled_tilt, std::vector<RFLOAT> &oversampled_psi)

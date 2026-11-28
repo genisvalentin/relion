@@ -296,6 +296,21 @@ long unsigned generateProjectionSetupFine(
 				// D4 pass 3: only coarse orientations that contain a significant pass-2 parent
 				if (op.d4p3 != nullptr && !op.d4p3->hasOrient(iorientclass))
 					continue;
+				// D4 ladder deep passes: enumerate only the children of significant parents (same order and angles)
+				if (op.d4p3 != nullptr && op.d4p3->fastEnum)
+				{
+					static thread_local std::vector<long> kids;
+					op.d4p3->childrenOf(iorientclass, kids);
+					for (long iover_rot : kids)
+					{
+						RFLOAT r, t, p;
+						baseMLO->sampling.getOrientationOversampled(idir, ipsi, sp.current_oversampling, iover_rot, r, t, p,
+								op.pointer_dir_nonzeroprior, op.pointer_psi_nonzeroprior);
+						ProjectionData.pushBackAll((long unsigned)iclass, r, t, p, iorientclass, iover_rot);
+						orientation_num ++;
+					}
+					continue;
+				}
 				// Now get the oversampled (rot, tilt, psi) triplets
 				// This will be only the original (rot,tilt,psi) triplet in the first pass (sp.current_oversampling==0)
 				baseMLO->sampling.getOrientations(idir, ipsi, sp.current_oversampling, oversampled_rot, oversampled_tilt, oversampled_psi,

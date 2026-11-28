@@ -3174,17 +3174,28 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
     if(baseMLO->do_skip_align || baseMLO->do_skip_rotate)
            baseMLO->sampling.getOrientations(sp.idir_min, sp.ipsi_min, sp.current_oversampling, oversampled_rot, oversampled_tilt, oversampled_psi,
                    op.pointer_dir_nonzeroprior, op.directions_prior, op.pointer_psi_nonzeroprior, op.psi_prior);
-    else
+    else if (!(d4l::requested() && (d4l::fastEnumForced() || sp.current_oversampling > baseMLO->adaptive_oversampling + 2)))
            baseMLO->sampling.getOrientations(op.max_index.idir, op.max_index.ipsi, sp.current_oversampling, oversampled_rot, oversampled_tilt, oversampled_psi,
                 op.pointer_dir_nonzeroprior, op.directions_prior, op.pointer_psi_nonzeroprior, op.psi_prior);
 
     // orientation oversampling of the finest pass (== adaptive_oversampling natively; A+1 after D4 pass 3)
+    RFLOAT rot, tilt, psi;
+    if (!(baseMLO->do_skip_align || baseMLO->do_skip_rotate) && d4l::requested() &&
+        (d4l::fastEnumForced() || sp.current_oversampling > baseMLO->adaptive_oversampling + 2))
+    {
+        // D4 ladder deep passes: only the selected orientation (the full enumeration has 8^level entries)
+        baseMLO->sampling.getOrientationOversampled(op.max_index.idir, op.max_index.ipsi, sp.current_oversampling, op.max_index.ioverrot,
+                rot, tilt, psi, op.pointer_dir_nonzeroprior, op.pointer_psi_nonzeroprior);
+    }
+    else
+    {
     baseMLO->sampling.getOrientations(op.max_index.idir, op.max_index.ipsi, sp.current_oversampling, oversampled_rot, oversampled_tilt, oversampled_psi,
             op.pointer_dir_nonzeroprior, op.directions_prior, op.pointer_psi_nonzeroprior, op.psi_prior);
 
-    RFLOAT rot = oversampled_rot[op.max_index.ioverrot];
-    RFLOAT tilt = oversampled_tilt[op.max_index.ioverrot];
-    RFLOAT psi = oversampled_psi[op.max_index.ioverrot];
+    rot = oversampled_rot[op.max_index.ioverrot];
+    tilt = oversampled_tilt[op.max_index.ioverrot];
+    psi = oversampled_psi[op.max_index.ioverrot];
+    }
 
     int icol_rot  = (baseMLO->mymodel.nr_bodies == 1) ? METADATA_ROT  : 0 + METADATA_LINE_LENGTH_BEFORE_BODIES + (ibody) * METADATA_NR_BODY_PARAMS;
     int icol_tilt = (baseMLO->mymodel.nr_bodies == 1) ? METADATA_TILT : 1 + METADATA_LINE_LENGTH_BEFORE_BODIES + (ibody) * METADATA_NR_BODY_PARAMS;
@@ -4395,6 +4406,7 @@ void d4lRunSingleChildPass(MlClass *myInstance, OptimisationParamters &op, Sampl
 	const long translation_num = (long)(sp.itrans_max - sp.itrans_min + 1) * nrt;
 
 	mask.init(baseMLO->sampling.is_3D, parent_level, nro_par, nro_chi, translation_num);
+	mask.fastEnum = d4l::fastEnumForced() || child_level > baseMLO->adaptive_oversampling + 2;
 	const size_t n_in = FPW_in.weights.getSize();
 	const XFLOAT sigw_in = (XFLOAT)op.significant_weight;
 	long nsig_in = 0;
@@ -4550,7 +4562,7 @@ bool d4lRunExtraPasses(MlClass *myInstance, OptimisationParamters &op, SamplingP
 				mask3, ptrFactory, ibody, dump, cap3, us3);
 		d4l::addPass3(cap3.nsig_in, cap3.parents, cap3.children, cap3.leaves, us3);
 	}
-	else // S == 4
+	else if (S == 4)
 	{
 		IndexedDataArray FPW3(ptrFactory);
 		std::vector<IndexedDataArrayMask> FPCM3(baseMLO->mymodel.nr_classes, ptrFactory);
@@ -4563,6 +4575,30 @@ bool d4lRunExtraPasses(MlClass *myInstance, OptimisationParamters &op, SamplingP
 				mask4, ptrFactory, ibody, dump, cap4, us4);
 		d4l::addPass4(cap4.nsig_in, cap4.parents, cap4.children, cap4.leaves, us4);
 		FPW3.dual_free_all();
+	}
+	else // S >= 5 (global-only ladder): passes 3 .. S, each refining the previous pass's significant samples
+	{
+		const int nclass = baseMLO->mymodel.nr_classes;
+		IndexedDataArray FPWa(ptrFactory), FPWb(ptrFactory);
+		std::vector<IndexedDataArrayMask> FPCMa(nclass, ptrFactory), FPCMb(nclass, ptrFactory);
+		ProjectionParams FPDa(nclass), FPDb(nclass);
+		IndexedDataArray *in = &FPW2;
+		for (int pass = 3; pass <= S; pass++)
+		{
+			const bool last = (pass == S);
+			IndexedDataArray &out = last ? FPW_out : ((pass % 2) ? FPWa : FPWb);
+			std::vector<IndexedDataArrayMask> &cm = last ? FPCM_out : ((pass % 2) ? FPCMa : FPCMb);
+			ProjectionParams &pd = last ? FPD_out : ((pass % 2) ? FPDa : FPDb);
+			D4P3Mask mk;
+			D4LPassCapture cp;
+			double us = 0.;
+			d4lRunSingleChildPass<MlClass>(myInstance, op, sp, A + pass - 3, *in, out, cm, pd, mk, ptrFactory, ibody, false, cp, us);
+			if (pass == 3) d4l::addPass3(cp.nsig_in, cp.parents, cp.children, cp.leaves, us);
+			else if (pass == 4) d4l::addPass4(cp.nsig_in, cp.parents, cp.children, cp.leaves, us);
+			else d4l::addPassDeep(cp.nsig_in, cp.parents, cp.children, cp.leaves, us);
+			in = &out;
+		}
+		return true;
 	}
 
 	if (dump)

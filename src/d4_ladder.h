@@ -34,10 +34,19 @@
 
 namespace d4l
 {
-enum Event { EV_NONE = 0, EV_S2_S3 = 1, EV_S3_S4 = 2, EV_S4_LOCAL = 3 };
+enum Event { EV_NONE = 0, EV_S2_S3 = 1, EV_S3_S4 = 2, EV_S4_LOCAL = 3, EV_DEEPER = 4, EV_GLOBAL_FINE = 5 };
 const char *eventName(int ev);
 
 bool requested();
+// Global-only variant (RELION_D4_LADDER_GLOBAL=1, implies RELION_D4_LADDER): never enter local searches. Every native
+// step-down adds one pass on the fixed coarse grid (S -> S+1, finest step halves) up to maxStage(); the native
+// fine-enough test (finest step < 0.75 acc_rot) and the convergence rules are applied to the finest pass, and the final
+// joined iteration keeps the current stage. RELION_D4_LADDER_MAX_STAGE (default 8; finest level A+S-2).
+bool globalOnly();
+int maxStage();
+// Child enumeration of extra passes: only the 8 children of significant parents (instead of every oversampled
+// orientation of the coarse cell) for child levels > A+2; RELION_D4_LADDER_FAST_ENUM=1 forces it for all levels (parity test).
+bool fastEnumForced();
 // Test hooks for L2 verification (c):
 //   RELION_D4_LADDER_TEST_STAGE=2|3|4 : force stage S in a non-auto global run (implies allowNonAuto).
 //   RELION_D4_LADDER_ALLOW_NONAUTO=1  : allow RELION_D4_LADDER in non-auto global runs.
@@ -66,12 +75,15 @@ enum
 	C_P4_CHILDREN,
 	C_P4_LEAVES,
 	C_P4_US,
+	C_PD_LEAVES,
+	C_PD_US,
 	C_N
 };
 void addParticle();
 void addPass3(long sig2, long parents, long children, long leaves, double us);
 void addPass4(long sig3, long parents, long children, long leaves, double us);
 void take(double *out);
+void addPassDeep(long sig, long parents, long children, long leaves, double us);  // passes >= 5, aggregated
 void report(int iter, int stage, int v, double finest_deg, int event, const double *glob);
 }
 

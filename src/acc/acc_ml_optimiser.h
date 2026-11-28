@@ -138,6 +138,7 @@ public:
 // by parent orientation (iorientclass, oversampled rot index at level A_parent) -> row over the translation list
 // j = itrans_local * nr_oversampled_trans + iover_trans (1 = significant in parent pass). Used while child-pass jobs
 // at level A_parent + 1 are built (generateProjectionSetupFine / makeJobsForDiff2Fine); null in native passes.
+#include <algorithm>
 struct D4P3Mask
 {
 	bool is3D = true;
@@ -146,13 +147,37 @@ struct D4P3Mask
 	std::unordered_map<size_t, size_t> rowOf;  // key iorientclass * nro2 + iover_rot2 -> row index
 	std::unordered_map<size_t, int> orients;   // iorientclass -> number of parents in it
 	std::vector<char> rows;                    // rowOf.size() x translation_num
+	// D4 ladder fast child enumeration: significant parents per coarse orientation (filled by set())
+	bool fastEnum = false;
+	int childLevel = 0;
+	std::unordered_map<size_t, std::vector<long> > parentsOf;
 
 	void init(bool is_3D, int A, long nr_over_rot2, long nr_over_rot3, long ntrans)
 	{
 		is3D = is_3D; nro2 = nr_over_rot2; nro3 = nr_over_rot3; translation_num = ntrans;
 		fact3 = 1L << (A + 1);
 		npsi3 = 1L << (A + 1);
-		rowOf.clear(); orients.clear(); rows.clear();
+		rowOf.clear(); orients.clear(); rows.clear(); parentsOf.clear();
+		fastEnum = false; childLevel = A + 1;
+	}
+	// Sorted level-(A+1) oversampled-rot indices of all children of the significant parents in this coarse orientation
+	// (the order in which the full getOrientations enumeration would meet them).
+	inline void childrenOf(size_t iorientclass, std::vector<long> &out) const
+	{
+		out.clear();
+		auto it = parentsOf.find(iorientclass);
+		if (it == parentsOf.end()) return;
+		for (long p : it->second)
+		{
+			if (!is3D) { out.push_back(2 * p); out.push_back(2 * p + 1); continue; }
+			const long hp = npsi3 / 2, hf = fact3 / 2;
+			const long q = p % hp, c = p / hp, J = c / hf, I = c % hf;
+			for (long dj = 0; dj < 2; dj++)
+				for (long di = 0; di < 2; di++)
+					for (long dq = 0; dq < 2; dq++)
+						out.push_back(((2 * J + dj) * fact3 + (2 * I + di)) * npsi3 + 2 * q + dq);
+		}
+		std::sort(out.begin(), out.end());
 	}
 	// Parent (level A) oversampled-rot index of a level-(A+1) oversampled-rot index. HealpixSampling::getOrientations
 	// enumerates (fine-face row jj, column ii, psi) as ((jj * fact + ii) * npsi + ipsi); nested children of a level-A
@@ -174,6 +199,7 @@ struct D4P3Mask
 			r = rowOf.size();
 			rowOf.emplace(key, r);
 			orients[iorientclass]++;
+			parentsOf[iorientclass].push_back(iover_rot2);
 			rows.resize(rows.size() + translation_num, 0);
 		}
 		else

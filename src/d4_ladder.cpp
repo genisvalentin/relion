@@ -24,13 +24,42 @@ const char *eventName(int ev)
 	case EV_S2_S3: return "S2->S3";
 	case EV_S3_S4: return "S3->S4";
 	case EV_S4_LOCAL: return "S4->local";
+	case EV_DEEPER: return "S->S+1";
+	case EV_GLOBAL_FINE: return "global-fine";
 	default: return "none";
 	}
 }
 
 bool requested()
 {
-	static const bool on = envOn("RELION_D4_LADDER");
+	static const bool on = envOn("RELION_D4_LADDER") || envOn("RELION_D4_LADDER_GLOBAL");
+	return on;
+}
+
+bool globalOnly()
+{
+	static const bool on = envOn("RELION_D4_LADDER_GLOBAL");
+	return on;
+}
+
+int maxStage()
+{
+	static const int m = [] {
+		const char *e = getenv("RELION_D4_LADDER_MAX_STAGE");
+		const int v = (e != nullptr && e[0] != '\0') ? atoi(e) : (globalOnly() ? 8 : 4);
+		if (v < 2 || v > 9 || (!globalOnly() && v != 4))
+		{
+			std::cerr << " RELION_D4_LADDER_MAX_STAGE=" << v << ": expected 2..9 with RELION_D4_LADDER_GLOBAL=1 (4 otherwise)" << std::endl;
+			exit(1);
+		}
+		return v;
+	}();
+	return m;
+}
+
+bool fastEnumForced()
+{
+	static const bool on = envOn("RELION_D4_LADDER_FAST_ENUM");
 	return on;
 }
 
@@ -121,6 +150,14 @@ void addPass4(long sig3, long parents, long children, long leaves, double us)
 	g_cnt[C_P4_US] += us;
 }
 
+void addPassDeep(long sig, long parents, long children, long leaves, double us)
+{
+	std::lock_guard<std::mutex> lk(g_mutex);
+	(void)sig; (void)parents; (void)children;
+	g_cnt[C_PD_LEAVES] += (double)leaves;
+	g_cnt[C_PD_US] += us;
+}
+
 void take(double *out)
 {
 	std::lock_guard<std::mutex> lk(g_mutex);
@@ -147,6 +184,8 @@ void report(int iter, int stage, int v, double finest_deg, int event, const doub
 	   << " p4_children=" << (long long)g[C_P4_CHILDREN]
 	   << " p4_leaves=" << (long long)g[C_P4_LEAVES]
 	   << " p4_ms=" << std::fixed << std::setprecision(1) << g[C_P4_US] / 1000.
+	   << " pdeep_leaves=" << (long long)g[C_PD_LEAVES]
+	   << " pdeep_ms=" << std::fixed << std::setprecision(1) << g[C_PD_US] / 1000.
 	   << " particles=" << (long long)g[C_PARTICLES]
 	   << " sig2=" << (long long)g[C_SIG2]
 	   << " sig3=" << (long long)g[C_SIG3];

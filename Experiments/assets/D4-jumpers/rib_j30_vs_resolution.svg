@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="608" viewBox="0 0 1000 608" font-family="Helvetica,Arial,sans-serif" font-size="12">
+<rect width="1000" height="608" fill="white"/>
+<text x="84" y="26" font-size="15" font-weight="bold">D4 RIB — jumpers vs current resolution (global updates only)</text>
+<line x1="84" x2="700" y1="534.0" y2="534.0" stroke="#eee"/>
+<text x="76" y="538.0" text-anchor="end">0.0%</text>
+<line x1="84" x2="700" y1="352.8" y2="352.8" stroke="#eee"/>
+<text x="76" y="356.8" text-anchor="end">10.0%</text>
+<line x1="84" x2="700" y1="171.6" y2="171.6" stroke="#eee"/>
+<text x="76" y="175.6" text-anchor="end">20.0%</text>
+<line x1="629.7" x2="629.7" y1="64" y2="534" stroke="#f3f3f3"/>
+<text x="629.7" y="552" text-anchor="middle">10</text>
+<line x1="515.3" x2="515.3" y1="64" y2="534" stroke="#f3f3f3"/>
+<text x="515.3" y="552" text-anchor="middle">12.5</text>
+<line x1="400.9" x2="400.9" y1="64" y2="534" stroke="#f3f3f3"/>
+<text x="400.9" y="552" text-anchor="middle">15</text>
+<line x1="286.6" x2="286.6" y1="64" y2="534" stroke="#f3f3f3"/>
+<text x="286.6" y="552" text-anchor="middle">17.5</text>
+<line x1="172.2" x2="172.2" y1="64" y2="534" stroke="#f3f3f3"/>
+<text x="172.2" y="552" text-anchor="middle">20</text>
+<rect x="84" y="64" width="616" height="470" fill="none" stroke="#333"/>
+<text x="392" y="578" text-anchor="middle">current resolution (Å) — better resolution to the right</text>
+<text x="20" y="299" text-anchor="middle" transform="rotate(-90 20 299)">fraction with d &gt; 30°</text>
+<polyline points="84.0,98.8 299.0,171.8 375.3,384.3 418.4,421.4 438.1,434.9 474.1,447.3 490.7,456.7 490.7,464.1 474.1,470.3 490.7,476.5 506.4,479.8 506.4,481.0 474.1,481.1 654.4,504.2 654.4,488.8 662.8,504.5 662.8,503.7" fill="none" stroke="#1f77b4" stroke-width="1.5"/>
+<circle cx="662.8" cy="503.7" r="1.9" fill="#1f77b4"/>
+<line x1="716.0" x2="738.0" y1="74.0" y2="74.0" stroke="#1f77b4" stroke-width="2.5"/>
+<text x="744.0" y="78.0">native-cont</text>
+<polyline points="84.0,98.8 299.0,171.8 375.3,384.3 418.4,421.4 438.1,434.8 474.1,447.6 438.1,456.6 490.7,464.4 474.1,470.6 490.7,476.9 506.4,479.9 521.3,481.9 474.1,480.5 654.4,505.8 654.4,489.6 662.8,505.2 662.8,503.2" fill="none" stroke="#d62728" stroke-width="1.5"/>
+<circle cx="662.8" cy="503.2" r="1.9" fill="#d62728"/>
+<line x1="716.0" x2="738.0" y1="91.0" y2="91.0" stroke="#d62728" stroke-width="2.5"/>
+<text x="744.0" y="95.0">native-trunk</text>
+<polyline points="84.0,98.8 299.0,171.8 375.3,384.3 418.4,421.4 438.1,434.9 474.1,447.5 490.7,456.8 490.7,464.2 474.1,470.6 490.7,476.8 506.4,479.2 506.4,481.2 474.1,480.7 654.4,505.2 654.4,490.1 662.8,505.4 662.8,503.1" fill="none" stroke="#2ca02c" stroke-width="1.5"/>
+<circle cx="662.8" cy="503.1" r="1.9" fill="#2ca02c"/>
+<line x1="716.0" x2="738.0" y1="108.0" y2="108.0" stroke="#2ca02c" stroke-width="2.5"/>
+<text x="744.0" y="112.0">N2</text>
+<polyline points="84.0,98.8 299.0,171.8 474.1,387.5 561.7,420.0 585.6,434.7 596.7,442.6 617.6,452.6 617.6,462.7 617.6,466.5 617.6,472.8 693.1,502.0 693.1,476.9 700.0,492.5 700.0,493.1" fill="none" stroke="#ff7f0e" stroke-width="1.5"/>
+<circle cx="700.0" cy="493.1" r="1.9" fill="#ff7f0e"/>
+<line x1="716.0" x2="738.0" y1="125.0" y2="125.0" stroke="#ff7f0e" stroke-width="2.5"/>
+<text x="744.0" y="129.0">p3g</text>
+<polyline points="84.0,98.8 299.0,171.8 474.1,387.5 561.7,419.9 585.6,434.5 596.7,442.4 617.6,452.5 617.6,461.9 617.6,466.2 617.6,472.9 617.6,476.6 627.4,476.3 617.6,476.6 693.1,504.5 700.0,485.7 700.0,498.8 700.0,499.5" fill="none" stroke="#9467bd" stroke-width="1.5"/>
+<circle cx="700.0" cy="499.5" r="1.9" fill="#9467bd"/>
+<line x1="716.0" x2="738.0" y1="142.0" y2="142.0" stroke="#9467bd" stroke-width="2.5"/>
+<text x="744.0" y="146.0">p3f</text>
+<polyline points="84.0,98.8 299.0,171.8 521.3,388.2 596.7,420.3 617.6,447.1 636.8,453.5 645.8,461.7 645.8,471.2" fill="none" stroke="#8c564b" stroke-width="1.5"/>
+<circle cx="645.8" cy="471.2" r="1.9" fill="#8c564b"/>
+<line x1="716.0" x2="738.0" y1="159.0" y2="159.0" stroke="#8c564b" stroke-width="2.5"/>
+<text x="744.0" y="163.0">F</text>
+<polyline points="84.0,98.8 299.0,171.8 521.3,388.2 596.7,420.3 617.6,447.1 636.8,453.6 645.8,462.0 645.8,471.7" fill="none" stroke="#e377c2" stroke-width="1.5"/>
+<circle cx="645.8" cy="471.7" r="1.9" fill="#e377c2"/>
+<line x1="716.0" x2="738.0" y1="176.0" y2="176.0" stroke="#e377c2" stroke-width="2.5"/>
+<text x="744.0" y="180.0">M2</text>
+<polyline points="84.0,98.8 299.0,171.8 521.3,388.2 596.7,420.3 654.4,450.2 662.8,453.3 670.8,460.5 670.8,465.6" fill="none" stroke="#17becf" stroke-width="1.5"/>
+<circle cx="670.8" cy="465.6" r="1.9" fill="#17becf"/>
+<line x1="716.0" x2="738.0" y1="193.0" y2="193.0" stroke="#17becf" stroke-width="2.5"/>
+<text x="744.0" y="197.0">MG2</text>
+<polyline points="84.0,98.8 299.0,171.8 375.3,384.3 418.4,421.4 438.1,434.9 474.1,447.5 490.7,456.8 490.7,464.2 474.1,470.6 490.7,476.8 506.4,479.2 506.4,481.2 474.1,480.7 654.4,505.2 654.4,490.1 662.8,505.4 662.8,503.1" fill="none" stroke="#7f7f7f" stroke-width="1.5"/>
+<circle cx="662.8" cy="503.1" r="1.9" fill="#7f7f7f"/>
+<line x1="716.0" x2="738.0" y1="210.0" y2="210.0" stroke="#7f7f7f" stroke-width="2.5"/>
+<text x="744.0" y="214.0">FL</text>
+<polyline points="84.0,98.8 299.0,171.8 375.3,384.3 418.4,421.4 438.1,434.9 474.1,447.5 490.7,456.8 490.7,464.3 474.1,470.7 490.7,476.8 506.4,478.8 506.4,480.7 474.1,481.0 627.4,497.9 636.8,495.3 627.4,494.6 670.8,495.5 670.8,495.5 670.8,497.1 670.8,494.1" fill="none" stroke="#bcbd22" stroke-width="1.5"/>
+<circle cx="670.8" cy="494.1" r="1.9" fill="#bcbd22"/>
+<line x1="716.0" x2="738.0" y1="227.0" y2="227.0" stroke="#bcbd22" stroke-width="2.5"/>
+<text x="744.0" y="231.0">PL</text>
+<polyline points="84.0,98.8 299.0,171.8 474.1,387.5 561.7,420.0 585.6,434.7 607.4,442.4 617.6,452.7 617.6,461.8 662.8,478.1 662.8,479.9" fill="none" stroke="#aec7e8" stroke-width="1.5"/>
+<circle cx="662.8" cy="479.9" r="1.9" fill="#aec7e8"/>
+<line x1="716.0" x2="738.0" y1="244.0" y2="244.0" stroke="#aec7e8" stroke-width="2.5"/>
+<text x="744.0" y="248.0">PLF</text>
+<polyline points="84.0,98.9 299.0,171.8 596.7,388.4 636.8,417.9 662.8,449.1 662.8,449.3" fill="none" stroke="#ff9896" stroke-width="1.5"/>
+<circle cx="662.8" cy="449.3" r="1.9" fill="#ff9896"/>
+<line x1="716.0" x2="738.0" y1="261.0" y2="261.0" stroke="#ff9896" stroke-width="2.5"/>
+<text x="744.0" y="265.0">FP3</text>
+<polyline points="84.0,98.9 299.0,171.8 375.3,384.2 418.4,421.4 438.1,434.8 474.1,447.2 438.1,456.4 490.7,465.6 474.1,472.1 490.7,477.7 506.4,479.9 506.4,480.3 474.1,480.2 654.4,505.5 654.4,488.4 662.8,504.9 662.8,503.3" fill="none" stroke="#98df8a" stroke-width="1.5"/>
+<circle cx="662.8" cy="503.3" r="1.9" fill="#98df8a"/>
+<line x1="716.0" x2="738.0" y1="278.0" y2="278.0" stroke="#98df8a" stroke-width="2.5"/>
+<text x="744.0" y="282.0">native-trunk2</text>
+</svg>

@@ -140,4 +140,12 @@
 <circle cx="602.1" cy="534.0" r="1.9" fill="#7f7f7f"/>
 <line x1="1096.0" x2="1118.0" y1="91.0" y2="91.0" stroke="#7f7f7f" stroke-width="2.5" stroke-dasharray="6,3"/>
 <text x="1124.0" y="95.0">native-trunk2</text>
+<polyline points="84.0,106.7 112.8,505.2 141.6,528.4 170.4,525.7 199.1,530.7 227.9,531.3 256.7,527.2 285.5,530.7 314.3,530.7 343.1,529.2 371.9,529.5 400.6,529.2 429.4,529.2 458.2,530.7 487.0,528.6 515.8,529.5 544.6,524.8 573.4,530.7 602.1,528.9 630.9,529.2 659.7,528.9" fill="none" stroke="#bcbd22" stroke-width="1.5" stroke-dasharray="6,3"/>
+<circle cx="659.7" cy="528.9" r="1.9" fill="#bcbd22"/>
+<line x1="1096.0" x2="1118.0" y1="108.0" y2="108.0" stroke="#bcbd22" stroke-width="2.5" stroke-dasharray="6,3"/>
+<text x="1124.0" y="112.0">GO</text>
+<polyline points="84.0,106.7 112.8,505.2 141.6,524.8 170.4,523.9 199.1,528.4 227.9,527.8 256.7,525.4 285.5,529.5 314.3,529.2 343.1,528.9 371.9,527.5 400.6,527.8 429.4,528.6" fill="none" stroke="#aec7e8" stroke-width="1.5" stroke-dasharray="6,3"/>
+<circle cx="429.4" cy="528.6" r="1.9" fill="#aec7e8"/>
+<line x1="1096.0" x2="1118.0" y1="125.0" y2="125.0" stroke="#aec7e8" stroke-width="2.5" stroke-dasharray="6,3"/>
+<text x="1124.0" y="129.0">GOF</text>
 </svg>

@@ -32,10 +32,13 @@ are the read-only `tools/starfile_np.py` and `tools/euler_sym.py`. Output tables
 `runs/D4/jumpers/{bg,ha,rib}/`, indexed by its `README.md`. Figures copied to
 `Experiments/assets/D4-jumpers/`.
 
-**Run set (snapshot).** Every run in `runs/D4/reports/{bg,ha,rib}/compare.md` as of
-2026-11-28 02:35 UTC: 29 BG, 14 HA, 13 RIB runs, 56 in total.
-
-The driver `reports/_make_compare.sh` also lists `GO`, `GOF`, `native-trunk3`, which that `compare.md` does not report; they are outside this measurement.
+**Run set (snapshot).** Every label in `runs/D4/reports/{bg,ha,rib}/compare.json` that
+`reports/_make_compare.sh` maps to a path, re-measured 2026-11-28 12:05 UTC: 31 BG,
+17 HA, 16 RIB runs, 64 in total. This is the `compare.md` set plus the global-only arms
+`GO` and `GOF` on all three specimens and `native-trunk3` on HA and RIB (BG has no
+`native-trunk3`). `GO`/`GOF` never enter local search, so their `g` is the last update
+and their `W30_g` equals the final W30; their per-update and per-stage numbers are in
+`runs/D4/jumpers/<sp>/summary.md`.
 
 A run whose directory has no `run_itNNN_data.star` would be listed under "Runs skipped" in
 the specimen's `summary.md`; none was.
@@ -53,7 +56,8 @@ the specimen's `summary.md`; none was.
   (`pass3c/{ha,rib}/cont`, it016 / it028).
 - **g** — last global update: last iteration with `local = no` before local search starts;
   runs that never go local use their final iteration. `res_g`, `order`, `local` and the
-  specimen's `pmax` come from the same run's `refine_report.py table` JSON.
+  specimen's `pmax` come from the same run's `refine_report.py table` JSON. For the
+  global-only arms `GO`/`GOF`, `g` is therefore the last update and `W30_g` is the final W30.
 - **stillJumping / stableWrong** — of the particles > 30° from native at g (the W30 set):
   the fraction still jumping at g (d_g > 30°) and the fraction stable-but-wrong at g
   (d_g ≤ 10°); the remainder (10–30°) is "other".
@@ -62,7 +66,7 @@ the specimen's `summary.md`; none was.
 - **d05** — the run's final Δ0.5 Å from `reports/<sp>/compare.md` (positive = worse than the
   native reference).
 - Symmetry is read from each run's own `--sym` (the symlinked prefix iterations of a fork
-  carry the origin's command line). All 56 runs matched their specimen's group.
+  carry the origin's command line). All 64 runs matched their specimen's group.
 
 ## Consistency check against [[EXP-D4-TRACE]]
 
@@ -106,6 +110,8 @@ Per-run summary:
 | FP3 | 7 | 7.08 | 0.0% | 0.1% | 0.1% | 16.7% | 83.3% | 1.000 | 1.0 | 0.2% | 0.1% | -0.0077 | 60.0% |
 | FP3-2 | 7 | 7.08 | 0.0% | 0.1% | 0.1% | 16.7% | 83.3% | 1.000 | 1.0 | 0.2% | 0.1% | -0.0076 | 60.0% |
 | native-trunk2 | 10 | 7.58 | 0.0% | 0.2% | 0.0% | — | — | 0.944 | 2.0 | 0.0% | 0.0% | -0.0002 | — |
+| GO | 22 | 7.08 | 0.5% | 1.7% | 0.4% | 70.6% | 29.4% | 0.555 | 15.0 | 0.9% | 0.4% | +0.3445 | 43.6% |
+| GOF | 14 | 7.08 | 0.6% | 1.8% | 0.4% | 66.7% | 11.1% | 0.548 | 15.0 | 1.1% | 0.4% | +0.3432 | 36.7% |
 
 W30 set at the last global update g — counts and split:
 
@@ -140,6 +146,8 @@ W30 set at the last global update g — counts and split:
 | FP3 | 7 | 4501 | 6 | 1 (16.7%) | 5 (83.3%) | 0 (0.0%) | 10 | 60.0% |
 | FP3-2 | 7 | 4501 | 6 | 1 (16.7%) | 5 (83.3%) | 0 (0.0%) | 10 | 60.0% |
 | native-trunk2 | 10 | 4501 | 0 | 0 (—) | 0 (—) | 0 (—) | 0 | — |
+| GO | 22 | 4501 | 17 | 12 (70.6%) | 5 (29.4%) | 0 (0.0%) | 39 | 43.6% |
+| GOF | 14 | 4501 | 18 | 12 (66.7%) | 2 (11.1%) | 4 (22.2%) | 49 | 36.7% |
 
 Native floor (init / repeats vs `native-cnf1`):
 
@@ -151,17 +159,36 @@ Native floor (init / repeats vs `native-cnf1`):
 | N2 | 10 | 0.0% | 0.0% | 0.0% | 0.0% | +0.0001 |
 | native-trunk2 | 10 | 0.0% | 0.0% | 0.0% | 0.0% | -0.0002 |
 
-Spearman correlations across the 29 BG runs (rank permutation test, 20 000 draws):
+Spearman correlations across the 31 BG runs (rank permutation test, 20 000 draws):
 
 | x | y | Spearman rho | n | permutation p (20k) |
 |---|---|---|---|---|
-| J30_g | d05 | +0.082 | 29 | 0.6785 |
-| J30_g | final_W10 | +0.942 | 29 | 0.0000 |
-| W30_g | d05 | -0.072 | 29 | 0.7201 |
-| W30_g | final_W10 | +0.981 | 29 | 0.0000 |
-| stable_wrong | d05 | -0.516 | 22 | 0.0123 |
-| stable_wrong | final_W10 | -0.937 | 22 | 0.0000 |
-| J30_g | W30_g | +0.960 | 29 | 0.0000 |
+| J30_g | d05 | +0.211 | 31 | 0.2547 |
+| J30_g | final_W10 | +0.952 | 31 | 0.0000 |
+| W30_g | d05 | +0.083 | 31 | 0.6585 |
+| W30_g | final_W10 | +0.984 | 31 | 0.0000 |
+| stable_wrong | d05 | -0.600 | 24 | 0.0022 |
+| stable_wrong | final_W10 | -0.926 | 24 | 0.0000 |
+| J30_g | W30_g | +0.968 | 31 | 0.0000 |
+
+GO / GOF — pose noise at the first update of each stage
+(both never enter local search, so `g` is the last update and `W30_g` is the final W30):
+
+| label | stage | first it | res (Å) | J30 | W30 | pmax | nsig |
+|---|---|---|---|---|---|---|---|
+| GO | 2 | 3 | 9.95 | 29.3% | 2.2% | 0.317 | 8.0 |
+| GO | 3 | 9 | 7.77 | 0.7% | 0.2% | 0.758 | 6.0 |
+| GO | 4 | 12 | 7.58 | 0.6% | 0.3% | 0.785 | 10.0 |
+| GO | 5 | 15 | 7.08 | 0.6% | 0.2% | 0.741 | 14.0 |
+| GO | 6 | 19 | 6.92 | 0.9% | 0.2% | 0.493 | 15.0 |
+| GOF | 2 | 3 | 9.95 | 29.3% | 2.2% | 0.317 | 8.0 |
+| GOF | 3 | 4 | 8.17 | 1.8% | 0.7% | 0.724 | 4.0 |
+| GOF | 4 | 7 | 7.58 | 0.6% | 0.5% | 0.795 | 10.0 |
+| GOF | 5 | 9 | 7.08 | 0.8% | 0.3% | 0.745 | 13.0 |
+| GOF | 6 | 11 | 6.92 | 0.6% | 0.4% | 0.512 | 15.0 |
+
+Full per-update `J30` / `W30` / `pmax` / `nsig` for every update of `GO` and `GOF`:
+`runs/D4/jumpers/bg/summary.md`, `bg/GO.csv`, `bg/GOF.csv`.
 
 ![[bg_j30_vs_update.svg]]
 
@@ -191,6 +218,9 @@ Per-run summary:
 | PLF-b | 8 | 8.18 | 15.0% | 26.0% | 20.9% | 41.7% | 46.4% | 0.405 | 7.0 | 30.9% | 20.9% | +0.3752 | 67.5% |
 | FP3 | 6 | 7.98 | 8.5% | 14.6% | 14.9% | 23.3% | 68.3% | 0.425 | 4.0 | 22.3% | 14.9% | +0.1029 | 66.9% |
 | native-trunk2 | 11 | 8.18 | 6.6% | 11.6% | 1.1% | 47.0% | 45.4% | 0.758 | 3.0 | 1.9% | 1.2% | -0.0201 | 60.1% |
+| GO | 14 | 8.38 | 13.6% | 25.4% | 22.2% | 30.6% | 55.6% | 0.427 | 7.0 | 34.7% | 22.2% | +0.7106 | 64.0% |
+| GOF | 9 | 8.38 | 18.3% | 31.4% | 24.0% | 52.1% | 36.8% | 0.443 | 7.0 | 36.9% | 24.0% | +0.7482 | 65.0% |
+| native-trunk3 | 11 | 8.18 | 6.5% | 11.6% | 1.5% | 46.0% | 45.7% | 0.760 | 3.0 | 2.4% | 1.5% | -0.0296 | 61.6% |
 
 W30 set at the last global update g — counts and split:
 
@@ -210,6 +240,9 @@ W30 set at the last global update g — counts and split:
 | PLF-b | 8 | 50000 | 10432 | 4348 (41.7%) | 4839 (46.4%) | 1245 (11.9%) | 15456 | 67.5% |
 | FP3 | 6 | 50000 | 7456 | 1740 (23.3%) | 5091 (68.3%) | 625 (8.4%) | 11147 | 66.9% |
 | native-trunk2 | 11 | 50000 | 575 | 270 (47.0%) | 261 (45.4%) | 44 (7.7%) | 955 | 60.1% |
+| GO | 14 | 50000 | 11120 | 3404 (30.6%) | 6186 (55.6%) | 1530 (13.8%) | 17370 | 64.0% |
+| GOF | 9 | 50000 | 12005 | 6260 (52.1%) | 4416 (36.8%) | 1329 (11.1%) | 18465 | 65.0% |
+| native-trunk3 | 11 | 50000 | 726 | 334 (46.0%) | 332 (45.7%) | 60 (8.3%) | 1175 | 61.6% |
 
 Native floor (init / repeats vs `native-cont`):
 
@@ -219,18 +252,34 @@ Native floor (init / repeats vs `native-cont`):
 | native-trunk | 11 | 6.6% | 1.1% | 1.8% | 1.1% | -0.0097 |
 | N2 | 11 | 6.5% | 0.8% | 1.3% | 0.8% | +0.0121 |
 | native-trunk2 | 11 | 6.6% | 1.1% | 1.9% | 1.2% | -0.0201 |
+| native-trunk3 | 11 | 6.5% | 1.5% | 2.4% | 1.5% | -0.0296 |
 
-Spearman correlations across the 14 HA runs:
+Spearman correlations across the 17 HA runs (rank permutation test, 20 000 draws):
 
 | x | y | Spearman rho | n | permutation p (20k) |
 |---|---|---|---|---|
-| J30_g | d05 | +0.885 | 14 | 0.0000 |
-| J30_g | final_W10 | +0.949 | 14 | 0.0000 |
-| W30_g | d05 | +0.840 | 14 | 0.0002 |
-| W30_g | final_W10 | +0.981 | 14 | 0.0000 |
-| stable_wrong | d05 | +0.330 | 14 | 0.2400 |
-| stable_wrong | final_W10 | +0.400 | 14 | 0.1510 |
-| J30_g | W30_g | +0.935 | 14 | 0.0000 |
+| J30_g | d05 | +0.926 | 17 | 0.0000 |
+| J30_g | final_W10 | +0.928 | 17 | 0.0000 |
+| W30_g | d05 | +0.860 | 17 | 0.0001 |
+| W30_g | final_W10 | +0.977 | 17 | 0.0000 |
+| stable_wrong | d05 | +0.141 | 17 | 0.5794 |
+| stable_wrong | final_W10 | +0.224 | 17 | 0.3765 |
+| J30_g | W30_g | +0.915 | 17 | 0.0000 |
+
+GO / GOF — pose noise at the first update of each stage
+(both never enter local search, so `g` is the last update and `W30_g` is the final W30):
+
+| label | stage | first it | res (Å) | J30 | W30 | pmax | nsig |
+|---|---|---|---|---|---|---|---|
+| GO | 2 | 3 | 9.86 | 41.0% | 36.2% | 0.221 | 15.0 |
+| GO | 3 | 7 | 8.60 | 16.0% | 20.7% | 0.512 | 6.0 |
+| GO | 4 | 10 | 8.18 | 13.6% | 20.2% | 0.340 | 7.0 |
+| GOF | 2 | 3 | 9.86 | 41.0% | 36.2% | 0.221 | 15.0 |
+| GOF | 3 | 4 | 8.83 | 19.0% | 26.4% | 0.278 | 6.0 |
+| GOF | 4 | 7 | 8.18 | 16.4% | 21.8% | 0.314 | 7.0 |
+
+Full per-update `J30` / `W30` / `pmax` / `nsig` for every update of `GO` and `GOF`:
+`runs/D4/jumpers/ha/summary.md`, `ha/GO.csv`, `ha/GOF.csv`.
 
 ![[ha_j30_vs_update.svg]]
 
@@ -259,6 +308,9 @@ Per-run summary:
 | PLF | 11 | 9.28 | 3.0% | 7.1% | 8.2% | 28.1% | 58.4% | 0.941 | 14.0 | 10.4% | 8.2% | +0.2231 | 79.1% |
 | FP3 | 7 | 9.28 | 4.7% | 6.3% | 11.6% | 31.5% | 62.6% | 0.995 | 2.0 | 14.2% | 11.5% | +0.2915 | 82.0% |
 | native-trunk2 | 18 | 9.28 | 1.7% | 2.3% | 1.8% | 33.4% | 63.8% | 0.954 | 3.0 | 2.1% | 1.8% | -0.0104 | 85.1% |
+| GO | 32 | 8.46 | 2.2% | 5.7% | 5.0% | 32.1% | 55.2% | 0.312 | 20.0 | 7.3% | 5.0% | +1.3940 | 68.8% |
+| GOF | 15 | 8.61 | 4.0% | 8.1% | 10.1% | 32.3% | 53.7% | 0.295 | 12.0 | 13.9% | 10.1% | +1.6119 | 72.6% |
+| native-trunk3 | 18 | 9.28 | 1.7% | 2.2% | 1.7% | 31.6% | 66.2% | 0.953 | 3.0 | 2.0% | 1.7% | -0.0123 | 84.4% |
 
 W30 set at the last global update g — counts and split:
 
@@ -277,6 +329,9 @@ W30 set at the last global update g — counts and split:
 | PLF | 11 | 30000 | 2471 | 694 (28.1%) | 1442 (58.4%) | 335 (13.6%) | 3123 | 79.1% |
 | FP3 | 7 | 30000 | 3487 | 1099 (31.5%) | 2183 (62.6%) | 205 (5.9%) | 4250 | 82.0% |
 | native-trunk2 | 18 | 30000 | 527 | 176 (33.4%) | 336 (63.8%) | 15 (2.8%) | 619 | 85.1% |
+| GO | 32 | 30000 | 1501 | 482 (32.1%) | 829 (55.2%) | 190 (12.7%) | 2183 | 68.8% |
+| GOF | 15 | 30000 | 3016 | 973 (32.3%) | 1620 (53.7%) | 423 (14.0%) | 4155 | 72.6% |
+| native-trunk3 | 18 | 30000 | 503 | 159 (31.6%) | 333 (66.2%) | 11 (2.2%) | 596 | 84.4% |
 
 Native floor (init / repeats vs `native-cont`):
 
@@ -286,18 +341,40 @@ Native floor (init / repeats vs `native-cont`):
 | native-trunk | 18 | 1.7% | 1.5% | 1.8% | 1.5% | -0.0216 |
 | N2 | 18 | 1.7% | 1.2% | 1.5% | 1.3% | -0.0007 |
 | native-trunk2 | 18 | 1.7% | 1.8% | 2.1% | 1.8% | -0.0104 |
+| native-trunk3 | 18 | 1.7% | 1.7% | 2.0% | 1.7% | -0.0123 |
 
-Spearman correlations across the 13 RIB runs:
+Spearman correlations across the 16 RIB runs (rank permutation test, 20 000 draws):
 
 | x | y | Spearman rho | n | permutation p (20k) |
 |---|---|---|---|---|
-| J30_g | d05 | +0.886 | 13 | 0.0002 |
-| J30_g | final_W10 | +0.945 | 13 | 0.0000 |
-| W30_g | d05 | +0.814 | 13 | 0.0011 |
-| W30_g | final_W10 | +0.994 | 13 | 0.0000 |
-| stable_wrong | d05 | +0.189 | 12 | 0.5537 |
-| stable_wrong | final_W10 | +0.425 | 12 | 0.1649 |
-| J30_g | W30_g | +0.939 | 13 | 0.0000 |
+| J30_g | d05 | +0.848 | 16 | 0.0000 |
+| J30_g | final_W10 | +0.944 | 16 | 0.0000 |
+| W30_g | d05 | +0.727 | 16 | 0.0024 |
+| W30_g | final_W10 | +0.976 | 16 | 0.0000 |
+| stable_wrong | d05 | -0.186 | 15 | 0.4980 |
+| stable_wrong | final_W10 | +0.166 | 15 | 0.5496 |
+| J30_g | W30_g | +0.918 | 16 | 0.0000 |
+
+GO / GOF — pose noise at the first update of each stage
+(both never enter local search, so `g` is the last update and `W30_g` is the final W30):
+
+| label | stage | first it | res (Å) | J30 | W30 | pmax | nsig |
+|---|---|---|---|---|---|---|---|
+| GO | 2 | 3 | 17.23 | 20.0% | 18.2% | 0.309 | 14.0 |
+| GO | 3 | 15 | 10.05 | 2.0% | 4.1% | 0.755 | 8.0 |
+| GO | 4 | 21 | 9.10 | 1.9% | 4.5% | 0.810 | 10.0 |
+| GO | 5 | 24 | 8.61 | 2.1% | 4.6% | 0.800 | 22.0 |
+| GO | 6 | 27 | 8.46 | 2.1% | 4.8% | 0.633 | 12.0 |
+| GO | 7 | 29 | 8.46 | 2.3% | 4.7% | 0.297 | 20.0 |
+| GOF | 2 | 3 | 17.23 | 20.0% | 18.2% | 0.309 | 14.0 |
+| GOF | 3 | 4 | 13.40 | 8.1% | 14.6% | 0.581 | 9.0 |
+| GOF | 4 | 6 | 9.84 | 4.7% | 12.0% | 0.763 | 11.0 |
+| GOF | 5 | 9 | 9.10 | 4.0% | 10.9% | 0.754 | 11.0 |
+| GOF | 6 | 11 | 8.61 | 4.2% | 10.6% | 0.550 | 23.0 |
+| GOF | 7 | 13 | 8.61 | 4.1% | 10.2% | 0.248 | 12.0 |
+
+Full per-update `J30` / `W30` / `pmax` / `nsig` for every update of `GO` and `GOF`:
+`runs/D4/jumpers/rib/summary.md`, `rib/GO.csv`, `rib/GOF.csv`.
 
 ![[rib_j30_vs_update.svg]]
 
@@ -314,12 +391,18 @@ Spearman correlations across the 13 RIB runs:
   points of every curve coincide and overdraw in the plots. The first own update of a fork
   from it003 is k = 4.
 - **W is measured against one native realisation**, so it has a nonzero floor: the native
-  repeats (`native-trunk`, `native-cnf2`/`N2`, `native-trunk2`) are the floor rows, not zero.
+  repeats (`native-trunk`, `native-cnf2`/`N2`, `native-trunk2`, and on HA/RIB the rebuilt
+  `native-trunk3`) are the floor rows, not zero.
+- **`GO`/`GOF` have no local search.** They only run the global ladder, so `g` is their last
+  update; their `W30_g` is the final W30 and their jump statistics are compared to the
+  local-refined runs only through those two quantities. Both are far worse than the native
+  rows on resolution (`d05` +0.34 BG, +0.71/+0.75 HA, +1.39/+1.61 RIB), which is the
+  global-only null result of [[EXP-D4-STRATEGY-REPORTS]]; the pose metrics here do not rescue it.
 - **BG counts are small.** BG's W30 sets at g are 0–29 particles of 4501 (0.0–0.6%) and its
   W10 at the end 0–1.2%; BG correlations therefore rest on those counts.
 - **Runs with an empty W30 set** (all five BG native runs and BG FL/FL-2) leave
   stillJumping / stableWrong undefined; those rows are excluded from the `stable_wrong`
-  correlations (n = 22 BG, 14 HA, 12 RIB).
+  correlations (n = 24 BG, 17 HA, 15 RIB).
 - **`d05` is a map-resolution statistic, not a pose statistic**; the correlations above are
   rank associations across runs, not per-particle statements.
 - `run_it000_data.star` is the input STAR; RIB's carries no confidence columns. It is used

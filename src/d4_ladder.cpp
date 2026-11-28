@@ -69,9 +69,9 @@ int testStage()
 		const char *e = getenv("RELION_D4_LADDER_TEST_STAGE");
 		if (e == nullptr || e[0] == '\0') return 0;
 		const int v = atoi(e);
-		if (v < 2 || v > 4)
+		if (v < 2 || v > 9)
 		{
-			std::cerr << " RELION_D4_LADDER_TEST_STAGE=" << e << ": expected 2, 3, or 4" << std::endl;
+			std::cerr << " RELION_D4_LADDER_TEST_STAGE=" << e << ": expected 2..9" << std::endl;
 			exit(1);
 		}
 		return v;

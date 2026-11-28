@@ -10356,6 +10356,35 @@ void MlOptimiser::d4lPrepareUpdate(bool is_leader)
         d4l_stage = d4l::testStage();
     if (mymodel.orientational_prior_mode != NOPRIOR)
         d4l_stage = 2;
+    if (!is_leader && d4l::globalOnly())
+    {
+        // one-time self-test: single-orientation evaluation == full enumeration at every level the ladder can use
+        static bool tested = false;
+        if (!tested)
+        {
+            tested = true;
+            std::vector<RFLOAT> r, t, p; std::vector<int> pd, pp; std::vector<RFLOAT> dp, ppr;
+            long nbad = 0, nchk = 0;
+            const long ndir = sampling.NrDirections(), npsi = sampling.NrPsiSamplings();
+            for (int lev = 0; lev <= adaptive_oversampling + d4l::maxStage() - 2; lev++)
+                for (long k = 0; k < 3; k++)
+                {
+                    const long idir = (k * 7919) % ndir, ipsi = (k * 104729) % npsi;
+                    sampling.getOrientations(idir, ipsi, lev, r, t, p, pd, dp, pp, ppr);
+                    for (long io = 0; io < (long)r.size(); io += XMIPP_MAX(1L, (long)r.size() / 4096))
+                    {
+                        RFLOAT a, b, c;
+                        sampling.getOrientationOversampled(idir, ipsi, lev, io, a, b, c, pd, pp);
+                        nchk++;
+                        if (a != r[io] || b != t[io] || c != p[io]) nbad++;
+                    }
+                }
+            if (verb > 0 || nbad > 0)
+                std::cout << " D4L global-only self-test: " << nchk << " oversampled orientations checked, " << nbad << " mismatches" << std::endl;
+            if (nbad > 0)
+                REPORT_ERROR("D4L: getOrientationOversampled disagrees with getOrientations");
+        }
+    }
     if (!is_leader)
     {
         const int eff = d4lEffectiveStage();

@@ -1993,6 +1993,36 @@ void getAllSquaredDifferencesFine(
 }
 
 // ----------------------------------------------------------------------------
+
+// Testbed D5 (opt-in, fixed controls): separate retained-mass targets for the coarse->fine parent selection (a_search)
+// and the fine->M-step significance (a_M). RELION_D5_FRAC_SEARCH / RELION_D5_FRAC_M in (0,1]; unset = --adaptive_fraction.
+// Applied only to global searches (no orientational prior); local searches and the final iteration stay native.
+namespace d5
+{
+inline double envFrac(const char *name)
+{
+	const char *e = getenv(name);
+	if (e == nullptr || e[0] == '\0') return -1.;
+	const double v = atof(e);
+	if (!(v > 0. && v <= 1.)) { std::cerr << " " << name << "=" << e << ": expected (0,1]" << std::endl; exit(1); }
+	return v;
+}
+inline double fracSearchEnv() { static const double v = envFrac("RELION_D5_FRAC_SEARCH"); return v; }
+inline double fracMEnv() { static const double v = envFrac("RELION_D5_FRAC_M"); return v; }
+template <class MLO> inline bool applies(const MLO *b)
+{
+	return b->mymodel.orientational_prior_mode == NOPRIOR && !b->do_join_random_halves;
+}
+template <class MLO> inline double fracSearch(const MLO *b)
+{
+	return (fracSearchEnv() > 0. && applies(b)) ? fracSearchEnv() : (double)b->adaptive_fraction;
+}
+template <class MLO> inline double fracM(const MLO *b)
+{
+	return (fracMEnv() > 0. && applies(b)) ? fracMEnv() : (double)b->adaptive_fraction;
+}
+}
+
 // -------------- convertAllSquaredDifferencesToWeights -----------------------
 // ----------------------------------------------------------------------------
 template<class MlClass>
@@ -2390,7 +2420,7 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
                     // device; the host reads them in one copy covered by the existing Mcoarse_significant sync.
                     cudaStream_t stream = cumulative_sum.getStream();
                     SigFinalResult *sig_d = sigfinalSlot(accMLO->devScalars);
-                    sigfinalEnqueue<XFLOAT>(sorted, cumulative_sum, &unsorted_ipart, (double)(1 - baseMLO->adaptive_fraction),
+                    sigfinalEnqueue<XFLOAT>(sorted, cumulative_sum, &unsorted_ipart, (double)(1 - d5::fracSearch(baseMLO)),
                             (long long) baseMLO->maximum_significants, sig_d, stream);
 
                     AccPtr<bool> Mcoarse_significant = ptrFactory.make<bool>(ipart_length);
@@ -2437,7 +2467,7 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
 
                 long int my_nr_significant_coarse_samples;
                 size_t thresholdIdx = findThresholdIdxInCumulativeSum<XFLOAT>(cumulative_sum,
-                        (1 - baseMLO->adaptive_fraction) * op.sum_weight);
+                        (1 - d5::fracSearch(baseMLO)) * op.sum_weight);
 
                 my_nr_significant_coarse_samples = filteredSize - thresholdIdx;
 
@@ -2693,7 +2723,7 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
                 // Q5b slice 1 (Q5-5): one device finalisation and one readback instead of four blocking readbacks.
                 cudaStream_t stream = cumulative_sum.getStream();
                 SigFinalResult *sig_d = sigfinalSlot(accMLO->devScalars);
-                sigfinalEnqueue<XFLOAT>(sorted, cumulative_sum, &PassWeights.weights, (double)(1 - baseMLO->adaptive_fraction),
+                sigfinalEnqueue<XFLOAT>(sorted, cumulative_sum, &PassWeights.weights, (double)(1 - d5::fracM(baseMLO)),
                         0LL, sig_d, stream);
                 SigFinalResult sig;
                 DEBUG_HANDLE_ERROR(cudaMemcpyAsync(&sig, sig_d, sizeof(SigFinalResult), cudaMemcpyDeviceToHost, stream));
@@ -2743,7 +2773,7 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
                     CRITICAL(ERRSUMWEIGHTZERO); //"op.sum_weight[img_id]==0"
                 }
 
-                size_t thresholdIdx = findThresholdIdxInCumulativeSum<XFLOAT>(cumulative_sum, (1 - baseMLO->adaptive_fraction) * op.sum_weight);
+                size_t thresholdIdx = findThresholdIdxInCumulativeSum<XFLOAT>(cumulative_sum, (1 - d5::fracM(baseMLO)) * op.sum_weight);
                 my_significant_weight = sorted.getAccValueAt(thresholdIdx);
 
                 CTIC(accMLO->timer,"getArgMaxOnDevice");

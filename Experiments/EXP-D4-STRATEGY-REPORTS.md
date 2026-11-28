@@ -1,7 +1,7 @@
 ---
 type: "experiment"
 id: "EXP-D4-STRATEGY-REPORTS"
-title: "D4 strategy report bundle: per-iteration tables, run comparisons and FSC figures for all 51 runs (FP3 on BG only)"
+title: "D4 strategy report bundle: per-iteration tables, run comparisons and FSC figures for all 55 runs (FP3 on BG, HA and RIB)"
 issues: ["[[D4]]"]
 kind: "comparison"
 test_layer: "L3"
@@ -14,13 +14,13 @@ harness_shas: []
 artifact_paths: ["runs/D4/reports"]
 ---
 
-# D4 strategy report bundle: per-iteration tables, run comparisons and FSC figures for all 51 runs (FP3 on BG only)
+# D4 strategy report bundle: per-iteration tables, run comparisons and FSC figures for all 55 runs (FP3 on BG, HA and RIB)
 
 **Issues:** [[D4]]
 
 ## Purpose
 
-One place for the per-iteration and final-FSC evidence of every D4 refinement-strategy arm on BG, HA and RIB, so a strategy can be read without opening 51 run directories. Inputs are the saved iteration STARs and `postprocess.star` of each run; no new run and no re-scoring. Gates shown are the campaign's own ([[POL-GATES]]); `refine_report.py` does not recompute them.
+One place for the per-iteration and final-FSC evidence of every D4 refinement-strategy arm on BG, HA and RIB, so a strategy can be read without opening 55 run directories. Inputs are the saved iteration STARs and `postprocess.star` of each run; the bundle itself runs no refinement and does no re-scoring. Gates shown are the campaign's own ([[POL-GATES]]); `refine_report.py` does not recompute them.
 
 Source bundle (read-only): `/opt/relion-opt-tools/testbed/runs/D4/reports`, indexed by its `README.md`. Figures are copied to `Experiments/assets/D4-reports/`.
 
@@ -29,6 +29,7 @@ Source bundle (read-only): `/opt/relion-opt-tools/testbed/runs/D4/reports`, inde
 | key | what it is |
 |---|---|
 | native | native schedule, no intervention: the uninterrupted trunk or a no-intervention `--continue` repeat (`cnf-1` BG, `cont` HA/RIB; `cnf`/`cont` are the repeats, `N2` the FL-campaign native baseline) |
+| native-trunk2 | the trunk re-run on 2026-11-28 (`fp3/trunk/{bg,ha,rib}`) to rebuild the it003 fork points lost on 2026-11-27; FP3's prefix. Same fixture/build recipe, native re-realization, not the original bytes ([[D4]]) |
 | p3g | pass 3 in the **global** phase only (`RELION_D4_PASS3=1`, `PASS3_LOCAL=0`), from update 4 (`PASS3_FROM=4`); native flags |
 | p3f | pass 3 **global + local** (`PASS3_LOCAL` default on), from update 4; native flags (no `--auto_*`) |
 | F | `--auto_resol_angles --auto_ignore_angles` from it003, no mover — flags alone |
@@ -36,7 +37,7 @@ Source bundle (read-only): `/opt/relion-opt-tools/testbed/runs/D4/reports`, inde
 | FL | F's flags applied **only from the local phase** (continuation from N2's last global update: BG it010, HA it011, RIB it018); the global phase stays native |
 | PL | pass ladder: 2 → 3 → 4 passes on the order-2 grid, then local search at order 4; no auto flags |
 | PLF | PL + the F flags |
-| FP3 | F's two flags **plus** pass 3 global + local, ungated (`RELION_D4_PASS3=1`, `PASS3_FROM=4`, no `PASS3_GATE`), `--continue` from it003. BG only: the HA/RIB fork points and fixtures were lost to the testbed map deletion of 2026-11-27 ([[D4]]) |
+| FP3 | F's two flags **plus** pass 3 global + local, ungated (`RELION_D4_PASS3=1`, `PASS3_FROM=4`, no `PASS3_GATE`), `--continue` from it003. All three specimens: BG from `fp3/trunk/bg`; HA/RIB from the trunks rebuilt on 2026-11-28 (`fp3/trunk/{ha,rib}`) after the testbed map deletion of 2026-11-27 ([[D4]]) |
 | R5 / R7 | PLF restart checks, `--continue` from `bg/PLF-v` it005 (stage S3) / it007 (stage S4) |
 | HA PLF | first ladder build `274fc274`: fine-enough fired mid-ladder, converged wrongly at it009 (6 own updates, 2-pass order-2 final iteration) |
 | HA PLF-b | the PLF arm re-run on the fixed build `087eaf39` (9 own updates); this is the HA PLF column of the tables and figure |
@@ -47,6 +48,9 @@ Builds: `274fc274` (first ladder build) and `087eaf39` (`bg/PLF-3`, `ha/PL`, `ha
 
 - The walls of `pass3c/rib/trunk` (native-trunk), `fm/rib/F`, `m2/rib/M2` and `m2/rib/MG2` **before update 5** were measured on laptop battery power: invalid as wall evidence, quality (resolution/FSC) valid.
 - Runs without `runmon.csv` (empty `startup_s`/`ac`/`sm_mhz`) have unknown AC state — neither valid nor invalid as wall evidence on that basis alone.
+
+- The rebuilt trunks `fp3/trunk/{ha,rib}` and the FP3 forks `fp3/{ha,rib}/FP3` were measured on **2026-11-28** with AC online (checked before and after; `ac_retries.log` empty). The trunks carry no `runmon.csv` (they are not forked runs), so their `ac`/`startup_s` are blank; the FP3 forks have `runmon.csv` and read `ac = yes`.
+- **Session drift on 2026-11-28:** the rebuilt native trunks are slower than the same-recipe 2026-11-26 native `cont` — `wall_from_K_vs_first` +25.5% (HA) and +26.1% (RIB), +4.0% on BG. Wall deltas of the FP3 runs vs `cont` therefore mix the arm with that drift; the same-session trunk2 rows are the fair wall reference.
 
 ## BG — beta-galactosidase (FIX-BG-L3, D2, 4501 particles)
 
@@ -82,12 +86,14 @@ Comparison (`compare --from-iter 3`; wall relative to the specimen's reference r
 | R7 | 9 | 2222222244556677 | 81.6 | -16.5% | 3.0061 | 3.4898 | -0.0040 | -0.0041 |
 | FP3 | 11 | 22233334455677 | 146.1 | +14.8% | 3.0047 | 3.4862 | -0.0054 | -0.0077 |
 | FP3-2 | 11 | 22233334455677 | 147.0 | +15.5% | 3.0051 | 3.4863 | -0.0050 | -0.0076 |
+| native-trunk2 | 20 | 22222222334455566777 | 154.4 | +4.0% | 3.0107 | 3.4937 | +0.0006 | -0.0002 |
 
 Per-iteration resolution: cell = `res_A (hp)` = half1 `rlnCurrentResolution` and HEALPix order; `*` = local search; **bold** = that run's last global iteration; blank = no such iteration.
 
 | column | run | what it is | last global it |
 |---|---|---|---|
 | native | `runs/D4/pass3b/bg2/cnf-1` | native cont repeat (cnf-1) | it010 |
+| native-trunk2 | `runs/D4/fp3/trunk/bg` | native trunk rebuilt 2026-11-28 (fork parent of FP3) | it010 |
 | p3g | `runs/D4/pass3b/bg2/p3g-1` | pass 3 global | it008 |
 | p3f | `runs/D4/pass3b/bg2/p3f-1` | pass 3 global + local (no flags) | it008 |
 | F | `runs/D4/fm/bg/F` | flags F | it005 |
@@ -98,36 +104,36 @@ Per-iteration resolution: cell = `res_A (hp)` = half1 `rlnCurrentResolution` and
 | PLF | `runs/D4/ladder/bg/PLF-v` | ladder + auto flags | it008 |
 | FP3 | `runs/D4/fp3/bg/FP3` | flags + pass 3 global+local | it007 |
 
-| iter | native | p3g | p3f | F | M2 | MG2 | FL | PL | PLF | FP3 |
-|---|---|---|---|---|---|---|---|---|---|---|
-| 3 | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) |
-| 4 | 9.099 (2) | 8.381 (2) | 8.381 (2) | 7.767 (3) | 7.767 (3) | 7.767 (3) | 9.099 (2) | 9.099 (2) | 8.166 (2) | 7.582 (3) |
-| 5 | 9.367 (2) | 8.166 (2) | 8.166 (2) | **7.767 (3)** | **7.767 (3)** | **7.767 (3)** | 9.367 (2) | 9.367 (2) | 7.767 (2) | 7.406 (3) |
-| 6 | 9.099 (2) | 8.166 (2) | 8.166 (2) | 6.776 (4)* | 6.776 (4)* | 6.776 (4)* | 9.099 (2) | 9.099 (2) | 7.767 (2) | 6.923 (3) |
-| 7 | 8.846 (2) | 7.077 (3) | 7.077 (3) | 6.635 (4)* | 6.635 (4)* | 6.635 (4)* | 8.846 (2) | 8.846 (2) | 7.582 (2) | **7.077 (3)** |
-| 8 | 9.099 (2) | **7.077 (3)** | **7.077 (3)** | 6.635 (4)* | 6.635 (4)* | 6.635 (4)* | 9.099 (2) | 9.099 (2) | **7.582 (2)** | 4.825 (4)* |
-| 9 | 7.582 (3) | 6.635 (4)* | 4.825 (4)* | 4.825 (5)* | 4.825 (5)* | 4.825 (5)* | 7.582 (3) | 7.767 (2) | 6.635 (4)* | 4.825 (4)* |
-| 10 | **7.582 (3)** | 6.635 (4)* | 4.825 (4)* | 4.825 (5)* | 4.825 (5)* | 4.825 (5)* | **7.582 (3)** | 7.767 (2) | 6.635 (4)* | 4.615 (5)* |
-| 11 | 6.635 (4)* | 4.825 (5)* | 4.615 (5)* | 4.615 (6)* | 4.615 (6)* | 4.615 (6)* | 6.635 (4)* | 7.767 (2) | 4.825 (5)* | 4.615 (5)* |
-| 12 | 6.635 (4)* | 4.825 (5)* | 4.615 (5)* | 4.615 (6)* | 4.615 (6)* | 4.615 (6)* | 6.635 (4)* | 7.582 (2) | 4.825 (5)* | 4.615 (6)* |
-| 13 | 4.825 (5)* | 4.615 (6)* | 4.615 (6)* | 4.615 (7)* | 4.615 (7)* | 4.615 (7)* | 4.825 (5)* | 7.582 (2) | 4.615 (6)* | 4.615 (7)* |
-| 14 | 4.615 (5)* | 4.615 (6)* | 4.615 (6)* | 4.615 (7)* | 4.615 (7)* | 4.615 (7)* | 4.615 (5)* | **7.582 (2)** | 4.615 (6)* | 4.615 (7)* |
-| 15 | 4.615 (5)* | 4.615 (7)* | 4.615 (7)* |  |  |  | 4.615 (5)* | 6.635 (4)* | 4.615 (7)* |  |
-| 16 | 4.615 (6)* | 4.615 (7)* | 4.615 (7)* |  |  |  | 4.615 (6)* | 6.635 (4)* | 4.615 (7)* |  |
-| 17 | 4.615 (6)* | 4.615 (7)* | 4.615 (7)* |  |  |  | 4.615 (7)* | 6.635 (4)* |  |  |
-| 18 | 4.615 (7)* |  |  |  |  |  | 4.615 (7)* | 6.635 (4)* |  |  |
-| 19 | 4.615 (7)* |  |  |  |  |  |  | 4.825 (5)* |  |  |
-| 20 | 4.615 (7)* |  |  |  |  |  |  | 4.825 (5)* |  |  |
-| 21 |  |  |  |  |  |  |  | 4.825 (5)* |  |  |
-| 22 |  |  |  |  |  |  |  | 4.825 (5)* |  |  |
-| 23 |  |  |  |  |  |  |  | 4.825 (5)* |  |  |
-| 24 |  |  |  |  |  |  |  | 4.615 (6)* |  |  |
-| 25 |  |  |  |  |  |  |  | 4.615 (6)* |  |  |
-| 26 |  |  |  |  |  |  |  | 4.615 (6)* |  |  |
-| 27 |  |  |  |  |  |  |  | 4.615 (7)* |  |  |
-| 28 |  |  |  |  |  |  |  | 4.615 (7)* |  |  |
-| 29 |  |  |  |  |  |  |  | 4.615 (7)* |  |  |
-| 30 |  |  |  |  |  |  |  | 4.615 (7)* |  |  |
+| iter | native | native-trunk2 | p3g | p3f | F | M2 | MG2 | FL | PL | PLF | FP3 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 3 | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) | 9.952 (2) |
+| 4 | 9.099 (2) | 9.099 (2) | 8.381 (2) | 8.381 (2) | 7.767 (3) | 7.767 (3) | 7.767 (3) | 9.099 (2) | 9.099 (2) | 8.166 (2) | 7.582 (3) |
+| 5 | 9.367 (2) | 9.367 (2) | 8.166 (2) | 8.166 (2) | **7.767 (3)** | **7.767 (3)** | **7.767 (3)** | 9.367 (2) | 9.367 (2) | 7.767 (2) | 7.406 (3) |
+| 6 | 9.099 (2) | 9.099 (2) | 8.166 (2) | 8.166 (2) | 6.776 (4)* | 6.776 (4)* | 6.776 (4)* | 9.099 (2) | 9.099 (2) | 7.767 (2) | 6.923 (3) |
+| 7 | 8.846 (2) | 8.846 (2) | 7.077 (3) | 7.077 (3) | 6.635 (4)* | 6.635 (4)* | 6.635 (4)* | 8.846 (2) | 8.846 (2) | 7.582 (2) | **7.077 (3)** |
+| 8 | 9.099 (2) | 9.099 (2) | **7.077 (3)** | **7.077 (3)** | 6.635 (4)* | 6.635 (4)* | 6.635 (4)* | 9.099 (2) | 9.099 (2) | **7.582 (2)** | 4.825 (4)* |
+| 9 | 7.582 (3) | 7.582 (3) | 6.635 (4)* | 4.825 (4)* | 4.825 (5)* | 4.825 (5)* | 4.825 (5)* | 7.582 (3) | 7.767 (2) | 6.635 (4)* | 4.825 (4)* |
+| 10 | **7.582 (3)** | **7.582 (3)** | 6.635 (4)* | 4.825 (4)* | 4.825 (5)* | 4.825 (5)* | 4.825 (5)* | **7.582 (3)** | 7.767 (2) | 6.635 (4)* | 4.615 (5)* |
+| 11 | 6.635 (4)* | 6.635 (4)* | 4.825 (5)* | 4.615 (5)* | 4.615 (6)* | 4.615 (6)* | 4.615 (6)* | 6.635 (4)* | 7.767 (2) | 4.825 (5)* | 4.615 (5)* |
+| 12 | 6.635 (4)* | 6.635 (4)* | 4.825 (5)* | 4.615 (5)* | 4.615 (6)* | 4.615 (6)* | 4.615 (6)* | 6.635 (4)* | 7.582 (2) | 4.825 (5)* | 4.615 (6)* |
+| 13 | 4.825 (5)* | 4.825 (5)* | 4.615 (6)* | 4.615 (6)* | 4.615 (7)* | 4.615 (7)* | 4.615 (7)* | 4.825 (5)* | 7.582 (2) | 4.615 (6)* | 4.615 (7)* |
+| 14 | 4.615 (5)* | 4.615 (5)* | 4.615 (6)* | 4.615 (6)* | 4.615 (7)* | 4.615 (7)* | 4.615 (7)* | 4.615 (5)* | **7.582 (2)** | 4.615 (6)* | 4.615 (7)* |
+| 15 | 4.615 (5)* | 4.615 (5)* | 4.615 (7)* | 4.615 (7)* |  |  |  | 4.615 (5)* | 6.635 (4)* | 4.615 (7)* |  |
+| 16 | 4.615 (6)* | 4.615 (6)* | 4.615 (7)* | 4.615 (7)* |  |  |  | 4.615 (6)* | 6.635 (4)* | 4.615 (7)* |  |
+| 17 | 4.615 (6)* | 4.615 (6)* | 4.615 (7)* | 4.615 (7)* |  |  |  | 4.615 (7)* | 6.635 (4)* |  |  |
+| 18 | 4.615 (7)* | 4.615 (7)* |  |  |  |  |  | 4.615 (7)* | 6.635 (4)* |  |  |
+| 19 | 4.615 (7)* | 4.615 (7)* |  |  |  |  |  |  | 4.825 (5)* |  |  |
+| 20 | 4.615 (7)* | 4.615 (7)* |  |  |  |  |  |  | 4.825 (5)* |  |  |
+| 21 |  |  |  |  |  |  |  |  | 4.825 (5)* |  |  |
+| 22 |  |  |  |  |  |  |  |  | 4.825 (5)* |  |  |
+| 23 |  |  |  |  |  |  |  |  | 4.825 (5)* |  |  |
+| 24 |  |  |  |  |  |  |  |  | 4.615 (6)* |  |  |
+| 25 |  |  |  |  |  |  |  |  | 4.615 (6)* |  |  |
+| 26 |  |  |  |  |  |  |  |  | 4.615 (6)* |  |  |
+| 27 |  |  |  |  |  |  |  |  | 4.615 (7)* |  |  |
+| 28 |  |  |  |  |  |  |  |  | 4.615 (7)* |  |  |
+| 29 |  |  |  |  |  |  |  |  | 4.615 (7)* |  |  |
+| 30 |  |  |  |  |  |  |  |  | 4.615 (7)* |  |  |
 
 Figures:
 
@@ -156,12 +162,15 @@ Comparison (`compare --from-iter 3`; wall relative to the specimen's reference r
 | PL | 20 | 22222222222224444455555 | 1551.3 | +25.9% | 5.0539 | 6.8575 | +0.2812 | +0.6020 |
 | PLF | 6 | 222222222 | 519.8 | -57.8% | 6.2007 | 7.3303 | +1.4280 | +1.0748 |
 | PLF-b | 9 | 222222224555 | 968.0 | -21.5% | 4.9502 | 6.6307 | +0.1775 | +0.3752 |
+| FP3 | 7 | 2223334455 | 1577.2 | +28.0% | 4.7463 | 6.3584 | -0.0264 | +0.1029 |
+| native-trunk2 | 16 | 2222223333344555 | 1680.7 | +25.5% | 4.7478 | 6.2354 | -0.0249 | -0.0201 |
 
 Per-iteration resolution: cell = `res_A (hp)` = half1 `rlnCurrentResolution` and HEALPix order; `*` = local search; **bold** = that run's last global iteration; blank = no such iteration.
 
 | column | run | what it is | last global it |
 |---|---|---|---|
 | native | `runs/D4/pass3c/ha/cont` | native cont repeat | it011 |
+| native-trunk2 | `runs/D4/fp3/trunk/ha` | native trunk rebuilt 2026-11-28 (fork parent of FP3) | it011 |
 | p3g | `runs/D4/pass3c/ha/p3g` | pass 3 global | it011 |
 | p3f | `runs/D4/pass3c/ha/p3f` | pass 3 global + local (no flags) | it011 |
 | F | `runs/D4/fm/ha/F` | flags F | it006 |
@@ -170,30 +179,31 @@ Per-iteration resolution: cell = `res_A (hp)` = half1 `rlnCurrentResolution` and
 | FL | `runs/D4/fl/ha/FL` | continued from N2 | it011 |
 | PL | `runs/D4/ladder/ha/PL` | ladder only | it013 |
 | PLF | `runs/D4/ladder/ha/PLF-b` | ladder + auto flags, fixed build (PLF-b) | it008 |
+| FP3 | `runs/D4/fp3/ha/FP3` | flags + pass 3 global+local | it006 |
 
-| iter | native | p3g | p3f | F | M2 | MG2 | FL | PL | PLF |
-|---|---|---|---|---|---|---|---|---|---|
-| 3 | 9.864 (2) | 9.864 (2) | 9.864 (2) | 9.864 (2) | 9.864 (2) | 9.864 (2) | 9.864 (2) | 9.864 (2) | 9.864 (2) |
-| 4 | 9.064 (2) | 8.825 (2) | 8.825 (2) | 8.599 (3) | 8.599 (3) | 8.599 (3) | 9.064 (2) | 9.064 (2) | 8.825 (2) |
-| 5 | 8.825 (2) | 8.599 (2) | 8.599 (2) | 8.180 (3) | 8.180 (3) | 8.180 (3) | 8.825 (2) | 8.825 (2) | 8.599 (2) |
-| 6 | 8.825 (2) | 8.599 (2) | 8.599 (2) | **8.180 (3)** | **8.180 (3)** | **8.180 (3)** | 8.825 (2) | 8.825 (2) | 8.599 (2) |
-| 7 | 8.384 (3) | 7.985 (3) | 7.985 (3) | 7.799 (4)* | 7.799 (4)* | 7.799 (4)* | 8.384 (3) | 8.599 (2) | 8.180 (2) |
-| 8 | 8.180 (3) | 7.985 (3) | 7.985 (3) | 7.985 (4)* | 7.985 (4)* | 7.985 (4)* | 8.180 (3) | 8.384 (2) | **8.180 (2)** |
-| 9 | 8.180 (3) | 7.985 (3) | 7.985 (3) | 7.985 (5)* | 7.799 (5)* | 7.799 (5)* | 8.180 (3) | 8.599 (2) | 8.180 (4)* |
-| 10 | 8.180 (3) | 7.985 (3) | 7.985 (3) | 7.985 (5)* | 7.985 (5)* | 7.985 (5)* | 8.180 (3) | 8.180 (2) | 7.985 (5)* |
-| 11 | **8.180 (3)** | **7.985 (3)** | **7.985 (3)** |  | 7.985 (5)* | 7.985 (5)* | **8.180 (3)** | 8.384 (2) | 7.985 (5)* |
-| 12 | 7.799 (4)* | 7.985 (4)* | 7.985 (4)* |  |  |  | 7.799 (4)* | 8.180 (2) | 8.180 (5)* |
-| 13 | 7.985 (4)* | 7.985 (4)* | 7.985 (4)* |  |  |  | 7.985 (4)* | **8.384 (2)** |  |
-| 14 | 7.799 (5)* | 7.985 (5)* | 7.985 (5)* |  |  |  | 7.799 (5)* | 8.384 (4)* |  |
-| 15 | 7.985 (5)* | 7.985 (5)* | 7.985 (5)* |  |  |  | 7.985 (5)* | 8.180 (4)* |  |
-| 16 | 7.985 (5)* | 7.985 (5)* | 7.985 (5)* |  |  |  | 7.985 (5)* | 8.180 (4)* |  |
-| 17 |  |  |  |  |  |  |  | 8.384 (4)* |  |
-| 18 |  |  |  |  |  |  |  | 8.384 (4)* |  |
-| 19 |  |  |  |  |  |  |  | 8.384 (5)* |  |
-| 20 |  |  |  |  |  |  |  | 8.384 (5)* |  |
-| 21 |  |  |  |  |  |  |  | 8.384 (5)* |  |
-| 22 |  |  |  |  |  |  |  | 8.384 (5)* |  |
-| 23 |  |  |  |  |  |  |  | 8.384 (5)* |  |
+| iter | native | native-trunk2 | p3g | p3f | F | M2 | MG2 | FL | PL | PLF | FP3 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 3 | 9.864 (2) | 9.864 (2) | 9.864 (2) | 9.864 (2) | 9.864 (2) | 9.864 (2) | 9.864 (2) | 9.864 (2) | 9.864 (2) | 9.864 (2) | 9.864 (2) |
+| 4 | 9.064 (2) | 9.064 (2) | 8.825 (2) | 8.825 (2) | 8.599 (3) | 8.599 (3) | 8.599 (3) | 9.064 (2) | 9.064 (2) | 8.825 (2) | 8.180 (3) |
+| 5 | 8.825 (2) | 8.825 (2) | 8.599 (2) | 8.599 (2) | 8.180 (3) | 8.180 (3) | 8.180 (3) | 8.825 (2) | 8.825 (2) | 8.599 (2) | 7.799 (3) |
+| 6 | 8.825 (2) | 8.825 (2) | 8.599 (2) | 8.599 (2) | **8.180 (3)** | **8.180 (3)** | **8.180 (3)** | 8.825 (2) | 8.825 (2) | 8.599 (2) | **7.985 (3)** |
+| 7 | 8.384 (3) | 8.384 (3) | 7.985 (3) | 7.985 (3) | 7.799 (4)* | 7.799 (4)* | 7.799 (4)* | 8.384 (3) | 8.599 (2) | 8.180 (2) | 7.799 (4)* |
+| 8 | 8.180 (3) | 8.180 (3) | 7.985 (3) | 7.985 (3) | 7.985 (4)* | 7.985 (4)* | 7.985 (4)* | 8.180 (3) | 8.384 (2) | **8.180 (2)** | 7.799 (4)* |
+| 9 | 8.180 (3) | 8.180 (3) | 7.985 (3) | 7.985 (3) | 7.985 (5)* | 7.799 (5)* | 7.799 (5)* | 8.180 (3) | 8.599 (2) | 8.180 (4)* | 7.985 (5)* |
+| 10 | 8.180 (3) | 8.180 (3) | 7.985 (3) | 7.985 (3) | 7.985 (5)* | 7.985 (5)* | 7.985 (5)* | 8.180 (3) | 8.180 (2) | 7.985 (5)* | 7.985 (5)* |
+| 11 | **8.180 (3)** | **8.180 (3)** | **7.985 (3)** | **7.985 (3)** |  | 7.985 (5)* | 7.985 (5)* | **8.180 (3)** | 8.384 (2) | 7.985 (5)* |  |
+| 12 | 7.799 (4)* | 7.799 (4)* | 7.985 (4)* | 7.985 (4)* |  |  |  | 7.799 (4)* | 8.180 (2) | 8.180 (5)* |  |
+| 13 | 7.985 (4)* | 7.985 (4)* | 7.985 (4)* | 7.985 (4)* |  |  |  | 7.985 (4)* | **8.384 (2)** |  |  |
+| 14 | 7.799 (5)* | 7.799 (5)* | 7.985 (5)* | 7.985 (5)* |  |  |  | 7.799 (5)* | 8.384 (4)* |  |  |
+| 15 | 7.985 (5)* | 7.985 (5)* | 7.985 (5)* | 7.985 (5)* |  |  |  | 7.985 (5)* | 8.180 (4)* |  |  |
+| 16 | 7.985 (5)* | 7.985 (5)* | 7.985 (5)* | 7.985 (5)* |  |  |  | 7.985 (5)* | 8.180 (4)* |  |  |
+| 17 |  |  |  |  |  |  |  |  | 8.384 (4)* |  |  |
+| 18 |  |  |  |  |  |  |  |  | 8.384 (4)* |  |  |
+| 19 |  |  |  |  |  |  |  |  | 8.384 (5)* |  |  |
+| 20 |  |  |  |  |  |  |  |  | 8.384 (5)* |  |  |
+| 21 |  |  |  |  |  |  |  |  | 8.384 (5)* |  |  |
+| 22 |  |  |  |  |  |  |  |  | 8.384 (5)* |  |  |
+| 23 |  |  |  |  |  |  |  |  | 8.384 (5)* |  |  |
 
 Figures:
 
@@ -219,12 +229,15 @@ Comparison (`compare --from-iter 3`; wall relative to the specimen's reference r
 | FL | 10 | 2222222222222233334445566777 | 685.8 | +1.4% | 3.7845 | 4.8071 | +0.0028 | -0.0067 |
 | PL | 33 | 222222222222222222222444445556667777 | 2237.6 | +57.5% | 3.7873 | 4.8213 | +0.0056 | +0.0075 |
 | PLF | 17 | 22222222222445556777 | 1348.7 | -5.1% | 3.8298 | 5.0369 | +0.0481 | +0.2231 |
+| FP3 | 13 | 2223333444555677 | 1200.2 | -15.5% | 3.8416 | 5.1053 | +0.0598 | +0.2915 |
+| native-trunk2 | 28 | 2222222222222233334445566777 | 1978.0 | +26.1% | 3.7734 | 4.8034 | -0.0083 | -0.0104 |
 
 Per-iteration resolution: cell = `res_A (hp)` = half1 `rlnCurrentResolution` and HEALPix order; `*` = local search; **bold** = that run's last global iteration; blank = no such iteration.
 
 | column | run | what it is | last global it |
 |---|---|---|---|
 | native | `runs/D4/pass3c/rib/cont` | native cont repeat | it018 |
+| native-trunk2 | `runs/D4/fp3/trunk/rib` | native trunk rebuilt 2026-11-28 (fork parent of FP3) | it018 |
 | p3g | `runs/D4/pass3c/rib/p3g` | pass 3 global | it015 |
 | p3f | `runs/D4/pass3c/rib/p3f` | pass 3 global + local (no flags) | it018 |
 | F | `runs/D4/fm/rib/F` | flags F | it009 |
@@ -233,43 +246,44 @@ Per-iteration resolution: cell = `res_A (hp)` = half1 `rlnCurrentResolution` and
 | FL | `runs/D4/fl/rib/FL` | continued from N2 | it018 |
 | PL | `runs/D4/ladder/rib/PL` | ladder only | it021 |
 | PLF | `runs/D4/ladder/rib/PLF` | ladder + auto flags | it011 |
+| FP3 | `runs/D4/fp3/rib/FP3` | flags + pass 3 global+local | it007 |
 
-| iter | native | p3g | p3f | F | M2 | MG2 | FL | PL | PLF |
-|---|---|---|---|---|---|---|---|---|---|
-| 3 | 17.229 (2) | 17.229 (2) | 17.229 (2) | 17.229 (2) | 17.229 (2) | 17.229 (2) | 17.229 (2) | 17.229 (2) | 17.229 (2) |
-| 4 | 15.561 (2) | 13.400 (2) | 13.400 (2) | 12.369 (3) | 12.369 (3) | 12.369 (3) | 15.561 (2) | 15.561 (2) | 13.400 (2) |
-| 5 | 14.618 (2) | 11.486 (2) | 11.486 (2) | 10.720 (3) | 10.720 (3) | 10.720 (3) | 14.618 (2) | 14.618 (2) | 11.486 (2) |
-| 6 | 14.188 (2) | 10.964 (2) | 10.964 (2) | 10.264 (3) | 10.264 (3) | 9.459 (3) | 14.188 (2) | 14.188 (2) | 10.964 (2) |
-| 7 | 13.400 (2) | 10.720 (2) | 10.720 (2) | 9.845 (3) | 9.845 (3) | 9.277 (3) | 13.400 (2) | 13.400 (2) | 10.487 (2) |
-| 8 | 13.038 (2) | 10.264 (2) | 10.264 (2) | 9.648 (3) | 9.648 (3) | 9.102 (3) | 13.038 (2) | 13.038 (2) | 10.264 (2) |
-| 9 | 13.038 (2) | 10.264 (2) | 10.264 (2) | **9.648 (3)** | **9.648 (3)** | **9.102 (3)** | 13.038 (2) | 13.038 (2) | 10.264 (2) |
-| 10 | 13.400 (2) | 10.264 (2) | 10.264 (2) | 8.463 (4)* | 8.463 (4)* | 8.463 (4)* | 13.400 (2) | 13.400 (2) | 9.277 (2) |
-| 11 | 13.038 (2) | 10.264 (2) | 10.264 (2) | 8.463 (4)* | 8.463 (4)* | 8.463 (4)* | 13.038 (2) | 13.038 (2) | **9.277 (2)** |
-| 12 | 12.695 (2) | 8.614 (3) | 10.264 (2) | 8.176 (5)* | 7.908 (5)* | 7.908 (5)* | 12.695 (2) | 12.695 (2) | 8.463 (4)* |
-| 13 | 12.695 (2) | 8.614 (3) | 10.050 (2) | 8.176 (5)* | 8.176 (5)* | 7.908 (5)* | 12.695 (2) | 12.695 (2) | 8.463 (4)* |
-| 14 | 13.400 (2) | 8.463 (3) | 10.264 (2) | 7.781 (6)* | 7.781 (6)* | 7.781 (6)* | 13.400 (2) | 13.400 (2) | 7.908 (5)* |
-| 15 | 9.459 (3) | **8.463 (3)** | 8.614 (3) | 7.781 (6)* | 7.781 (6)* | 7.781 (6)* | 9.459 (3) | 10.050 (2) | 7.781 (5)* |
-| 16 | 9.459 (3) | 8.463 (4)* | 8.463 (3) | 7.781 (7)* | 7.781 (7)* | 7.781 (7)* | 9.459 (3) | 9.845 (2) | 7.781 (5)* |
-| 17 | 9.277 (3) | 8.317 (4)* | 8.463 (3) | 7.781 (7)* | 7.781 (7)* | 7.781 (7)* | 9.277 (3) | 10.050 (2) | 7.781 (6)* |
-| 18 | **9.277 (3)** | 8.317 (4)* | **8.463 (3)** |  |  |  | **9.277 (3)** | 9.102 (2) | 7.657 (7)* |
-| 19 | 8.463 (4)* | 7.781 (5)* | 7.781 (4)* |  |  |  | 8.463 (4)* | 9.102 (2) | 7.657 (7)* |
-| 20 | 8.317 (4)* | 7.781 (5)* | 7.781 (4)* |  |  |  | 8.317 (4)* | 9.102 (2) | 7.657 (7)* |
-| 21 | 8.317 (4)* | 7.657 (6)* | 7.657 (5)* |  |  |  | 8.317 (4)* | **9.102 (2)** |  |
-| 22 | 7.781 (5)* | 7.657 (6)* | 7.657 (5)* |  |  |  | 7.781 (5)* | 8.463 (4)* |  |
-| 23 | 7.781 (5)* | 7.657 (7)* | 7.537 (6)* |  |  |  | 7.781 (5)* | 8.463 (4)* |  |
-| 24 | 7.657 (6)* | 7.657 (7)* | 7.537 (6)* |  |  |  | 7.657 (6)* | 8.317 (4)* |  |
-| 25 | 7.657 (6)* | 7.657 (7)* | 7.537 (7)* |  |  |  | 7.657 (6)* | 8.317 (4)* |  |
-| 26 | 7.537 (7)* |  | 7.537 (7)* |  |  |  | 7.537 (7)* | 8.317 (4)* |  |
-| 27 | 7.537 (7)* |  | 7.537 (7)* |  |  |  | 7.537 (7)* | 7.781 (5)* |  |
-| 28 | 7.537 (7)* |  |  |  |  |  | 7.537 (7)* | 7.781 (5)* |  |
-| 29 |  |  |  |  |  |  |  | 7.781 (5)* |  |
-| 30 |  |  |  |  |  |  |  | 7.657 (6)* |  |
-| 31 |  |  |  |  |  |  |  | 7.657 (6)* |  |
-| 32 |  |  |  |  |  |  |  | 7.657 (6)* |  |
-| 33 |  |  |  |  |  |  |  | 7.537 (7)* |  |
-| 34 |  |  |  |  |  |  |  | 7.537 (7)* |  |
-| 35 |  |  |  |  |  |  |  | 7.537 (7)* |  |
-| 36 |  |  |  |  |  |  |  | 7.537 (7)* |  |
+| iter | native | native-trunk2 | p3g | p3f | F | M2 | MG2 | FL | PL | PLF | FP3 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 3 | 17.229 (2) | 17.229 (2) | 17.229 (2) | 17.229 (2) | 17.229 (2) | 17.229 (2) | 17.229 (2) | 17.229 (2) | 17.229 (2) | 17.229 (2) | 17.229 (2) |
+| 4 | 15.561 (2) | 15.561 (2) | 13.400 (2) | 13.400 (2) | 12.369 (3) | 12.369 (3) | 12.369 (3) | 15.561 (2) | 15.561 (2) | 13.400 (2) | 10.720 (3) |
+| 5 | 14.618 (2) | 14.618 (2) | 11.486 (2) | 11.486 (2) | 10.720 (3) | 10.720 (3) | 10.720 (3) | 14.618 (2) | 14.618 (2) | 11.486 (2) | 9.845 (3) |
+| 6 | 14.188 (2) | 14.188 (2) | 10.964 (2) | 10.964 (2) | 10.264 (3) | 10.264 (3) | 9.459 (3) | 14.188 (2) | 14.188 (2) | 10.964 (2) | 9.277 (3) |
+| 7 | 13.400 (2) | 13.400 (2) | 10.720 (2) | 10.720 (2) | 9.845 (3) | 9.845 (3) | 9.277 (3) | 13.400 (2) | 13.400 (2) | 10.487 (2) | **9.277 (3)** |
+| 8 | 13.038 (2) | 14.188 (2) | 10.264 (2) | 10.264 (2) | 9.648 (3) | 9.648 (3) | 9.102 (3) | 13.038 (2) | 13.038 (2) | 10.264 (2) | 8.463 (4)* |
+| 9 | 13.038 (2) | 13.038 (2) | 10.264 (2) | 10.264 (2) | **9.648 (3)** | **9.648 (3)** | **9.102 (3)** | 13.038 (2) | 13.038 (2) | 10.264 (2) | 8.317 (4)* |
+| 10 | 13.400 (2) | 13.400 (2) | 10.264 (2) | 10.264 (2) | 8.463 (4)* | 8.463 (4)* | 8.463 (4)* | 13.400 (2) | 13.400 (2) | 9.277 (2) | 8.317 (4)* |
+| 11 | 13.038 (2) | 13.038 (2) | 10.264 (2) | 10.264 (2) | 8.463 (4)* | 8.463 (4)* | 8.463 (4)* | 13.038 (2) | 13.038 (2) | **9.277 (2)** | 8.176 (5)* |
+| 12 | 12.695 (2) | 12.695 (2) | 8.614 (3) | 10.264 (2) | 8.176 (5)* | 7.908 (5)* | 7.908 (5)* | 12.695 (2) | 12.695 (2) | 8.463 (4)* | 7.781 (5)* |
+| 13 | 12.695 (2) | 12.695 (2) | 8.614 (3) | 10.050 (2) | 8.176 (5)* | 8.176 (5)* | 7.908 (5)* | 12.695 (2) | 12.695 (2) | 8.463 (4)* | 7.781 (5)* |
+| 14 | 13.400 (2) | 13.400 (2) | 8.463 (3) | 10.264 (2) | 7.781 (6)* | 7.781 (6)* | 7.781 (6)* | 13.400 (2) | 13.400 (2) | 7.908 (5)* | 7.781 (6)* |
+| 15 | 9.459 (3) | 9.459 (3) | **8.463 (3)** | 8.614 (3) | 7.781 (6)* | 7.781 (6)* | 7.781 (6)* | 9.459 (3) | 10.050 (2) | 7.781 (5)* | 7.781 (7)* |
+| 16 | 9.459 (3) | 9.459 (3) | 8.463 (4)* | 8.463 (3) | 7.781 (7)* | 7.781 (7)* | 7.781 (7)* | 9.459 (3) | 9.845 (2) | 7.781 (5)* | 7.781 (7)* |
+| 17 | 9.277 (3) | 9.277 (3) | 8.317 (4)* | 8.463 (3) | 7.781 (7)* | 7.781 (7)* | 7.781 (7)* | 9.277 (3) | 10.050 (2) | 7.781 (6)* |  |
+| 18 | **9.277 (3)** | **9.277 (3)** | 8.317 (4)* | **8.463 (3)** |  |  |  | **9.277 (3)** | 9.102 (2) | 7.657 (7)* |  |
+| 19 | 8.463 (4)* | 8.463 (4)* | 7.781 (5)* | 7.781 (4)* |  |  |  | 8.463 (4)* | 9.102 (2) | 7.657 (7)* |  |
+| 20 | 8.317 (4)* | 8.317 (4)* | 7.781 (5)* | 7.781 (4)* |  |  |  | 8.317 (4)* | 9.102 (2) | 7.657 (7)* |  |
+| 21 | 8.317 (4)* | 8.317 (4)* | 7.657 (6)* | 7.657 (5)* |  |  |  | 8.317 (4)* | **9.102 (2)** |  |  |
+| 22 | 7.781 (5)* | 7.781 (5)* | 7.657 (6)* | 7.657 (5)* |  |  |  | 7.781 (5)* | 8.463 (4)* |  |  |
+| 23 | 7.781 (5)* | 7.781 (5)* | 7.657 (7)* | 7.537 (6)* |  |  |  | 7.781 (5)* | 8.463 (4)* |  |  |
+| 24 | 7.657 (6)* | 7.657 (6)* | 7.657 (7)* | 7.537 (6)* |  |  |  | 7.657 (6)* | 8.317 (4)* |  |  |
+| 25 | 7.657 (6)* | 7.657 (6)* | 7.657 (7)* | 7.537 (7)* |  |  |  | 7.657 (6)* | 8.317 (4)* |  |  |
+| 26 | 7.537 (7)* | 7.537 (7)* |  | 7.537 (7)* |  |  |  | 7.537 (7)* | 8.317 (4)* |  |  |
+| 27 | 7.537 (7)* | 7.537 (7)* |  | 7.537 (7)* |  |  |  | 7.537 (7)* | 7.781 (5)* |  |  |
+| 28 | 7.537 (7)* | 7.537 (7)* |  |  |  |  |  | 7.537 (7)* | 7.781 (5)* |  |  |
+| 29 |  |  |  |  |  |  |  |  | 7.781 (5)* |  |  |
+| 30 |  |  |  |  |  |  |  |  | 7.657 (6)* |  |  |
+| 31 |  |  |  |  |  |  |  |  | 7.657 (6)* |  |  |
+| 32 |  |  |  |  |  |  |  |  | 7.657 (6)* |  |  |
+| 33 |  |  |  |  |  |  |  |  | 7.537 (7)* |  |  |
+| 34 |  |  |  |  |  |  |  |  | 7.537 (7)* |  |  |
+| 35 |  |  |  |  |  |  |  |  | 7.537 (7)* |  |  |
+| 36 |  |  |  |  |  |  |  |  | 7.537 (7)* |  |  |
 
 Figures:
 
@@ -303,6 +317,8 @@ RIB, last global update before the switch to local search (res = half1 `rlnCurre
 - Every strategy that shortened the global phase failed the 0.5 gate on HA/RIB; only PL, which ran **more** global updates than native (last global it21 vs it18), passed RIB — at +57% wall.
 - No D4 default candidate.
 
+**FP3 on HA and RIB (2026-11-28) does not change that.** Both converged early under `--auto_ignore_angles`: HA after 7 own updates (it003→it010, schedule `2223334455`, vs native 13) and RIB after 13 (it003→it016, `2223333444555677`, vs native 25). Both fail the 0.5 crossing against every reference — HA **6.358 Å** (+0.103 vs `cont`, +0.123 vs `native-trunk2`, +0.136 vs the frozen baseline; it is **outside** the historical HA 6.22–6.29 Å band), RIB **5.105 Å** (+0.292 / +0.302 / +0.294) — while the 0.143 crossing passes everywhere (HA 4.746 Å, RIB 3.842 Å). Pass 3 ran (D4P3 active through it010 HA, it016 RIB) but cannot compensate for ending 6 (HA) and 12 (RIB) updates early (HA keeps only 3 global updates, it4–it6, then 4 local, it7–it10). Wall vs `cont`: +28.0% (HA) and −15.5% (RIB); against `native-trunk2` (same session) +2.0% (HA) and −33.0% (RIB) — the HA wall is the pass-3 cost (≈1.9× the trunk2 per-update time), the RIB saving is the shorter trajectory.
+
 ## Why: the global step has no memory of the previous pose
 
 Code anchors (baseline observations, `opt/int3`):
@@ -322,13 +338,13 @@ Measure the fraction of particles still jumping >30° between updates at each st
 
 ```bash
 cd /opt/relion-opt-tools/testbed
-# per-run table (51 runs; ladder runs add --log-kv D4L)
+# per-run table (55 runs; ladder runs add --log-kv D4L)
 python3 tools/refine_report.py table runs/D4/pass3b/bg2/cnf-1 \
     --md runs/D4/reports/bg/tables/pass3b_bg2_cnf-1.md \
     --json runs/D4/reports/bg/tables/pass3b_bg2_cnf-1.json
 python3 tools/refine_report.py table runs/D4/ladder/bg/PL-v --log-kv D4L \
     --md runs/D4/reports/bg/tables/ladder_bg_PL-v.md --json runs/D4/reports/bg/tables/ladder_bg_PL-v.json
-#   driven by reports/_make_tables.sh (28 BG + 12 HA + 11 RIB)
+#   driven by reports/_make_tables.sh (29 BG + 14 HA + 13 RIB)
 # per-specimen comparison
 python3 tools/refine_report.py compare native-cnf1=runs/D4/pass3b/bg2/cnf-1 ... \
     --from-iter 3 --md runs/D4/reports/bg/compare.md --json runs/D4/reports/bg/compare.json
@@ -344,4 +360,4 @@ python3 reports/res_by_iter.py --from-iter 3
 
 - `table` reports `ang_deg` as the ladder **stage's** finest angular step (`360/(6·2^(hp+A+S−2))`, S2 = native), not the nominal order-2 step; the tool was fixed for this, so ladder rows read as they actually search.
 - `compare` wall columns: `wall_own_s` from the checkpoint rewrite (or it000) to the final joined model, **excluding** fork start-up (`startup_s`, launch → checkpoint rewrite); `wall_from_K_vs_first` is Δ vs the first run in the call.
-- All 51 `table`, 3 `compare` and 15 `fsc` calls exited 0 (`reports/_logs/`).
+- All 55 `table`, 3 `compare` and 15 `fsc` calls exited 0 (`reports/_logs/`).

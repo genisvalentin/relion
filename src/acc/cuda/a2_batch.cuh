@@ -64,11 +64,11 @@ inline int rescoreOn()   { static const int v = envInt("RELION_A2_RESCORE", 1); 
 // Extra window (diff2 units) added to the rescoring criterion; 0 = only entries that the rounding bound lets compete.
 inline float rescoreWindow() { static const float v = (float)envDouble("RELION_A2_RESCORE_WINDOW", 0.0); return v; }
 // Per-member capacity of the rescoring list; beyond it, the member's whole class slice is rescored (direct form).
-// A0 slice 1 (opt-in, RELION_A0_TF32=1): the cross-term GEMM runs on TF32 tensor cores. Every entry whose score can
+// A0 slice 1 (default on; RELION_A0_TF32=0 = FP32 GEMM): the cross-term GEMM runs on TF32 tensor cores. Every entry whose score can
 // lie within RELION_A0_WINDOW (default 30) of the slice minimum under a rigorous TF32 error bound is rescored with
 // the FP32 direct form, so the minimum and every entry carrying more than e^-30 of the peak weight are exact; the
 // rest keep TF32-based values whose weights are below e^-30 of the peak (never significant, see Issues/A0.md).
-inline int a0Tf32()      { static const int v = envInt("RELION_A0_TF32", 0); return v; }
+inline int a0Tf32()      { static const int v = envInt("RELION_A0_TF32", 1); return v; }
 inline int a0FallbackBatches() { static const int v = envInt("RELION_A0_FALLBACK_BATCHES", 16); return v; }
 constexpr int kA0MaxB = 256;
 inline float a0Window()  { static const float v = (float)envDouble("RELION_A0_WINDOW", 30.0); return v; }

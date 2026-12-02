@@ -123,3 +123,6 @@ From `opt/int3` @ `452f70e3` on, **do not pass `-DRELION_NVCC_FLAGS_BENCHMARKING
 Check `src/apps/CMakeFiles/relion_gpu_util.dir/flags.make`: `CUDA_FLAGS` must contain `-O3`.
 
 Builds before this date (`builds/I52`, `builds/Q5b`, …) all have `-O0` host code in their `.cu` units. They are valid relative to each other, but not as controls for post-I54 work.
+
+## Ribosome regime fixture v2 (2026-12-02)
+The v1 inputs of `fixtures/regimes/common_rib.sh` (reference `runs/EMPIAR-10028/baseline-30k-r1/run_class001.mrc`) and `RE2.sh` (`fixtures/rib_it001_half1.mrc`) were lost on 2026-11-27 and are not bitwise rebuildable. v2: `fixtures/rib_ref_v2.mrc` (byte copy of the native RIB-30K final map `runs/D4/global/trunk/rib`, builds/D4P3g, 3.779 Å) and `fixtures/rib_it001_half1_v2.mrc` (it001 half-1 of a native RIB-30K auto-refine on builds/I56 = `opt/int3` src, `runs/A2w/fixture_v2`). sha256 in `fixtures/rib_v2.sha256`, provenance `fixtures/rib_v2_PROVENANCE.md`. Ribosome regime numbers on v2 are not comparable with v1 head-golden/replay numbers.

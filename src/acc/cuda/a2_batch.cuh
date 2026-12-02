@@ -64,6 +64,12 @@ inline int rescoreOn()   { static const int v = envInt("RELION_A2_RESCORE", 1); 
 // Extra window (diff2 units) added to the rescoring criterion; 0 = only entries that the rounding bound lets compete.
 inline float rescoreWindow() { static const float v = (float)envDouble("RELION_A2_RESCORE_WINDOW", 0.0); return v; }
 // Per-member capacity of the rescoring list; beyond it, the member's whole class slice is rescored (direct form).
+// A0 slice 1 (opt-in, RELION_A0_TF32=1): the cross-term GEMM runs on TF32 tensor cores. Every entry whose score can
+// lie within RELION_A0_WINDOW (default 30) of the slice minimum under a rigorous TF32 error bound is rescored with
+// the FP32 direct form, so the minimum and every entry carrying more than e^-30 of the peak weight are exact; the
+// rest keep TF32-based values whose weights are below e^-30 of the peak (never significant, see Issues/A0.md).
+inline int a0Tf32()      { static const int v = envInt("RELION_A0_TF32", 0); return v; }
+inline float a0Window()  { static const float v = (float)envDouble("RELION_A0_WINDOW", 30.0); return v; }
 inline int rescoreCap()  { static const int v = envInt("RELION_A2_RESCORE_CAP", 16384); return v > 0 ? v : 16384; }
 // Orientations per projection-build launch (1D grid; tests use small values to exercise the chunking)
 inline int projChunk()   { static const int v = envInt("RELION_A2_PROJ_CHUNK", 16384); return v > 0 ? v : 16384; }
@@ -90,9 +96,12 @@ struct Stats
 	std::atomic<unsigned long long> proj_P_total{0}, proj_Pk_total{0}, kcheck_builds{0}, kcheck_dropped_nonzero{0};
 	std::atomic<unsigned long long> class_slices_gemm{0}, class_slices_v3{0}, members_multiclass{0}, members_total{0};
 	std::atomic<unsigned long long> rescore_entries_total{0}, rescore_entries{0}, rescore_overflow{0}, rescore_negative{0};
+	std::atomic<unsigned long long> a0_tf32_gemms{0};
 	~Stats()
 	{
 		if (batchSize() <= 1) return;
+		if (a0_tf32_gemms > 0)
+			std::fprintf(stderr, "A0_TF32 gemms=%llu window=%.1f\n", (unsigned long long)a0_tf32_gemms, a0Window());
 		std::fprintf(stderr, "A2_STATS B=%d blocks=%llu subblocks=%llu admission_splits=%llu particles_batched=%llu particles_v3_in_block=%llu "
 				"particles_full_fallback=%llu particles_singleton_v3=%llu particles_total=%llu "
 				"groups=%llu gemm_calls=%llu fallback{mismatch=%llu small_group=%llu no_proj=%llu workspace=%llu cublas=%llu ineligible=%llu geometry=%llu} "
@@ -308,6 +317,15 @@ __device__ __forceinline__ float expandedBound(float R, float I, float seed, int
 {
 	return 1.01f * 5.9604645e-8f * (((float)(4 * P + 11)) * (R + I) + 3.f * seed);
 }
+// A0: TF32 operands carry >= 10 explicit mantissa bits; with truncation each has relative error < 2^-10, so each
+// product a_k b_k has relative error < 2^-9 + 2^-20 and |d(2X)| < (2^-8 + 2^-19) sum|a_k b_k| <= (2^-8 + 2^-19) sqrt(R I)
+// (the Cauchy-Schwarz step of the bound above). The FP32 accumulation part is doubled to allow round-toward-zero
+// accumulation in the tensor cores.
+__device__ __forceinline__ float scoreBound(float R, float I, float seed, int P, int tf)
+{
+	const float e = expandedBound(R, I, seed, P);
+	return tf ? 2.f * e + 1.01f * 0.00390625f * sqrtf(fmaxf(R, 0.f) * fmaxf(I, 0.f)) : e;
+}
 
 // Monotonic float <-> uint mapping for atomicMin on floats of either sign.
 __device__ __forceinline__ unsigned int fkey(float f)
@@ -324,7 +342,7 @@ __device__ __forceinline__ float funkey(unsigned int k)
 // No clamping: a negative R + I - 2X (impossible in exact arithmetic) is left in place and always rescored.
 // With ubound != NULL also folds min over entries of (value + bound) into ubound[b] (as fkey).
 __global__ void combine_kernel(const XFLOAT *__restrict__ X, const XFLOAT *__restrict__ R, const XFLOAT *__restrict__ inorm,
-		XFLOAT *__restrict__ out, int O, int T, int B, int b, int P, XFLOAT seed, unsigned int *__restrict__ ubound)
+		XFLOAT *__restrict__ out, int O, int T, int B, int b, int P, XFLOAT seed, unsigned int *__restrict__ ubound, int tf)
 {
 	const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
 	float key = __int_as_float(0x7f800000);   // +inf
@@ -336,7 +354,7 @@ __global__ void combine_kernel(const XFLOAT *__restrict__ X, const XFLOAT *__res
 		const XFLOAT r = R[(size_t)o * B + b], im = inorm[n];
 		const XFLOAT v = out[i] + r + im - 2.f * X[(size_t)o * N + n];
 		out[i] = v;
-		key = v + expandedBound(r, im, seed, P);
+		key = v + scoreBound(r, im, seed, P, tf);
 	}
 	if (ubound != nullptr)
 	{
@@ -350,7 +368,7 @@ __global__ void combine_kernel(const XFLOAT *__restrict__ X, const XFLOAT *__res
 // kernel rescores the whole slice).
 __global__ void rescore_select_kernel(const XFLOAT *__restrict__ R, const XFLOAT *__restrict__ inorm, const XFLOAT *__restrict__ out,
 		int O, int T, int B, int b, int P, XFLOAT seed, float window, const unsigned int *__restrict__ ubound,
-		unsigned int *__restrict__ cnt, unsigned int *__restrict__ list, int cap, unsigned long long *__restrict__ dstats)
+		unsigned int *__restrict__ cnt, unsigned int *__restrict__ list, int cap, unsigned long long *__restrict__ dstats, int tf)
 {
 	const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
 	if (i >= (size_t)O * T) return;
@@ -358,7 +376,7 @@ __global__ void rescore_select_kernel(const XFLOAT *__restrict__ R, const XFLOAT
 	const XFLOAT v = out[i];
 	const float u = funkey(ubound[b]);
 	const bool neg = !(v >= seed);
-	if (neg || v - expandedBound(R[(size_t)o * B + b], inorm[(size_t)b * T + t], seed, P) <= u + window)
+	if (neg || v - scoreBound(R[(size_t)o * B + b], inorm[(size_t)b * T + t], seed, P, tf) <= u + window)
 	{
 		const unsigned int k = atomicAdd(&cnt[b], 1u);
 		if (k < (unsigned int)cap)

@@ -848,6 +848,7 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 		if (ok)
 		{
 			const bool rescore = rescoreOn() != 0;
+			const int tf = (rescore && a0Tf32()) ? 1 : 0;   // A0: TF32 cross term needs the exact rescoring window
 			const int cap = rescoreCap();
 			auto al = [](size_t floats) { return ((floats + 63) / 64) * 64; };   // 256-byte aligned sub-buffers
 			const long Pk = pe->Pk;   // compact K (slice 2a); Pk == P without compaction
@@ -911,7 +912,16 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 						return a7::gemmDefault(ts->h, k, A, Bm, C);
 					}
 				};
-				cublasStatus_t s1 = a7gemm(k1, reinterpret_cast<const float *>(d_rhs), reinterpret_cast<const float *>(pe->proj), d_X);
+				cublasStatus_t s1;
+				if (tf)
+				{
+					const float one = 1.f, zero = 0.f;
+					s1 = cublasGemmEx(ts->h, CUBLAS_OP_T, CUBLAS_OP_N, k1.m, k1.n, k1.k, &one, d_rhs, CUDA_R_32F, k1.lda,
+							pe->proj, CUDA_R_32F, k1.ldb, &zero, d_X, CUDA_R_32F, k1.ldc, CUBLAS_COMPUTE_32F_FAST_TF32, CUBLAS_GEMM_DEFAULT);
+					stats().a0_tf32_gemms++;
+				}
+				else
+					s1 = a7gemm(k1, reinterpret_cast<const float *>(d_rhs), reinterpret_cast<const float *>(pe->proj), d_X);
 				cublasStatus_t s2 = (s1 == CUBLAS_STATUS_SUCCESS) ? a7gemm(k2, d_w, pe->q, d_R) : s1;
 				if (s1 != CUBLAS_STATUS_SUCCESS || s2 != CUBLAS_STATUS_SUCCESS)
 				{
@@ -932,14 +942,14 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 					{
 						Member &m = *batch[b];
 						XFLOAT *out = &(~m.allWeights)[m.classPos[c]];
-						combine_kernel<<<grid, 256, 0, st>>>(d_X, d_R, d_I, out, (int)O, (int)T, B, b, (int)P, m.seed, d_u);
+						combine_kernel<<<grid, 256, 0, st>>>(d_X, d_R, d_I, out, (int)O, (int)T, B, b, (int)P, m.seed, d_u, tf);
 						if (rescore)
 						{
 							const XFLOAT *scr = ~m.d2c_scratch + m.d2c_per_class * (size_t)(c - m.sp.iclass_min);
 							const float2 *img_t = reinterpret_cast<const float2 *>(scr);
 							const XFLOAT *fp = scr + 2 * (size_t)T * P + 2 * (size_t)P;
 							rescore_select_kernel<<<grid, 256, 0, st>>>(d_R, d_I, out, (int)O, (int)T, B, b, (int)P, m.seed,
-									rescoreWindow(), d_u, d_cnt, d_list, cap, ts->dstats);
+									tf ? std::max(rescoreWindow(), a0Window()) : rescoreWindow(), d_u, d_cnt, d_list, cap, ts->dstats, tf);
 							rescore_kernel<<<128, 256, 0, st>>>(pe->proj, pe->kmap, (int)Pk, img_t, fp, out, (int)O, (int)T, (int)P, b, m.seed,
 									d_cnt, d_list, cap, ts->dstats);
 						}

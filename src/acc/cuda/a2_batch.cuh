@@ -129,6 +129,7 @@ inline void logOnce(std::atomic<int> &flag, const char *msg)
 
 #if A2_COMPILED
 #include <cublas_v2.h>
+#include "src/acc/cuda/a7_lt.cuh"
 #include <mutex>
 #include <vector>
 #include <memory>
@@ -472,6 +473,7 @@ struct BundleCache
 struct ThreadState
 {
 	cublasHandle_t h = nullptr;
+	cublasLtHandle_t lt = nullptr;   // A7: tuned GEMM kernels (a7_lt.cuh); nullptr = default GEMM only
 	CudaCustomAllocator::Alloc *ws = nullptr;
 	CudaCustomAllocator *allocator = nullptr;
 	unsigned long long *dstats = nullptr;   // [0] rescored [1] overflow members [2] entries [3] negative

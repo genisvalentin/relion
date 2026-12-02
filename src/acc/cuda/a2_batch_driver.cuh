@@ -64,6 +64,10 @@ void MlOptimiserCuda::a2ReleaseThread()
 	}
 	if (ts->lt != nullptr)
 		cublasLtDestroy(ts->lt);
+	if (ts->a0_hcnt != nullptr)
+		cudaFreeHost(ts->a0_hcnt);
+	if (ts->a0_ev != nullptr)
+		cudaEventDestroy(ts->a0_ev);
 	if (ts->h != nullptr)
 	{
 		cublasStatus_t s = cublasDestroy(ts->h);
@@ -848,8 +852,28 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 		if (ok)
 		{
 			const bool rescore = rescoreOn() != 0;
-			const int tf = (rescore && a0Tf32()) ? 1 : 0;   // A0: TF32 cross term needs the exact rescoring window
 			const int cap = rescoreCap();
+			// A0: TF32 cross term needs the exact rescoring window; speed policy on the previous TF32 batch (see ThreadState)
+			int tf = (rescore && a0Tf32() && B <= kA0MaxB) ? 1 : 0;
+			if (tf)
+			{
+				if (ts->a0_pendingB > 0)
+				{
+					HANDLE_ERROR(cudaEventSynchronize(ts->a0_ev));
+					int ovf = 0;
+					for (int b = 0; b < ts->a0_pendingB; b++) ovf += ts->a0_hcnt[b] > (unsigned int)ts->a0_pendingCap;
+					ts->a0_pendingB = 0;
+					if (ovf >= 2) { ts->a0_fp32Left = a0FallbackBatches(); stats().a0_overflow_switches++; }
+				}
+				if (ts->a0_fp32Left > 0) { ts->a0_fp32Left--; tf = 0; stats().a0_fp32_policy++; }
+				else if (ts->a0_hcnt == nullptr &&
+				         (cudaMallocHost((void **)&ts->a0_hcnt, kA0MaxB * sizeof(unsigned int)) != cudaSuccess ||
+				          cudaEventCreateWithFlags(&ts->a0_ev, cudaEventDisableTiming) != cudaSuccess))
+				{
+					ts->a0_hcnt = nullptr; tf = 0;   // no policy state: FP32 path
+					cudaGetLastError();
+				}
+			}
 			auto al = [](size_t floats) { return ((floats + 63) / 64) * 64; };   // 256-byte aligned sub-buffers
 			const long Pk = pe->Pk;   // compact K (slice 2a); Pk == P without compaction
 			const size_t f_rhs = al(2 * (size_t)Pk * N), f_w = al((size_t)Pk * B), f_X = al(N * O), f_R = al((size_t)B * O), f_I = al(N);
@@ -957,6 +981,13 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 							dumpSlice(baseMLO->iter, m.part_id, c, out, (size_t)O * T, st);
 						m.pending[c] = 0;
 						m.usedGemm = true;
+					}
+					if (tf)
+					{
+						HANDLE_ERROR(cudaMemcpyAsync(ts->a0_hcnt, d_cnt, sizeof(unsigned int) * B, cudaMemcpyDeviceToHost, st));
+						HANDLE_ERROR(cudaEventRecord(ts->a0_ev, st));
+						ts->a0_pendingB = B;
+						ts->a0_pendingCap = cap;
 					}
 					LAUNCH_HANDLE_ERROR(cudaGetLastError());
 					stats().groups++;

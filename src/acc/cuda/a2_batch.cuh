@@ -69,6 +69,8 @@ inline float rescoreWindow() { static const float v = (float)envDouble("RELION_A
 // the FP32 direct form, so the minimum and every entry carrying more than e^-30 of the peak weight are exact; the
 // rest keep TF32-based values whose weights are below e^-30 of the peak (never significant, see Issues/A0.md).
 inline int a0Tf32()      { static const int v = envInt("RELION_A0_TF32", 0); return v; }
+inline int a0FallbackBatches() { static const int v = envInt("RELION_A0_FALLBACK_BATCHES", 16); return v; }
+constexpr int kA0MaxB = 256;
 inline float a0Window()  { static const float v = (float)envDouble("RELION_A0_WINDOW", 30.0); return v; }
 inline int rescoreCap()  { static const int v = envInt("RELION_A2_RESCORE_CAP", 16384); return v > 0 ? v : 16384; }
 // Orientations per projection-build launch (1D grid; tests use small values to exercise the chunking)
@@ -96,12 +98,13 @@ struct Stats
 	std::atomic<unsigned long long> proj_P_total{0}, proj_Pk_total{0}, kcheck_builds{0}, kcheck_dropped_nonzero{0};
 	std::atomic<unsigned long long> class_slices_gemm{0}, class_slices_v3{0}, members_multiclass{0}, members_total{0};
 	std::atomic<unsigned long long> rescore_entries_total{0}, rescore_entries{0}, rescore_overflow{0}, rescore_negative{0};
-	std::atomic<unsigned long long> a0_tf32_gemms{0};
+	std::atomic<unsigned long long> a0_tf32_gemms{0}, a0_fp32_policy{0}, a0_overflow_switches{0};
 	~Stats()
 	{
 		if (batchSize() <= 1) return;
 		if (a0_tf32_gemms > 0)
-			std::fprintf(stderr, "A0_TF32 gemms=%llu window=%.1f\n", (unsigned long long)a0_tf32_gemms, a0Window());
+			std::fprintf(stderr, "A0_TF32 gemms=%llu fp32_by_policy=%llu overflow_switches=%llu window=%.1f\n", (unsigned long long)a0_tf32_gemms,
+			             (unsigned long long)a0_fp32_policy, (unsigned long long)a0_overflow_switches, a0Window());
 		std::fprintf(stderr, "A2_STATS B=%d blocks=%llu subblocks=%llu admission_splits=%llu particles_batched=%llu particles_v3_in_block=%llu "
 				"particles_full_fallback=%llu particles_singleton_v3=%llu particles_total=%llu "
 				"groups=%llu gemm_calls=%llu fallback{mismatch=%llu small_group=%llu no_proj=%llu workspace=%llu cublas=%llu ineligible=%llu geometry=%llu} "
@@ -492,6 +495,13 @@ struct ThreadState
 {
 	cublasHandle_t h = nullptr;
 	cublasLtHandle_t lt = nullptr;   // A7: tuned GEMM kernels (a7_lt.cuh); nullptr = default GEMM only
+	// A0 speed policy (results are exact either way): per-member rescoring counts of the last TF32 batch are copied
+	// to pinned memory; if >= 2 members overflowed the rescoring list (whole-slice direct rescoring, slower than the
+	// FP32 GEMM), the next a0FallbackBatches() batches of this thread use the FP32 GEMM, then TF32 is probed again.
+	unsigned int *a0_hcnt = nullptr;   // pinned, kA0MaxB entries
+	cudaEvent_t a0_ev = nullptr;
+	int a0_pendingB = 0, a0_pendingCap = 0;
+	int a0_fp32Left = 0;
 	CudaCustomAllocator::Alloc *ws = nullptr;
 	CudaCustomAllocator *allocator = nullptr;
 	unsigned long long *dstats = nullptr;   // [0] rescored [1] overflow members [2] entries [3] negative

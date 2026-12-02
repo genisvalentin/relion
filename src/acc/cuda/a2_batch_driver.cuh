@@ -62,6 +62,12 @@ void MlOptimiserCuda::a2ReleaseThread()
 		a2::stats().rescore_entries_total += h[2];
 		a2::stats().rescore_negative += h[3];
 	}
+	if (ts->lt != nullptr)
+		cublasLtDestroy(ts->lt);
+	if (ts->a0_hcnt != nullptr)
+		cudaFreeHost(ts->a0_hcnt);
+	if (ts->a0_ev != nullptr)
+		cudaEventDestroy(ts->a0_ev);
 	if (ts->h != nullptr)
 	{
 		cublasStatus_t s = cublasDestroy(ts->h);
@@ -118,6 +124,8 @@ inline ThreadState *threadState(MlOptimiserCuda *inst)
 			{
 				ts->dstats = reinterpret_cast<unsigned long long *>(ts->ws->getPtr() + wsBytes);
 				HANDLE_ERROR(cudaMemsetAsync(ts->dstats, 0, 4 * sizeof(unsigned long long), cudaStreamPerThread));
+				if (a7::enabled() && cublasLtCreate(&ts->lt) != CUBLAS_STATUS_SUCCESS)
+					ts->lt = nullptr;   // A7 off for this thread: default GEMM
 			}
 		}
 		if (ts->failed)
@@ -845,6 +853,27 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 		{
 			const bool rescore = rescoreOn() != 0;
 			const int cap = rescoreCap();
+			// A0: TF32 cross term needs the exact rescoring window; speed policy on the previous TF32 batch (see ThreadState)
+			int tf = (rescore && a0Tf32() && B <= kA0MaxB) ? 1 : 0;
+			if (tf)
+			{
+				if (ts->a0_pendingB > 0)
+				{
+					HANDLE_ERROR(cudaEventSynchronize(ts->a0_ev));
+					int ovf = 0;
+					for (int b = 0; b < ts->a0_pendingB; b++) ovf += ts->a0_hcnt[b] > (unsigned int)ts->a0_pendingCap;
+					ts->a0_pendingB = 0;
+					if (ovf >= 2) { ts->a0_fp32Left = a0FallbackBatches(); stats().a0_overflow_switches++; }
+				}
+				if (ts->a0_fp32Left > 0) { ts->a0_fp32Left--; tf = 0; stats().a0_fp32_policy++; }
+				else if (ts->a0_hcnt == nullptr &&
+				         (cudaMallocHost((void **)&ts->a0_hcnt, kA0MaxB * sizeof(unsigned int)) != cudaSuccess ||
+				          cudaEventCreateWithFlags(&ts->a0_ev, cudaEventDisableTiming) != cudaSuccess))
+				{
+					ts->a0_hcnt = nullptr; tf = 0;   // no policy state: FP32 path
+					cudaGetLastError();
+				}
+			}
 			auto al = [](size_t floats) { return ((floats + 63) / 64) * 64; };   // 256-byte aligned sub-buffers
 			const long Pk = pe->Pk;   // compact K (slice 2a); Pk == P without compaction
 			const size_t f_rhs = al(2 * (size_t)Pk * N), f_w = al((size_t)Pk * B), f_X = al(N * O), f_R = al((size_t)B * O), f_I = al(N);
@@ -879,12 +908,45 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 					image_norm_kernel<<<T, 256, 0, st>>>(img_t, d_I, (int)T, (int)P, b);
 				}
 				LAUNCH_HANDLE_ERROR(cudaGetLastError());
-				const float one = 1.f, zero = 0.f;
-				cublasStatus_t s1 = cublasGemmEx(ts->h, CUBLAS_OP_T, CUBLAS_OP_N, (int)N, (int)O, (int)(2 * Pk), &one, d_rhs, CUDA_R_32F, (int)(2 * Pk),
-						pe->proj, CUDA_R_32F, (int)(2 * Pk), &zero, d_X, CUDA_R_32F, (int)N, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
-				cublasStatus_t s2 = (s1 == CUBLAS_STATUS_SUCCESS) ?
-						cublasGemmEx(ts->h, CUBLAS_OP_T, CUBLAS_OP_N, B, (int)O, (int)Pk, &one, d_w, CUDA_R_32F, (int)Pk,
-							pe->q, CUDA_R_32F, (int)Pk, &zero, d_R, CUDA_R_32F, B, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) : s1;
+				// A7 slice 1: same two GEMMs; a shape-tuned cuBLASLt kernel with bitwise-identical output may replace
+				// CUBLAS_GEMM_DEFAULT (a7_lt.cuh). Scratch for the one tuning call per shape comes from the pool.
+				const a7::Key k1{(int)N, (int)O, (int)(2 * Pk), (int)(2 * Pk), (int)(2 * Pk), (int)N};
+				const a7::Key k2{B, (int)O, (int)Pk, (int)Pk, (int)Pk, B};
+				const size_t a7ws = (size_t)4 << 20;   // the handle's workspace (threadState), same stream
+				auto a7gemm = [&](const a7::Key &k, const float *A, const float *Bm, float *C) {
+					a7::Entry *en = nullptr, *ex = nullptr;
+					const a7::Plan p = ts->lt == nullptr ? a7::Plan::Default : a7::plan(k, en, ex);
+					switch (p)
+					{
+					case a7::Plan::Lt:
+						return a7::gemmLt(ts->h, ts->lt, en, k, A, Bm, C, ts->ws->getPtr(), a7ws, st);
+					case a7::Plan::Tune:
+					case a7::Plan::Verify:
+					{
+						CudaCustomAllocator::Alloc *scr = ts->allocator->tryAlloc(((size_t)k.ldc * k.n + 1) * sizeof(float), keepFreeBytes());
+						float *sp = scr ? reinterpret_cast<float *>(scr->getPtr()) : nullptr;
+						cublasStatus_t s = (p == a7::Plan::Tune) ?
+								a7::gemmTune(ts->h, ts->lt, en, ex, k, A, Bm, C, ts->ws->getPtr(), a7ws, st, sp) :
+								a7::gemmVerify(ts->h, ts->lt, en, ex, k, A, Bm, C, ts->ws->getPtr(), a7ws, st, sp);
+						if (scr) ts->allocator->free(scr);
+						return s;
+					}
+					default:
+						a7::reg().callsDef += (ts->lt != nullptr);
+						return a7::gemmDefault(ts->h, k, A, Bm, C);
+					}
+				};
+				cublasStatus_t s1;
+				if (tf)
+				{
+					const float one = 1.f, zero = 0.f;
+					s1 = cublasGemmEx(ts->h, CUBLAS_OP_T, CUBLAS_OP_N, k1.m, k1.n, k1.k, &one, d_rhs, CUDA_R_32F, k1.lda,
+							pe->proj, CUDA_R_32F, k1.ldb, &zero, d_X, CUDA_R_32F, k1.ldc, CUBLAS_COMPUTE_32F_FAST_TF32, CUBLAS_GEMM_DEFAULT);
+					stats().a0_tf32_gemms++;
+				}
+				else
+					s1 = a7gemm(k1, reinterpret_cast<const float *>(d_rhs), reinterpret_cast<const float *>(pe->proj), d_X);
+				cublasStatus_t s2 = (s1 == CUBLAS_STATUS_SUCCESS) ? a7gemm(k2, d_w, pe->q, d_R) : s1;
 				if (s1 != CUBLAS_STATUS_SUCCESS || s2 != CUBLAS_STATUS_SUCCESS)
 				{
 					ok = false;   // allWeights still hold the seeds: the production kernel below gives the exact v3 result
@@ -904,14 +966,14 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 					{
 						Member &m = *batch[b];
 						XFLOAT *out = &(~m.allWeights)[m.classPos[c]];
-						combine_kernel<<<grid, 256, 0, st>>>(d_X, d_R, d_I, out, (int)O, (int)T, B, b, (int)P, m.seed, d_u);
+						combine_kernel<<<grid, 256, 0, st>>>(d_X, d_R, d_I, out, (int)O, (int)T, B, b, (int)P, m.seed, d_u, tf);
 						if (rescore)
 						{
 							const XFLOAT *scr = ~m.d2c_scratch + m.d2c_per_class * (size_t)(c - m.sp.iclass_min);
 							const float2 *img_t = reinterpret_cast<const float2 *>(scr);
 							const XFLOAT *fp = scr + 2 * (size_t)T * P + 2 * (size_t)P;
 							rescore_select_kernel<<<grid, 256, 0, st>>>(d_R, d_I, out, (int)O, (int)T, B, b, (int)P, m.seed,
-									rescoreWindow(), d_u, d_cnt, d_list, cap, ts->dstats);
+									tf ? std::max(rescoreWindow(), a0Window()) : rescoreWindow(), d_u, d_cnt, d_list, cap, ts->dstats, tf);
 							rescore_kernel<<<128, 256, 0, st>>>(pe->proj, pe->kmap, (int)Pk, img_t, fp, out, (int)O, (int)T, (int)P, b, m.seed,
 									d_cnt, d_list, cap, ts->dstats);
 						}
@@ -919,6 +981,13 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 							dumpSlice(baseMLO->iter, m.part_id, c, out, (size_t)O * T, st);
 						m.pending[c] = 0;
 						m.usedGemm = true;
+					}
+					if (tf)
+					{
+						HANDLE_ERROR(cudaMemcpyAsync(ts->a0_hcnt, d_cnt, sizeof(unsigned int) * B, cudaMemcpyDeviceToHost, st));
+						HANDLE_ERROR(cudaEventRecord(ts->a0_ev, st));
+						ts->a0_pendingB = B;
+						ts->a0_pendingCap = cap;
 					}
 					LAUNCH_HANDLE_ERROR(cudaGetLastError());
 					stats().groups++;

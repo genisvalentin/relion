@@ -284,7 +284,7 @@ if (CUDAToolkit_FOUND)
 	target_link_libraries(relion_lib PUBLIC relion_gpu_util relion_jaz_gpu_util)
 	target_link_libraries(relion_lib PUBLIC CUDA::cudart CUDA::cufft CUDA::curand)
 	if (RELION_A2_BATCH_ENABLED)
-		target_link_libraries(relion_lib PUBLIC CUDA::cublas)
+		target_link_libraries(relion_lib PUBLIC CUDA::cublas CUDA::cublasLt)
 	endif()
 
 elseif (HIP_FOUND)

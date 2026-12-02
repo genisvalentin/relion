@@ -889,16 +889,20 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 				const a7::Key k2{B, (int)O, (int)Pk, (int)Pk, (int)Pk, B};
 				const size_t a7ws = (size_t)4 << 20;   // the handle's workspace (threadState), same stream
 				auto a7gemm = [&](const a7::Key &k, const float *A, const float *Bm, float *C) {
-					a7::Entry *en = nullptr;
-					switch (ts->lt == nullptr ? a7::Plan::Default : a7::plan(k, en))
+					a7::Entry *en = nullptr, *ex = nullptr;
+					const a7::Plan p = ts->lt == nullptr ? a7::Plan::Default : a7::plan(k, en, ex);
+					switch (p)
 					{
 					case a7::Plan::Lt:
 						return a7::gemmLt(ts->h, ts->lt, en, k, A, Bm, C, ts->ws->getPtr(), a7ws, st);
 					case a7::Plan::Tune:
+					case a7::Plan::Verify:
 					{
 						CudaCustomAllocator::Alloc *scr = ts->allocator->tryAlloc(((size_t)k.ldc * k.n + 1) * sizeof(float), keepFreeBytes());
-						cublasStatus_t s = a7::gemmTune(ts->h, ts->lt, en, k, A, Bm, C, ts->ws->getPtr(), a7ws, st,
-								scr ? reinterpret_cast<float *>(scr->getPtr()) : nullptr);
+						float *sp = scr ? reinterpret_cast<float *>(scr->getPtr()) : nullptr;
+						cublasStatus_t s = (p == a7::Plan::Tune) ?
+								a7::gemmTune(ts->h, ts->lt, en, ex, k, A, Bm, C, ts->ws->getPtr(), a7ws, st, sp) :
+								a7::gemmVerify(ts->h, ts->lt, en, ex, k, A, Bm, C, ts->ws->getPtr(), a7ws, st, sp);
 						if (scr) ts->allocator->free(scr);
 						return s;
 					}

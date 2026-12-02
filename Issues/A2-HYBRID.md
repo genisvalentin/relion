@@ -4,8 +4,8 @@ id: "A2-HYBRID"
 title: "Evaluate hybrid coarse dispatch and host lookahead"
 aliases: []
 area: "runtime"
-state: "backlog"
-decision: "pending"
+state: "closed"
+decision: "reject"
 milestone: "later"
 priority: 3
 owner: "unassigned"
@@ -41,3 +41,5 @@ Route on ready valid pairs per issued tile, measured reuse and oldest-job wait. 
 ## Evidence and decision
 
 Pending; no existing result establishes a benefit from hybrid dispatch or lookahead.
+
+**Closed 2026-12-02 (reject, no measurable value).** A hybrid selector needs a scope where both forced paths are useful. On the head the global phase is fully batched (`A2_STATS` on G3/RG3: 1000/1000 particles batched, 0 fallbacks, 0 single-particle v3 blocks) and local searches are ineligible by design (per-particle orientation sets) and host-bound (GPU kernels 31–38% of the L5/RL5 E-step, current-head attribution `runs/HEADPROF/summary.md` (opt/int3 @ 18f23ed4, nsys kernel time / RELION E-step wall per L2 regime, 2026-12-02)). There is no idle-batch wait to remove and no second useful path to select. Reopen only if a layout shows partial batches or batch-fill stalls in `A2_STATS`.

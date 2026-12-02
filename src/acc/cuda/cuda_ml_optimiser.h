@@ -9,6 +9,7 @@
 #include "src/acc/acc_backprojector.h"
 #include "src/acc/cuda/cuda_fft.h"
 #include "src/acc/cuda/cuda_benchmark_utils.h"
+#include "src/acc/cuda/a2_prior_cache.h"
 #include <stack>
 //#include <cufft.h>
 
@@ -113,6 +114,8 @@ public:
 	// Its small FFTs/copies otherwise queue behind other threads' long scoring kernels (same results,
 	// scheduling only). Equals cudaStreamPerThread when disabled (RELION_PREP_PRIORITY=0).
 	cudaStream_t prepStream;
+	// A2 slice 2b-1: orientation-prior arrays shared by all particles/passes of an iteration (a2_prior_cache.h)
+	A2PriorCache priorCache;
 
 	CudaFFT transformer1;
 	CudaFFT transformer2;

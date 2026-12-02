@@ -2057,6 +2057,62 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
 
 	// pdf_orientation is img_id-independent, so we keep it above img_id scope
 	CTIC(accMLO->timer,"get_orient_priors");
+#ifdef _CUDA_ENABLED
+	// A2 slice 2b-1: reuse the identical arrays of the previous particle/pass when the inputs are unchanged
+	bool a2pc_done = false;
+	if (A2PriorCache::enabled() && sizeof(XFLOAT) == sizeof(float) && sizeof(RFLOAT) == sizeof(double) &&
+	    !(baseMLO->do_skip_align || baseMLO->do_skip_rotate) && baseMLO->mymodel.orientational_prior_mode == NOPRIOR)
+	{
+		A2PriorCache &pc = accMLO->priorCache;
+		const unsigned long key[6] = {sp.iclass_min, sp.iclass_max, sp.idir_min, sp.idir_max, sp.ipsi_min, sp.ipsi_max};
+		const size_t ndir = sp.idir_max - sp.idir_min + 1;
+		bool same = pc.valid && memcmp(key, pc.key, sizeof(key)) == 0 && pc.n == pdf_orientation.getSize() &&
+		            pc.pdfdir.size() == (sp.iclass_max - sp.iclass_min + 1) * ndir;
+		for (unsigned long c = sp.iclass_min; same && c <= sp.iclass_max; c++)
+			same = memcmp(&pc.pdfdir[(c - sp.iclass_min) * ndir],
+			              &DIRECT_MULTIDIM_ELEM(baseMLO->mymodel.pdf_direction[c], sp.idir_min), ndir * sizeof(double)) == 0;
+		if (!same)
+		{
+			// build with the unchanged production code into the per-particle buffers, then keep a device copy
+			AccPtr<RFLOAT> pdfs = ptrFactory.make<RFLOAT>((size_t)((sp.iclass_max-sp.iclass_min+1) * sp.nr_dir * sp.nr_psi));
+			pdfs.allAlloc();
+			for (unsigned long exp_iclass = sp.iclass_min; exp_iclass <= sp.iclass_max; exp_iclass++)
+				for (unsigned long idir = sp.idir_min, iorientclass = (exp_iclass-sp.iclass_min) * sp.nr_dir * sp.nr_psi; idir <=sp.idir_max; idir++)
+					for (unsigned long ipsi = sp.ipsi_min; ipsi <= sp.ipsi_max; ipsi++, iorientclass++)
+						pdfs[iorientclass] = DIRECT_MULTIDIM_ELEM(baseMLO->mymodel.pdf_direction[exp_iclass], idir);
+			pdfs.cpToDevice();
+			AccUtilities::initOrientations(pdfs, pdf_orientation, pdf_orientation_zeros);
+			const size_t n = pdf_orientation.getSize();
+			if (n > pc.cap)
+			{
+				pc.release();
+				HANDLE_ERROR(cudaMalloc((void **)&pc.d_orient, n * sizeof(float)));
+				HANDLE_ERROR(cudaMalloc((void **)&pc.d_zeros, n * sizeof(bool)));
+				pc.cap = n;
+			}
+			HANDLE_ERROR(cudaMemcpyAsync(pc.d_orient, ~pdf_orientation, n * sizeof(float), cudaMemcpyDeviceToDevice, pdf_orientation.getStream()));
+			HANDLE_ERROR(cudaMemcpyAsync(pc.d_zeros, ~pdf_orientation_zeros, n * sizeof(bool), cudaMemcpyDeviceToDevice, pdf_orientation.getStream()));
+			memcpy(pc.key, key, sizeof(key));
+			pc.n = n;
+			pc.pdfdir.resize((sp.iclass_max - sp.iclass_min + 1) * ndir);
+			for (unsigned long c = sp.iclass_min; c <= sp.iclass_max; c++)
+				memcpy(&pc.pdfdir[(c - sp.iclass_min) * ndir],
+				       &DIRECT_MULTIDIM_ELEM(baseMLO->mymodel.pdf_direction[c], sp.idir_min), ndir * sizeof(double));
+			pc.valid = true;
+			pc.builds++;
+		}
+		else
+		{
+			// same stream as every consumer (pdf_orientation's), so ordering against the previous particle is kept
+			HANDLE_ERROR(cudaMemcpyAsync(~pdf_orientation, pc.d_orient, pc.n * sizeof(float), cudaMemcpyDeviceToDevice, pdf_orientation.getStream()));
+			HANDLE_ERROR(cudaMemcpyAsync(~pdf_orientation_zeros, pc.d_zeros, pc.n * sizeof(bool), cudaMemcpyDeviceToDevice, pdf_orientation.getStream()));
+			pc.hits++;
+		}
+		a2pc_done = true;
+	}
+	if (!a2pc_done)
+	{
+#endif
 	AccPtr<RFLOAT> pdfs				= ptrFactory.make<RFLOAT>((size_t)((sp.iclass_max-sp.iclass_min+1) * sp.nr_dir * sp.nr_psi));
 	pdfs.allAlloc();
 
@@ -2081,6 +2137,9 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
 #if defined(_SYCL_ENABLED) && defined(USE_ONEDPL)
 	pdf_orientation.cpToDevice();
 	pdf_orientation_zeros.cpToDevice();
+#endif
+#ifdef _CUDA_ENABLED
+	}
 #endif
 	CTOC(accMLO->timer,"get_orient_priors");
 

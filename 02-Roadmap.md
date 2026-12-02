@@ -4,6 +4,8 @@ This page owns priority and rationale, not a duplicate status board. Work packag
 
 Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely because end-to-end timing is flat.
 
+**D branch parked (user decision, 2026-11-28).** [[D0]] and [[D5]] are **closed-park**: [[D4]] closed NO-GO on every shortened or deepened global phase and on dropping the local prior (HA/RIB 0.5 crossing), and the D5 FM99 arm is kept **opt-in only** (`RELION_D5_FRAC_M`, `wp/D5-frac` @ `2948ee04`), not merged. Current work is **[[A2]] slice 2b (coarse weight pipeline)**.
+
 ## Now — sequence set by the user (2026-11-25)
 
 1. [[I54]] host `-O3` for nvcc: **merged, −21.4% L3** ([[EXP-I54]]).
@@ -73,7 +75,7 @@ Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely b
    - **Running:** arm FL (native global phase, flags only in the local phase) with instrumented native repeats; the **pass ladder** (user design: 2→3→4 passes on the fixed order-2 grid, then local search at order 4), implementation and checks first.
    - **Pass ladder (PL/PLF), 2026-11-27, full tables and FSC in [[EXP-D4-STRATEGY-REPORTS]]:** BG PLF −17% wall, pass. HA PL (+25.9%, Δ0.5 +0.602 Å), HA PLF-b (+0.375 Å) and RIB PLF (+0.223 Å) **fail the 0.5 gate**; RIB PL passes (Δ0.5 +0.008 Å) at **+57% wall**. **Next:** jumper-fraction exit criterion (offline).
    - **No D4 default candidate yet.**
-   - **[[D4]] closed NO-GO (2026-11-28):** no default change; every variant that shortens or deepens the global phase, or drops the local prior, fails 0.5 on HA/RIB ([[EXP-D4-STRATEGY-REPORTS]], [[EXP-D4-JUMPERS]]). Follow-on [[D5]] in progress: fixed-control screen of `RELION_D5_FRAC_SEARCH` / `RELION_D5_FRAC_M` run 2026-11-28 on BG/HA/RIB (see [[D5]]).
+   - **[[D4]] closed NO-GO (2026-11-28):** no default change; every variant that shortens or deepens the global phase, or drops the local prior, fails 0.5 on HA/RIB ([[EXP-D4-STRATEGY-REPORTS]], [[EXP-D4-JUMPERS]]). Follow-on [[D5]] screened 2026-11-28 on BG/HA/RIB: FM99 kept opt-in (`RELION_D5_FRAC_M`), not merged (see [[D5]]). **D branch parked 2026-11-28 (user decision).**
 
 ## Background — cut per-particle host CUDA call overhead ([[Q5b]])
 
@@ -93,7 +95,7 @@ Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely b
 
 If adaptive depth is uninformative after later-reference testing, proceed to the [[D4#Fallback benchmark: fixed third-pass depth with E0|fixed three-pass + E0 benchmark]] on beta-gal, HA-50K and ribosome-30K. Native two-pass is the control; a shipping decision follows measured combined-path qualification.
 
-[[D0]] tracks the outcome: fewer outer map updates at matched final quality, not a target early FSC jump. [[D2]] and [[D3]] are closed. Use [[D4-Statistical-Policy]] for the decision tree and [[D4-Decision-Framework]] for the trace and comparison contracts. [[D4]] owns a matched two-pass/three-pass particle-history experiment on beta-gal, HA-50K and ribosome-30K, with native scheduling as control: test whether pass 1 suffices for reconstruction, whether reference quality and pass-2 evidence warrant a third pass, and whether its extra information improves the next map or the global/local decision enough to repay its cost.
+**Parked 2026-11-28:** this research thread is closed for now; see the D-branch note above. [[D0]] tracks the outcome: fewer outer map updates at matched final quality, not a target early FSC jump. [[D2]] and [[D3]] are closed. Use [[D4-Statistical-Policy]] for the decision tree and [[D4-Decision-Framework]] for the trace and comparison contracts. [[D4]] owns a matched two-pass/three-pass particle-history experiment on beta-gal, HA-50K and ribosome-30K, with native scheduling as control: test whether pass 1 suffices for reconstruction, whether reference quality and pass-2 evidence warrant a third pass, and whether its extra information improves the next map or the global/local decision enough to repay its cost.
 
 On 10k–50k fixtures, count map updates, equivalent full-data particle passes, and time including probes/catch-up. Freeze rules before specimen transfer; compare both corrected masked FSC crossings and directional or weak regional density. Keep [[D1]] parked unless a 50k-scale global bottleneck justifies a coverage-controlled subset successor. Do not reopen rejected defaults or target a fixed iteration count.
 

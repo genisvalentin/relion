@@ -1603,6 +1603,23 @@ void kernel_weights_exponent_coarse(
 	long int block_num = ceilf( ((double)nr_coarse_orient*nr_coarse_trans*num_classes) / (double)SUMW_BLOCK_SIZE );
 
 #ifdef _CUDA_ENABLED
+	static const bool a2wk = [] { const char *e = std::getenv("RELION_A2_WKERN"); return !(e != nullptr && e[0] == '0'); }();
+	const size_t a2wk_n = (size_t)nr_coarse_orient*nr_coarse_trans*num_classes;
+	if (a2wk && a2wk_n < (size_t)INT_MAX)
+	{
+		// A2 slice 2b-2: identical arithmetic, 256-thread blocks (RELION_A2_WKERN=0 = original launch)
+		cuda_kernel_weights_exponent_coarse_b256<T>
+		<<<(unsigned)((a2wk_n + 255) / 256), 256, 0, g_Mweight.getStream()>>>(
+				~g_pdf_orientation,
+				~g_pdf_orientation_zeros,
+				~g_pdf_offset,
+				~g_pdf_offset_zeros,
+				~g_Mweight,
+				g_min_diff2,
+				(unsigned int)nr_coarse_trans,
+				(unsigned int)a2wk_n);
+	}
+	else
 	cuda_kernel_weights_exponent_coarse<T>
 	<<<block_num,SUMW_BLOCK_SIZE,0,g_Mweight.getStream()>>>(
 			~g_pdf_orientation,

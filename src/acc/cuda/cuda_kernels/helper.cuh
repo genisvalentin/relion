@@ -43,6 +43,33 @@ __global__ void cuda_kernel_weights_exponent_coarse(
 	}
 }
 
+// A2 slice 2b-2: same per-element arithmetic as cuda_kernel_weights_exponent_coarse, launched with 256-thread blocks
+// and 32-bit index math (the original uses 32-thread blocks, which caps occupancy at 50% on sm_89).
+template<typename T>
+__global__ void cuda_kernel_weights_exponent_coarse_b256(
+		T *g_pdf_orientation,
+		bool *g_pdf_orientation_zeros,
+		T *g_pdf_offset,
+		bool *g_pdf_offset_zeros,
+		T *g_weights,
+		const double *g_min_diff2,
+		unsigned int nr_coarse_trans,
+		unsigned int max_idx)
+{
+	const unsigned int idx = blockIdx.x * blockDim.x + threadIdx.x;
+	if (idx < max_idx)
+	{
+		T min_d = (T)(*g_min_diff2);
+		const unsigned int iorient = idx / nr_coarse_trans;
+		const unsigned int itrans = idx - iorient * nr_coarse_trans;
+		T diff2 = g_weights[idx];
+		if( diff2 < min_d || g_pdf_orientation_zeros[iorient] || g_pdf_offset_zeros[itrans])
+			g_weights[idx] = -99e99; //large negative number
+		else
+			g_weights[idx] = g_pdf_orientation[iorient] + g_pdf_offset[itrans] + min_d - diff2;
+	}
+}
+
 template<typename T>
 __global__ void cuda_kernel_exponentiate_ptr(
 		T *g_array,
@@ -902,6 +929,12 @@ __global__ void cuda_kernel_allweights_to_mweights(
 		unsigned long translation_num,
         int block_size
 		);
+__global__ void cuda_kernel_allweights_to_mweights_u32(
+		const unsigned long * __restrict__ d_iorient,
+		const XFLOAT * __restrict__ d_allweights,
+		XFLOAT * __restrict__ d_mweights,
+		unsigned int orientation_num,
+		unsigned int translation_num);
 
 #define OVER_THRESHOLD_BLOCK_SIZE 512
 template< typename T>

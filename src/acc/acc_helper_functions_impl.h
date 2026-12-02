@@ -1132,6 +1132,15 @@ void mapAllWeightsToMweights(
 	size_t combinations = orientation_num*translation_num;
 	int grid_size = ceil((float)(combinations)/(float)WEIGHT_MAP_BLOCK_SIZE);
 #ifdef _CUDA_ENABLED
+	static const bool a2wk = [] { const char *e = std::getenv("RELION_A2_WKERN"); return !(e != nullptr && e[0] == '0'); }();
+	if (a2wk && combinations < (size_t)INT_MAX)
+	{
+		// A2 slice 2b-2: same copy, 32-bit index math (RELION_A2_WKERN=0 = original kernel)
+		cuda_kernel_allweights_to_mweights_u32<<< (unsigned)((combinations + 255) / 256), 256, 0, stream >>>(
+				d_iorient, d_allweights, d_mweights, (unsigned int)orientation_num, (unsigned int)translation_num);
+		LAUNCH_HANDLE_ERROR(cudaGetLastError());
+		return;
+	}
 	cuda_kernel_allweights_to_mweights<<< grid_size, WEIGHT_MAP_BLOCK_SIZE, 0, stream >>>(
 			d_iorient,
 			d_allweights,

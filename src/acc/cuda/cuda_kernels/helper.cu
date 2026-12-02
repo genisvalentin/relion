@@ -808,6 +808,23 @@ __global__ void cuda_kernel_allweights_to_mweights(
                 // TODO - isn't this just d_allweights[idx + idx%translation_num]?   Really?
 }
 
+// A2 slice 2b-2: same copy as cuda_kernel_allweights_to_mweights with 32-bit index math (no 64-bit div/mod)
+__global__ void cuda_kernel_allweights_to_mweights_u32(
+		const unsigned long * __restrict__ d_iorient,
+		const XFLOAT * __restrict__ d_allweights,
+		XFLOAT * __restrict__ d_mweights,
+		unsigned int orientation_num,
+		unsigned int translation_num)
+{
+	const unsigned int idx = blockIdx.x * blockDim.x + threadIdx.x;
+	if (idx < orientation_num * translation_num)
+	{
+		const unsigned int o = idx / translation_num;
+		const unsigned int t = idx - o * translation_num;
+		d_mweights[d_iorient[o] * translation_num + t] = d_allweights[idx];
+	}
+}
+
 __global__ void cuda_kernel_initOrientations(RFLOAT *pdfs, XFLOAT *pdf_orientation, bool *pdf_orientation_zeros, size_t sz)
 {
 	int idx = blockIdx.x*blockDim.x + threadIdx.x;

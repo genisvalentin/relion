@@ -56,7 +56,8 @@ Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely b
 1. **Global phase: cross-particle projection reuse.** [[A2]] (bounded batched driver and telemetry), then [[A3]] (shared-view global scoring). Up to about a third of the coarse kernel is per-projection work that a batch of particles sharing the orientation set and active size could amortise.
    - **Screen done ([[EXP-A3-GEMM-SCREEN]]): GO.** Batched FP32 SGEMM is 2.5–3.6× faster per particle at B ≥ 8, with FP32-equivalent scores.
    - **[[A2]] slice 1 done and default-on** (see item 9).
-   - **Next on the global phase:**
+   - **Status 2026-12-02 — A series complete:** `opt/int3` @ `717ec458` adds [[A2]] slice 2b (prior cache, weight-kernel launch shapes), [[A7]] (shape-tuned cuBLASLt, bitwise identical) and [[A0]] slice 1 (TF32 cross term with exact FP32 rescoring of every entry within 30 of the minimum), all default-on: L2 global E-step −22% (RG3) / −36% (G3); full runs −0.5% (RIB) / −1.1% (BG) in a host-bound session. [[A3]] delivered through A2; [[A2-HYBRID]], [[A4]], [[A5]], [[A6]] closed by upper bound (`runs/HEADPROF/summary.md`). **B series complete:** [[B1]], [[B2]], [[B4]] rejected by upper bound/capacity, [[B0]] closed.
+   - **Next on the global phase (historical):**
      - (a) Zero-column K compaction: **merged** (`54e2dc7c`); SGEMM −25%, memory −22%, L3 wall within spread.
      - (b) The coarse-weight pipeline (filter, sort, scan and readback over O×T per particle). On G3 it is the largest host-wait block (19% of samples at `:2317`, [[EXP-Q5B-PROF]]). Measure its GPU share on the A2 head first.
 2. **Host-bound local phase.** Re-profile the current head on RL5/L5 (nsys CPU sampling, `-O3` build); the [[Q5b]]-era profile is stale. Then take the stages in order of share: preparation ([[I48]]: exact only, the shift–mask order blocks a naive cache), weights/significance, [[I56]] (parked), [[A4]] local tiles.

@@ -4,8 +4,8 @@ id: "A3-SINGLE"
 title: "Evaluate one-particle all-shifts coarse scoring"
 aliases: []
 area: "kernels"
-state: "active"
-decision: "pending"
+state: "closed"
+decision: "accept"
 milestone: "now"
 priority: 2
 owner: "unassigned"
@@ -96,3 +96,4 @@ Pending. [[EXP-A1]] and [[EXP-L1-LEGACY]] document what is known and are not acc
 Evidence: [[EXP-A3-S1]] · [[EXP-A3-S2]]
 <!-- relopt:end evidence-links -->
 
+**Closed 2026-12-02.** Slice 1 accepted and default-on (`opt/int3` @ `dc9ebbe6`, [[EXP-A3-S1]]); slice 2 rejected ([[EXP-A3-S2]]); the default kernel is at its arithmetic floor ([[EXP-A3-RIB-REG]]). Coarse-scoring work continues as cross-particle reuse in [[A2]].

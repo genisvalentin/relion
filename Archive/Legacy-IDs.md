@@ -70,6 +70,7 @@ One canonical target per historical ID. Some umbrella IDs have additional succes
 | `H2` | [[H2]] |
 | `H3` | [[H3]] |
 | `H4` | [[H4]] |
+| `H5` | [[H5]] |
 | `I01` | [[I01]] |
 | `I02` | [[I02]] |
 | `I03` | [[I02]] |

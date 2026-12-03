@@ -118,6 +118,7 @@ void getFourierTransformsAndCtfs(long int part_id,
 
     CTOC(accMLO->timer,"init");
 
+    acc_stage_timer::Scope *_fts = new acc_stage_timer::Scope(acc_stage_timer::FT_PRIOR);
     CTIC(accMLO->timer,"nonZeroProb");
     // Orientational priors
     if (baseMLO->mymodel.nr_bodies > 1 )
@@ -264,6 +265,7 @@ void getFourierTransformsAndCtfs(long int part_id,
     }
     sp.current_img = fn_img;
 
+    delete _fts; _fts = new acc_stage_timer::Scope(acc_stage_timer::FT_READ);
     CTIC(accMLO->timer,"readData");
     // Get the image and recimg data
     if (baseMLO->do_parallel_disc_io)
@@ -338,6 +340,7 @@ void getFourierTransformsAndCtfs(long int part_id,
 
     }
     CTOC(accMLO->timer,"readData");
+    delete _fts; _fts = new acc_stage_timer::Scope(acc_stage_timer::FT_PREP);
 
     MultidimArray<RFLOAT> wholestack;
     if (op.is_tomo) wholestack=img();
@@ -724,6 +727,7 @@ void getFourierTransformsAndCtfs(long int part_id,
 
         // ------------------------------------------------------------------------------------------
 
+        delete _fts; _fts = new acc_stage_timer::Scope(acc_stage_timer::FT_POWER);
         CTIC(accMLO->timer,"powerClass");
         // Store the power_class spectrum of the whole image (to fill sigma2_noise between current_size and full_size
         if (baseMLO->image_current_size[optics_group] < baseMLO->image_full_size[optics_group])
@@ -791,6 +795,7 @@ void getFourierTransformsAndCtfs(long int part_id,
 		}
 		CTOC(accMLO->timer,"powerClass");
 
+		delete _fts; _fts = new acc_stage_timer::Scope(acc_stage_timer::FT_CTFC);
 		Fctf.resize(Fimg);
 
 		auto *cache = acc_ctf_cache::active();
@@ -916,6 +921,7 @@ void getFourierTransformsAndCtfs(long int part_id,
 		}
 		CTOC(accMLO->timer,"ctfCorr");
 
+		delete _fts; _fts = new acc_stage_timer::Scope(acc_stage_timer::FT_REST);
 		CTIC(accMLO->timer,"selfApplyBeamTilt");
 		baseMLO->mydata.obsModel.demodulatePhase(optics_group, Fimg);
 		baseMLO->mydata.obsModel.divideByMtf(optics_group, Fimg);
@@ -1066,6 +1072,7 @@ void getFourierTransformsAndCtfs(long int part_id,
 	if (part_id == baseMLO->exp_my_first_part_id)
 		baseMLO->timer.toc(baseMLO->TIMING_ESP_FT);
 #endif
+	delete _fts;
 	GTOC(accMLO->timer,"getFourierTransformsAndCtfs");
 	GATHERGPUTIMINGS(accMLO->timer);
 }

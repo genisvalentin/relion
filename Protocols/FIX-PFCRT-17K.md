@@ -20,3 +20,6 @@ See [[05-Test-Environment]], [[POL-GATES]].
 - **Fix:** `acquire.sh` reorders the source map to standard axis order (`source-ref-xyz.mrc`) before low-pass and mask; new `reference.sha256`. Correlation with the deposited-pose reconstruction now 0.943.
 - Deposited poses per half with the corrected mask: **masked 3.375 Å** (`runs/EMPIAR-10330/deposited-poses/pp2`). Images, CTF (Q0 = 0.1), pixel size and halves are sound.
 - Baseline rerun on the corrected inputs: `runs/EMPIAR-10330/baseline-17k-r1`.
+- Corrected inputs, plain recipe (`baseline-17k-r1`, 484 s): in-run resolution 13.5–14.1 Å from iteration 3, converged at order 4, masked 9.13 Å; final poses vs deposited median 13.9°, 36% < 10°, 29% > 30°. Order-4 median pmax 0.23 at a small image size.
+- Corrected inputs + `--solvent_mask` (tight protein+Fab mask, 0.8% of box) `--solvent_correct_fsc` (799 s): diverged — poses median 89° → 103° from deposited, in-run 17.25 Å, masked 11.09 Å (run deleted). The tight mask is unsuitable for refinement.
+- Status: from-scratch auto-refine does not reach the high-resolution regime with this recipe; fixture definition pending a user decision (see [[H6]]).

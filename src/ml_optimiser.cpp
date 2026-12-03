@@ -176,11 +176,12 @@ void MlOptimiser::parseContinue(int argc, char **argv)
     fnt = parser.getOption("--pad", "Oversampling factor for the Fourier transforms of the references", "OLD");
     if (fnt != "OLD")
     {
-        if (textToInteger(fnt) != mymodel.padding_factor)
+        // Parse as a float, like a fresh run does (--pad 1.5 was silently truncated to 1 on --continue)
+        if (textToFloat(fnt) != mymodel.padding_factor)
         {
             if (mymodel.nr_bodies > 1)
                 REPORT_ERROR("ERROR: cannot change padding factor in a continuation of a multi-body refinement...");
-            mymodel.padding_factor = textToInteger(fnt);
+            mymodel.padding_factor = textToFloat(fnt);
             // Re-initialise the model to get the right padding factors in the PPref vectors
             mymodel.initialise();
         }

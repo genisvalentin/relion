@@ -1003,7 +1003,30 @@ void runBackProjectKernel(
 					{
 						dim3 grid((imgX*imgY + BP_TILED_BLOCK_SIZE - 1) / BP_TILED_BLOCK_SIZE, imageCount);
 						size_t smem = 3*translation_num*sizeof(XFLOAT);
-						if(ctf_premultiplied)
+						// BB7: warp-aggregated scatter (RELION_BB7_BPAGG=0 = per-pixel atomics)
+						static const bool bb7 = !(std::getenv("RELION_BB7_BPAGG") != nullptr && std::getenv("RELION_BB7_BPAGG")[0] == '0');
+						if (bb7 && (BP_TILED_BLOCK_SIZE % 32) == 0)
+						{
+							if(ctf_premultiplied)
+								cuda_kernel_backproject3D_tiled<true, BP_TILED_BLOCK_SIZE, true><<<grid,BP_TILED_BLOCK_SIZE,smem,optStream>>>(
+									d_img_real, d_img_imag, trans_x, trans_y,
+									d_weights, d_Minvsigma2s, d_ctfs,
+									translation_num, significant_weight, weight_norm, d_eulers,
+									BP.d_mdlReal, BP.d_mdlImag, BP.d_mdlWeight,
+									BP.maxR2, BP.padding_factor,
+									imgX, imgY, imgX*imgY,
+									BP.mdlX, BP.mdlY, BP.mdlInitY, BP.mdlInitZ);
+							else
+								cuda_kernel_backproject3D_tiled<false, BP_TILED_BLOCK_SIZE, true><<<grid,BP_TILED_BLOCK_SIZE,smem,optStream>>>(
+									d_img_real, d_img_imag, trans_x, trans_y,
+									d_weights, d_Minvsigma2s, d_ctfs,
+									translation_num, significant_weight, weight_norm, d_eulers,
+									BP.d_mdlReal, BP.d_mdlImag, BP.d_mdlWeight,
+									BP.maxR2, BP.padding_factor,
+									imgX, imgY, imgX*imgY,
+									BP.mdlX, BP.mdlY, BP.mdlInitY, BP.mdlInitZ);
+						}
+						else if(ctf_premultiplied)
 							cuda_kernel_backproject3D_tiled<true, BP_TILED_BLOCK_SIZE><<<grid,BP_TILED_BLOCK_SIZE,smem,optStream>>>(
 								d_img_real, d_img_imag, trans_x, trans_y,
 								d_weights, d_Minvsigma2s, d_ctfs,

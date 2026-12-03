@@ -842,7 +842,7 @@ __global__ void cuda_kernel_backproject2D_SGD(
  *
  * Dynamic shared memory: 3*translation_num XFLOATs.
  */
-template < bool CTF_PREMULTIPLIED, int block_sz >
+template < bool CTF_PREMULTIPLIED, int block_sz, bool AGG = false >
 __global__ void __launch_bounds__(block_sz) cuda_kernel_backproject3D_tiled(
 		const XFLOAT * __restrict__ g_img_real,
 		const XFLOAT * __restrict__ g_img_imag,
@@ -915,11 +915,14 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_backproject3D_tiled(
 		return;
 
 	const unsigned pixel = blockIdx.x * block_sz + tid;
-	if (pixel >= img_xy)
+	// BB7 (AGG): no early exits below, so that all 32 lanes of every warp reach the warp-aggregated scatter.
+	bool valid = pixel < img_xy;
+	if (!AGG && !valid)
 		return;
+	const unsigned px = valid ? pixel : 0u;
 
-	int x = pixel % img_x;
-	int y = pixel / img_x;
+	int x = px % img_x;
+	int y = px / img_x;
 	if (y > (int)(img_y / 2))
 		y = y - img_y;
 
@@ -931,68 +934,76 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_backproject3D_tiled(
 	// Only consider pixels that are projected inside the sphere in output coordinates.
 	// (Independent of the weights, so testing it first does not change the result.)
 	if ( ( xp * xp + yp * yp  + zp * zp ) > max_r2_vol)
-		return;
+	{
+		if (!AGG) return;
+		valid = false;
+	}
 
-	const XFLOAT minvsigma2 = g_Minvsigma2s[pixel];
-	const XFLOAT ctf = g_ctfs[pixel];
-	XFLOAT img_real = g_img_real[pixel];
-	XFLOAT img_imag = g_img_imag[pixel];
 	XFLOAT Fweight = (XFLOAT) 0.0;
 	XFLOAT real = (XFLOAT) 0.0;
 	XFLOAT imag = (XFLOAT) 0.0;
-
-	for (int i = 0; i < nsig; i++)
+	if (valid)
 	{
-		XFLOAT weight;
-		if(CTF_PREMULTIPLIED)
+		const XFLOAT minvsigma2 = g_Minvsigma2s[px];
+		const XFLOAT ctf = g_ctfs[px];
+		XFLOAT img_real = g_img_real[px];
+		XFLOAT img_imag = g_img_imag[px];
+		for (int i = 0; i < nsig; i++)
 		{
-			weight = s_w[i] * minvsigma2;
-			Fweight += weight * ctf; // the ctf array contains ctf^2 when ctf_premultiplied
+			XFLOAT weight;
+			if(CTF_PREMULTIPLIED)
+			{
+				weight = s_w[i] * minvsigma2;
+				Fweight += weight * ctf; // the ctf array contains ctf^2 when ctf_premultiplied
+			}
+			else
+			{
+				weight = s_w[i] * ctf * minvsigma2;
+				Fweight += weight * ctf;
+			}
+			XFLOAT temp_real, temp_imag;
+			translatePixel(x, y, s_tx[i], s_ty[i], img_real, img_imag, temp_real, temp_imag);
+			real += temp_real * weight;
+			imag += temp_imag * weight;
 		}
-		else
-		{
-			weight = s_w[i] * ctf * minvsigma2;
-			Fweight += weight * ctf;
-		}
-		XFLOAT temp_real, temp_imag;
-		translatePixel(x, y, s_tx[i], s_ty[i], img_real, img_imag, temp_real, temp_imag);
-		real += temp_real * weight;
-		imag += temp_imag * weight;
+	}
+	valid = valid && (Fweight > (XFLOAT) 0.0);
+	if (!AGG && !valid)
+		return;
+
+	// Only asymmetric half is stored
+	if (xp < (XFLOAT) 0.0)
+	{
+		// Get complex conjugated hermitian symmetry pair
+		xp = -xp;
+		yp = -yp;
+		zp = -zp;
+		imag = -imag;
 	}
 
-	if (Fweight > (XFLOAT) 0.0)
+	int x0 = floorf(xp);
+	XFLOAT fx = xp - x0;
+
+	int y0 = floorf(yp);
+	XFLOAT fy = yp - y0;
+	y0 -= mdl_inity;
+
+	int z0 = floorf(zp);
+	XFLOAT fz = zp - z0;
+	z0 -= mdl_initz;
+
+	XFLOAT mfx = (XFLOAT)1.0 - fx;
+	XFLOAT mfy = (XFLOAT)1.0 - fy;
+	XFLOAT mfz = (XFLOAT)1.0 - fz;
+
+	const unsigned mdl_xy = mdl_x * mdl_y;
+	const unsigned i000 = z0 * mdl_xy + y0 * mdl_x + x0;
+	const unsigned i010 = i000 + mdl_x;
+	const unsigned i100 = i000 + mdl_xy;
+	const unsigned i110 = i100 + mdl_x;
+
+	if (!AGG)
 	{
-		// Only asymmetric half is stored
-		if (xp < (XFLOAT) 0.0)
-		{
-			// Get complex conjugated hermitian symmetry pair
-			xp = -xp;
-			yp = -yp;
-			zp = -zp;
-			imag = -imag;
-		}
-
-		int x0 = floorf(xp);
-		XFLOAT fx = xp - x0;
-
-		int y0 = floorf(yp);
-		XFLOAT fy = yp - y0;
-		y0 -= mdl_inity;
-
-		int z0 = floorf(zp);
-		XFLOAT fz = zp - z0;
-		z0 -= mdl_initz;
-
-		XFLOAT mfx = (XFLOAT)1.0 - fx;
-		XFLOAT mfy = (XFLOAT)1.0 - fy;
-		XFLOAT mfz = (XFLOAT)1.0 - fz;
-
-		const unsigned mdl_xy = mdl_x * mdl_y;
-		const unsigned i000 = z0 * mdl_xy + y0 * mdl_x + x0;
-		const unsigned i010 = i000 + mdl_x;
-		const unsigned i100 = i000 + mdl_xy;
-		const unsigned i110 = i100 + mdl_x;
-
 		XFLOAT dd;
 		dd = mfz * mfy * mfx;
 		cuda_atomic_add(&g_model_real  [i000], dd * real);
@@ -1026,6 +1037,41 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_backproject3D_tiled(
 		cuda_atomic_add(&g_model_real  [i110+1], dd * real);
 		cuda_atomic_add(&g_model_imag  [i110+1], dd * imag);
 		cuda_atomic_add(&g_model_weight[i110+1], dd * Fweight);
+		return;
+	}
+
+	// BB7 warp aggregation: lanes of a warp that scatter into the same voxel add their contributions (in ascending
+	// lane order) before one atomic per voxel. Adjacent pixels share voxels, so this removes most atomics. Only the
+	// order of the floating-point additions into each voxel changes, which is already nondeterministic (atomics).
+	const unsigned lane = tid & 31u;
+	const unsigned idx[8] = { i000, i000 + 1, i010, i010 + 1, i100, i100 + 1, i110, i110 + 1 };
+	const XFLOAT dd[8] = { mfz * mfy * mfx, mfz * mfy * fx, mfz * fy * mfx, mfz * fy * fx,
+	                        fz * mfy * mfx,  fz * mfy * fx,  fz * fy * mfx,  fz * fy * fx };
+#pragma unroll
+	for (int k = 0; k < 8; k++)
+	{
+		const unsigned key = valid ? idx[k] : (0xffffffffu - lane);   // invalid lanes: unique keys, no atomics
+		const XFLOAT vr = valid ? dd[k] * real : (XFLOAT)0.0;
+		const XFLOAT vi = valid ? dd[k] * imag : (XFLOAT)0.0;
+		const XFLOAT vw = valid ? dd[k] * Fweight : (XFLOAT)0.0;
+		const unsigned m = __match_any_sync(0xffffffffu, key);
+		if (!valid)
+			continue;
+		const int leader = __ffs(m) - 1;
+		XFLOAT sr = (XFLOAT)0.0, si = (XFLOAT)0.0, sw = (XFLOAT)0.0;
+		for (unsigned mm = m; mm; mm &= mm - 1)
+		{
+			const int l = __ffs(mm) - 1;
+			sr += __shfl_sync(m, vr, l);
+			si += __shfl_sync(m, vi, l);
+			sw += __shfl_sync(m, vw, l);
+		}
+		if ((int)lane == leader)
+		{
+			cuda_atomic_add(&g_model_real  [key], sr);
+			cuda_atomic_add(&g_model_imag  [key], si);
+			cuda_atomic_add(&g_model_weight[key], sw);
+		}
 	}
 }
 

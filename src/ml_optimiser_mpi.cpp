@@ -3891,6 +3891,14 @@ void MlOptimiserMpi::iterate()
 		if (gradient_refine && iter < 10)
 			nr_iter_wo_resol_gain = 0;
 
+		// Testbed replay hook (RELION_TEST_REPLAY_FINAL=1, only with --continue from the last checkpoint of a converged
+		// run): has_fine_enough_angular_sampling is not stored in the optimiser STAR and resets on --continue, so the
+		// final joined iteration would otherwise not follow immediately. Restore it once, on the first iteration.
+		{
+			static bool replay_final = (std::getenv("RELION_TEST_REPLAY_FINAL") != nullptr && std::getenv("RELION_TEST_REPLAY_FINAL")[0] == '1');
+			if (replay_final && do_auto_refine) has_fine_enough_angular_sampling = true;
+			replay_final = false;
+		}
 		// Only first follower checks for convergence and prints stats to the stdout
 		if (do_auto_refine)
 			checkConvergence(node->rank == 1);

@@ -1,6 +1,5 @@
 #ifndef CUDA_SHORTCUTS_CUH_
 #define CUDA_SHORTCUTS_CUH_
-#include "src/acc/cuda/bb5_pinned.h"
 
 namespace CudaShortcuts
 {
@@ -30,7 +29,6 @@ template< typename T>
 static inline
 void cpyHostToDevice( T *h_ptr, T *d_ptr, size_t size, cudaStream_t stream)
 {
-	if (bb5::h2d(d_ptr, h_ptr, size * sizeof(T), stream)) return;
 	DEBUG_HANDLE_ERROR(cudaMemcpyAsync( d_ptr, h_ptr, size * sizeof(T), cudaMemcpyHostToDevice, stream));
 };
 
@@ -45,7 +43,6 @@ template< typename T>
 static inline
 void cpyDeviceToHost( T *d_ptr, T *h_ptr, size_t size, cudaStream_t &stream)
 {
-	if (bb5::d2h(h_ptr, d_ptr, size * sizeof(T), stream)) return;
 	DEBUG_HANDLE_ERROR(cudaMemcpyAsync( h_ptr, d_ptr, size * sizeof(T), cudaMemcpyDeviceToHost, stream));
 };
 

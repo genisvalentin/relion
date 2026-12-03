@@ -15,6 +15,8 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 | Release | Tag | Commit | Date | Headline (code-only, beta-gal L3) |
 |---|---|---|---|---|
+| v6 | `relion-opt-v6` | `a8add8f37203e99618244e194a67cc030b443461` | 2026-12-03 | v5 + large-box/host fixes: beta-gal L3 ≈164 s → ≈138 s (−16%), RIB-30K −22.8%; resolution matched |
+| v5 | `relion-opt-v5` | `717ec45879dc5ba616a57578d2a80a8b5420471f` | 2026-12-03 | v4 + faster global search: global-phase E-step −22…−36% (L2), RIB-30K −25% for A2 alone; resolution matched |
 | v4 | `relion-opt-v4` | `b9a7673b33dd2c8fbbcfc2e0baf88d4653d0c178` | 2026-11-25 | v3 + runtime features: ≈186 s → ≈166 s; resolution matched |
 | v3 | `relion-opt-v3` | `7f4a018db1bdafdab9ca10ceebf6009350329903` | 2026-11-25 | v2 + compiler fixes: ≈233 s → ≈186 s (−19.7%); resolution matched |
 | v2 | `relion-opt-v2` | `c1424c86df508d99f4d008b0228553b6aa442331` | 2026-11-25 | ~234 s default; ~227 s with the opt-in CTF cache (−4.5%), resolution matched |
@@ -24,8 +26,63 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 ## Unreleased
 
-Merged on top of v4 (`opt/int3` descends from `relion-opt-v4`), not yet tagged:
-- **[[A3-SINGLE]] slice 1: coarse-kernel texture pipelining (default on, merged `opt/int3` @ `dc9ebbe6`).** Bitwise-identical output; G3 coarse kernel −16.5%; **L3 −0.60%** (3 pairs) ([[EXP-A3-S1]]).
+Nothing: `opt/int3` @ `a8add8f3` is tagged `relion-opt-v6`.
+
+---
+
+## v6 — relion-opt-v6
+
+- **Tag:** `relion-opt-v6`, annotated (2026-12-03), on `opt/int3` @ `a8add8f37203e99618244e194a67cc030b443461` (tree `0d010c7f`), descends from v5.
+- **Build receipt:** `testbed/builds/INTB` (`source.sha` = the tagged commit, `executables.sha256`).
+
+### Release notes
+
+relion-opt v6 targets large boxes and host bottlenecks found by profiling the final, full-box (360 px) iteration of the 30k ribosome ([[H4]]). All changes are on by default; each has an opt-out.
+
+- **MPI ranks get enough CPUs (BB6).** Open MPI binds each rank to one core (two hardware threads) for small `-np`, which left `--j 4` worker threads waiting for a CPU 30–40% of the time. A rank bound to fewer CPUs than `--j` + 1 now widens its affinity to the CPUs of its cgroup and prints a `NOTE` line. This is the largest gain and affects every iteration. Opt-out: `RELION_BB6_AFFINITY=0`; explicit bindings with enough CPUs are left alone.
+- **Exact culled orientation-prior search (BB1).** Local searches scanned all directions per particle (196 608 at the finest order, 21% of thread time). Blocks of 64 directions are now skipped when provably outside the prior cutoff; the selection is identical (self-check `RELION_BB1_CHECK=1`). Opt-out: `RELION_BB1_CULL=0`.
+- **Per-thread caches for per-particle host sums (BB2, BB3).** The log-likelihood normaliser (identical for all particles) is cached, and direction-weight sums touch only used directions; bitwise identical. Opt-outs: `RELION_BB2_DLL_CACHE=0`, `RELION_BB3_SPARSE=0`.
+- **Warp-aggregated GPU back-projection (BB7).** Lanes writing the same voxel add first and issue one atomic; only the (already nondeterministic) atomic order changes. Opt-out: `RELION_BB7_BPAGG=0`.
+- **Testbed hooks (off by default):** `RELION_STAGE_TIMERS=1` sub-stage timers; `RELION_TEST_REPLAY_FINAL=1` replays the final joined iteration from the last checkpoint with `--continue`.
+
+Measured (same binary, all five switches off vs defaults, `testbed/runs/INTB`):
+
+| test | off | v6 | FSC gate |
+|---|---|---|---|
+| FIX-RIB-30K full auto-refine | 1929.7 s | 1489.9 s (−22.8%) | masked 0.143 3.7797 → 3.7731 Å, 0.5 4.8076 → 4.8045 Å; pass, strict pass |
+| beta-gal L3 | 161.7 / 167.0 s | 137.8 / 138.9 s (−16%) | pass, strict pass |
+| RIB final iteration (box 360) | 152.6 / 152.2 s | 110.0 / 109.0 s (−28%) | — |
+
+### Evidence and limitations
+
+- [[H4]]; L2 parity G3/RG3/RE2/L5 pass at floor, RL5 flagged identically in its off/off floor.
+- The off arm is the v6 binary with its switches off (equivalent to v5 code paths), not the v5 binary.
+- `--pad 2` at box 360 does not fit an 8 GB GPU with two follower ranks (≈1.5 GB padded reference + ≈2.3 GB back-projection arrays per rank); not addressed in v6.
+- Rejected during this round (no wall gain): pinned staging of pageable copies, pixel-tiled fine diff2.
+
+---
+
+## v5 — relion-opt-v5
+
+- **Tag:** `relion-opt-v5`, annotated (2026-12-03), on `opt/int3` @ `717ec45879dc5ba616a57578d2a80a8b5420471f` (tree `532b2829`), descends from v4.
+- **Build receipt:** `testbed/runs/INTA/campaign.out` (`BUILD_OK 717ec458`); the `builds/INTA` binaries were removed after v6 superseded them (rebuildable from the tag).
+
+### Release notes
+
+relion-opt v5 speeds up the global (coarse) search, which dominates early auto-refine iterations. All on by default with opt-outs; results stay within the project's quality limits.
+
+- **Coarse kernel texture pipelining ([[A3-SINGLE]] slice 1).** Bitwise identical; coarse kernel −16.5%.
+- **Batched global coarse scoring ([[A2]]).** Eight particles' coarse scores are computed as one SGEMM against shared projections (`RELION_A2_BATCH=8`, `0` disables), with exact zero-column compaction (`RELION_A2_KCOMPACT=0`), a per-worker orientation-prior cache (`RELION_A2_PRIOR_CACHE=0`) and faster coarse-weight kernels (`RELION_A2_WKERN=0`). RIB-30K −25% for the batched driver ([[EXP-A2-S1]]).
+- **Shape-tuned cuBLASLt GEMMs ([[A7]]).** Only kernels with output bitwise identical to the default GEMM are adopted. Opt-out `RELION_A7_LT=0`.
+- **TF32 tensor cores with exact rescoring ([[A0]] slice 1).** The GEMM cross term runs in TF32; every score that can lie within 30 of the minimum is recomputed in FP32 using a rigorous error bound, so all entries carrying more than e^-30 of the peak weight are exact. A speed policy falls back to FP32 for broad posteriors. Opt-out `RELION_A0_TF32=0`.
+- **Opt-in only:** high-priority image-prep stream ([[I56]], `RELION_PREP_PRIORITY=1`); [[D2]] signal gate (`RELION_D2_SIGNAL_GATE=1`, default off after a RIB transfer loss).
+
+Measured: L2 global E-step −36% (G3) / −22% (RG3) for the final A2/A7/A0 step; integration run (`testbed/runs/INTA`, same binary vs those opt-outs) beta-gal L3 −1.1%, RIB-30K −0.5% wall, FSC gates pass. Full runs in that session were host-bound at HEALPix order 2, which v6 later traced to MPI CPU binding.
+
+### Evidence and limitations
+
+- [[A3-SINGLE]] · [[A2]] · [[EXP-A2-S1]] · [[A7]] · [[A0]] · [[EXP-A3-S1]].
+- No single v4 → v5 timing pair was run; components were qualified as they landed, each against the then-current head.
 
 ---
 

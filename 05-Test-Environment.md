@@ -6,6 +6,10 @@ Read this with the owning issue. Its work package selects fixture, recipe, base/
 
 **Fixtures:** [[FIX-BG-L2]] (regime subsets), [[FIX-BG-L3]] (primary code accounting), [[FIX-RIB-30K]] and [[FIX-HA-50K]] (transfer, only where the tested path engages), [[FIX-PFCRT-17K]] (candidate: low-SNR membrane protein, broad posteriors at high resolution). Historical attempts are in [[EXP-FIXTURES]]. Set `TMPDIR` to disk-backed testbed/assigned scratch; set `LD_LIBRARY_PATH=/opt/cuda/current/lib64:${LD_LIBRARY_PATH:-}` for these saved CUDA builds. Pinned code-only layout is n3/j4, no MPS, baseline flags; serial L2 uses j4 unless the issue calls out a separate coverage case.
 
+## Container network (2026-12-03)
+
+The Hermes sandbox container must use the host network: `--network=host` in `terminal.docker_extra_args` of the software-architect profile (next to the GPU/profiler flags). On Podman's default bridge (`10.88.0.0/16`) the container loses all egress while the host's Cisco Secure Client VPN is connected (forwarded traffic is dropped; host programs still work), which blocked [[FIX-PFCRT-17K]] acquisition. The setting only applies to a newly created container: remove the old one (`podman rm -f <id>`) and restart Hermes, never while a run is active. Preflight before any download: `timeout 8 bash -c 'echo > /dev/tcp/1.1.1.1/443'`; with host networking `/proc/net/route` no longer shows the `10.88.0.1` gateway. Fallback without egress: download on the host into the shared `/opt` path; the acquisition scripts accept already-present payloads and verify them locally.
+
 ## Available tests
 
 | Test ID | Entry point / recipe relative to testbed | Completion and scoring |

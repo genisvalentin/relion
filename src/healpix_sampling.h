@@ -71,9 +71,18 @@ public:
     /** Flag whether relax symmetry */
     bool isRelax;
     // testbed H2: cache of direction vectors and their symmetry mates for the fast local-search prior selection
-    struct DirCache { std::vector<RFLOAT> rot, tilt; std::vector<Matrix1D<RFLOAT> > dirs; int nsym; };
+    // BB1: blocks of kBlk consecutive directions (NEST order -> spatially compact) with a unit centroid per block and
+    // symmetry mate (bx/by/bz, index (block * (1 + nsym) + mate)) and the largest angular radius over all blocks/mates
+    // (rmax, radians, rounded up). Used to skip blocks that cannot contain a direction within the prior cutoff.
+    struct DirCache { std::vector<RFLOAT> rot, tilt; std::vector<Matrix1D<RFLOAT> > dirs; int nsym;
+                      std::vector<double> bx, by, bz; double rmax = 0.; static const int kBlk = 64; };
     std::shared_ptr<const DirCache> getDirCache();
     std::shared_ptr<const DirCache> dir_cache;
+    // BB1: E-step epoch. MlOptimiser calls beginDirCacheEpoch() before each multi-threaded E-step section, during which
+    // the sampling directions cannot change (threads read them concurrently); getDirCache() then validates the cache
+    // (memcmp of rot/tilt) once per epoch instead of once per call. Epoch -1 (never begun) = validate on every call.
+    long dir_cache_epoch = -1, dir_cache_validated_epoch = -2;
+    void beginDirCacheEpoch();
     std::shared_ptr<std::mutex> dir_cache_mutex = std::make_shared<std::mutex>();
 
     /** Name of the Symmetry group */

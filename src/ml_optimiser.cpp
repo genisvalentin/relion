@@ -4322,6 +4322,7 @@ void MlOptimiser::expectationSomeParticles(long int my_first_part_id, long int m
 #endif
         exp_ipart_ThreadTaskDistributor->resize(a2_ntasks, a2_block);
         exp_ipart_ThreadTaskDistributor->reset();
+        sampling.beginDirCacheEpoch();   // BB1: directions are read-only during the threaded section
         #pragma omp parallel for num_threads(nr_threads)
         for (int thread_id = 0; thread_id < nr_threads; thread_id++)
             globalThreadExpectationSomeParticles(this, thread_id);

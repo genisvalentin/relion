@@ -692,14 +692,25 @@ RFLOAT HealpixSampling::calculateDeltaRot(Matrix1D<RFLOAT> my_direction, RFLOAT 
 	return fabs(ASIND(my_rot_direction(1)));
 }
 
+void HealpixSampling::beginDirCacheEpoch()
+{
+	std::lock_guard<std::mutex> lock(*dir_cache_mutex);
+	dir_cache_epoch = (dir_cache_epoch < 0) ? 0 : dir_cache_epoch + 1;
+}
+
 std::shared_ptr<const HealpixSampling::DirCache> HealpixSampling::getDirCache()
 {
 	std::lock_guard<std::mutex> lock(*dir_cache_mutex);
 	const size_t n = rot_angles.size();
+	if (dir_cache && dir_cache_epoch >= 0 && dir_cache_validated_epoch == dir_cache_epoch)
+		return dir_cache;
 	if (dir_cache && dir_cache->rot.size() == n && dir_cache->nsym == (int)R_repository.size()
 	    && (n == 0 || (std::memcmp(dir_cache->rot.data(), rot_angles.data(), n * sizeof(RFLOAT)) == 0
 	                   && std::memcmp(dir_cache->tilt.data(), tilt_angles.data(), n * sizeof(RFLOAT)) == 0)))
+	{
+		dir_cache_validated_epoch = dir_cache_epoch;
 		return dir_cache;
+	}
 	std::shared_ptr<DirCache> c = std::make_shared<DirCache>();
 	c->rot = rot_angles; c->tilt = tilt_angles; c->nsym = R_repository.size();
 	c->dirs.resize(n * (1 + c->nsym));
@@ -711,7 +722,41 @@ std::shared_ptr<const HealpixSampling::DirCache> HealpixSampling::getDirCache()
 		for (int j = 0; j < c->nsym; j++)
 			c->dirs[idir * (1 + c->nsym) + 1 + j] = L_repository[j] * (my_direction.transpose() * R_repository[j]).transpose();
 	}
+	// BB1 block centroids and radius (conservative: radius rounded up by 1e-9 rad)
+	{
+		const int stride = 1 + c->nsym, B = DirCache::kBlk;
+		const size_t nb = (n + B - 1) / B;
+		c->bx.assign(nb * stride, 0.); c->by.assign(nb * stride, 0.); c->bz.assign(nb * stride, 0.);
+		double rmax = 0.;
+		for (size_t b = 0; b < nb; b++)
+			for (int m = 0; m < stride; m++)
+			{
+				double sx = 0., sy = 0., sz = 0.;
+				const size_t i0 = b * B, i1 = std::min(n, i0 + B);
+				for (size_t i = i0; i < i1; i++)
+				{
+					const Matrix1D<RFLOAT> &v = c->dirs[i * stride + m];
+					sx += XX(v); sy += YY(v); sz += ZZ(v);
+				}
+				double len = sqrt(sx * sx + sy * sy + sz * sz);
+				if (len < 1e-6) { rmax = PI; continue; }   // degenerate block: disables culling
+				sx /= len; sy /= len; sz /= len;
+				double mind = 1.;
+				for (size_t i = i0; i < i1; i++)
+				{
+					const Matrix1D<RFLOAT> &v = c->dirs[i * stride + m];
+					double vl = sqrt(XX(v) * XX(v) + YY(v) * YY(v) + ZZ(v) * ZZ(v));
+					double d = (sx * XX(v) + sy * YY(v) + sz * ZZ(v)) / vl;
+					mind = std::min(mind, d);
+				}
+				rmax = std::max(rmax, acos(std::max(-1., std::min(1., mind))) + 1e-9);
+				const size_t k = b * stride + m;
+				c->bx[k] = sx; c->by[k] = sy; c->bz[k] = sz;
+			}
+		c->rmax = rmax;
+	}
 	dir_cache = c;
+	dir_cache_validated_epoch = dir_cache_epoch;
 	return dir_cache;
 }
 
@@ -742,33 +787,73 @@ void HealpixSampling::selectOrientationsWithNonZeroPriorProbability(
 		const RFLOAT cutoff = sigma_cutoff * biggest_sigma;
 		// conservative pre-filter: only evaluate ACOSD where the angle can be below the cutoff
 		const RFLOAT cos_cut = (cutoff >= 180.) ? -2. : cos(DEG2RAD(XMIPP_MIN(cutoff + 1e-6, 180.))) - 1e-12;
-		RFLOAT sumprior = 0.;
-		RFLOAT best_dot_all = -9999.; long int best_idir = -999;
 		const long int ndir = dc->rot.size();
-		for (long int idir = 0; idir < ndir; idir++)
+		// BB1 block culling (RELION_BB1_CULL=0 disables): a block is skipped when the prior direction lies more than
+		// rmax + cutoff + 1e-5 rad from every mate centroid of the block. By the spherical triangle inequality every
+		// direction (and mate) in it is then more than cutoff + 1e-5 rad away, so its dot product is below
+		// cos(cutoff + 1e-5) < cos_cut and the full loop would not select it. Selected directions, their order,
+		// their priors and sumprior are therefore identical. If nothing is selected, the full loop runs (best_idir).
+		// RELION_BB1_CHECK=1 recomputes every call without culling and aborts on any difference.
+		static const bool bb1_off = (getenv("RELION_BB1_CULL") != NULL && getenv("RELION_BB1_CULL")[0] == '0');
+		static const bool bb1_check = (getenv("RELION_BB1_CHECK") != NULL && getenv("RELION_BB1_CHECK")[0] == '1');
+		const double cull_ang = dc->rmax + DEG2RAD(cutoff) + 1e-5;
+		const bool bb1 = !bb1_off && !dc->bx.empty() && cutoff < 180. && cull_ang < PI;
+		const double cos_cull = bb1 ? cos(cull_ang) - 1e-12 : -2.;
+		const double px = XX(prior_direction), py = YY(prior_direction), pz = ZZ(prior_direction);
+		auto scan = [&](bool cull, std::vector<int> &ptr, std::vector<RFLOAT> &pri, RFLOAT &sumprior, long int &best_idir)
 		{
-			const Matrix1D<RFLOAT> *best = &dc->dirs[idir * stride];
-			RFLOAT best_dotProduct = dotProduct(prior_direction, *best);
-			for (int jj = 0; jj < dc->nsym; jj++)
+			const int B = HealpixSampling::DirCache::kBlk;
+			RFLOAT best_dot_all = -9999.;
+			sumprior = 0.; best_idir = -999;
+			for (long int idir = 0; idir < ndir; idir++)
 			{
-				const Matrix1D<RFLOAT> &sd = dc->dirs[idir * stride + 1 + jj];
-				RFLOAT my_dotProduct = dotProduct(prior_direction, sd);
-				if (my_dotProduct > best_dotProduct) { best = &sd; best_dotProduct = my_dotProduct; }
-			}
-			RFLOAT d = dotProduct(*best, prior_direction);
-			if (d > best_dot_all) { best_dot_all = d; best_idir = idir; }
-			if (d > cos_cut)
-			{
-				RFLOAT diffang = ACOSD(d);
-				if (diffang > 180.) diffang = ABS(diffang - 360.);
-				if (diffang < cutoff)
+				if (cull && (idir % B) == 0)
 				{
-					pointer_dir_nonzeroprior.push_back(idir);
-					RFLOAT prior = gaussian1D(diffang, biggest_sigma, 0.);
-					sumprior += prior;
-					directions_prior.push_back(prior);
+					const long int b = idir / B;
+					bool keep = false;
+					for (int m = 0; m < stride && !keep; m++)
+					{
+						const size_t k = (size_t)b * stride + m;
+						keep = (px * dc->bx[k] + py * dc->by[k] + pz * dc->bz[k]) >= cos_cull;
+					}
+					if (!keep) { idir += B - 1; continue; }
+				}
+				const Matrix1D<RFLOAT> *best = &dc->dirs[idir * stride];
+				RFLOAT best_dotProduct = dotProduct(prior_direction, *best);
+				for (int jj = 0; jj < dc->nsym; jj++)
+				{
+					const Matrix1D<RFLOAT> &sd = dc->dirs[idir * stride + 1 + jj];
+					RFLOAT my_dotProduct = dotProduct(prior_direction, sd);
+					if (my_dotProduct > best_dotProduct) { best = &sd; best_dotProduct = my_dotProduct; }
+				}
+				RFLOAT d = dotProduct(*best, prior_direction);
+				if (d > best_dot_all) { best_dot_all = d; best_idir = idir; }
+				if (d > cos_cut)
+				{
+					RFLOAT diffang = ACOSD(d);
+					if (diffang > 180.) diffang = ABS(diffang - 360.);
+					if (diffang < cutoff)
+					{
+						ptr.push_back(idir);
+						RFLOAT prior = gaussian1D(diffang, biggest_sigma, 0.);
+						sumprior += prior;
+						pri.push_back(prior);
+					}
 				}
 			}
+		};
+		RFLOAT sumprior; long int best_idir;
+		scan(bb1, pointer_dir_nonzeroprior, directions_prior, sumprior, best_idir);
+		if (bb1 && directions_prior.empty())
+			scan(false, pointer_dir_nonzeroprior, directions_prior, sumprior, best_idir);   // exact best_idir
+		if (bb1_check && bb1)
+		{
+			std::vector<int> p2; std::vector<RFLOAT> d2; RFLOAT s2; long int b2;
+			scan(false, p2, d2, s2, b2);
+			if (p2 != pointer_dir_nonzeroprior || d2.size() != directions_prior.size() ||
+			    (d2.size() && std::memcmp(d2.data(), directions_prior.data(), d2.size() * sizeof(RFLOAT)) != 0) ||
+			    std::memcmp(&s2, &sumprior, sizeof(RFLOAT)) != 0 || (d2.empty() && b2 != best_idir))
+				REPORT_ERROR("BB1_CHECK: culled direction selection differs from the full scan");
 		}
 		for (long int idir = 0; idir < directions_prior.size(); idir++)
 			directions_prior[idir] /= sumprior;

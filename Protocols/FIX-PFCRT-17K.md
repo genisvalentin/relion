@@ -14,3 +14,8 @@
 **Acceptance gates:** (1) acquisition checks pass; (2) baseline exits 0 with both final half maps; (3) masked resolution in the deposited regime (≤ ~4.5 Å expected from 17k particles in RELION; deposited 3.3 Å used NU-refinement); (4) **engagement:** median pmax stays well below RIB/BG (< ~0.1) at image sizes ≥ ~150 px for several local iterations — otherwise the fixture does not test broad posteriors and is rejected for [[H6]].
 
 See [[05-Test-Environment]], [[POL-GATES]].
+
+**Screen 2026-12-03:**
+- Native baseline without solvent mask (`runs/EMPIAR-10330/baseline-17k-r1`, v6 `builds/INTB`, 549 s): **stalled** at 13.5–14.1 Å in-run, converged at HEALPix order 4 (3.75°), unmasked final 9.70 Å, masked postprocess 8.17 Å. Posterior only moderately broad (order 4 median pmax 0.23–0.28, median significant samples 7–11) at a small image size. Not usable as the broad-posterior fixture.
+- Deposited poses, per half (`runs/EMPIAR-10330/deposited.sh`, `relion_reconstruct_mpi --ctf`, same mask): **masked 3.45 Å**, unmasked 0.143 crossing ~7.4 Å. Images, CTF (incl. Q0 = 0.1), pixel size and halves are sound; the stall is the refinement's resolution estimate (unmasked FSC dominated by disc/solvent), not the data.
+- Next arm: same recipe + `--solvent_mask mask.mrc --solvent_correct_fsc` (`baseline-17k-smask`).

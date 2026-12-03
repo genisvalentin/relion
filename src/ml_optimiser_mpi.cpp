@@ -35,6 +35,9 @@
 	#include "src/acc/cpu/cpu_ml_optimiser.h"
 #endif
 #include <stdio.h>
+#include <sstream>
+#include <fstream>
+#include <sched.h>
 #include <stdlib.h>
 
 //#define PRINT_GPU_MEM_INFO
@@ -95,8 +98,48 @@ void MlOptimiserMpi::finalise()
 	delete node;
 }
 
+// BB6: MPI launchers commonly bind each rank to one core (Open MPI's default for small -np binds to a core, i.e. 2
+// hardware threads), which leaves --j worker threads runnable but waiting. If this process may run on fewer CPUs than
+// nr_threads + 1, widen its affinity (inherited by the threads created later) to the CPUs of its cpuset.
+// RELION_BB6_AFFINITY=0 keeps the launcher's binding.
+static void bb6WidenAffinity(int nr_threads, int rank)
+{
+	const char *e = std::getenv("RELION_BB6_AFFINITY");
+	if (e != nullptr && e[0] == '0') return;
+	cpu_set_t cur;
+	if (sched_getaffinity(0, sizeof(cur), &cur) != 0) return;
+	const int ncur = CPU_COUNT(&cur);
+	if (ncur >= nr_threads + 1) return;
+	cpu_set_t all; CPU_ZERO(&all);
+	bool parsed = false;
+	for (const char *fn : {"/sys/fs/cgroup/cpuset.cpus.effective", "/sys/fs/cgroup/cpuset/cpuset.effective_cpus"})
+	{
+		std::ifstream f(fn); std::string s;
+		if (!(f >> s) || s.empty()) continue;
+		std::stringstream ss(s); std::string tok;
+		while (std::getline(ss, tok, ','))
+		{
+			int a = -1, b = -1;
+			if (sscanf(tok.c_str(), "%d-%d", &a, &b) == 2) { for (int i = a; i <= b && i < CPU_SETSIZE; i++) CPU_SET(i, &all); }
+			else if (sscanf(tok.c_str(), "%d", &a) == 1 && a >= 0 && a < CPU_SETSIZE) CPU_SET(a, &all);
+		}
+		parsed = CPU_COUNT(&all) > 0;
+		if (parsed) break;
+	}
+	if (!parsed)
+	{
+		const long n = sysconf(_SC_NPROCESSORS_ONLN);
+		for (long i = 0; i < n && i < CPU_SETSIZE; i++) CPU_SET(i, &all);
+	}
+	if (CPU_COUNT(&all) <= ncur) return;
+	if (sched_setaffinity(0, sizeof(all), &all) == 0)
+		std::cerr << " NOTE: MPI rank " << rank << " was bound to " << ncur << " CPU(s) for --j " << nr_threads
+		          << "; widened its CPU affinity to " << CPU_COUNT(&all) << " CPUs (RELION_BB6_AFFINITY=0 keeps the binding)" << std::endl;
+}
+
 void MlOptimiserMpi::initialise()
 {
+	bb6WidenAffinity(nr_threads, node->rank);
 
 #ifdef DEBUG
 	std::cerr<<"MlOptimiserMpi::initialise Entering"<<std::endl;

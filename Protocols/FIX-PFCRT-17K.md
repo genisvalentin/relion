@@ -16,6 +16,7 @@
 See [[05-Test-Environment]], [[POL-GATES]].
 
 **Screen 2026-12-03:**
-- Native baseline without solvent mask (`runs/EMPIAR-10330/baseline-17k-r1`, v6 `builds/INTB`, 549 s): **stalled** at 13.5–14.1 Å in-run, converged at HEALPix order 4 (3.75°), unmasked final 9.70 Å, masked postprocess 8.17 Å. Posterior only moderately broad (order 4 median pmax 0.23–0.28, median significant samples 7–11) at a small image size. Not usable as the broad-posterior fixture.
-- Deposited poses, per half (`runs/EMPIAR-10330/deposited.sh`, `relion_reconstruct_mpi --ctf`, same mask): **masked 3.45 Å**, unmasked 0.143 crossing ~7.4 Å. Images, CTF (incl. Q0 = 0.1), pixel size and halves are sound; the stall is the refinement's resolution estimate (unmasked FSC dominated by disc/solvent), not the data.
-- Next arm: same recipe + `--solvent_mask mask.mrc --solvent_correct_fsc` (`baseline-17k-smask`).
+- **Root cause of two failed baselines: mirrored reference.** EMD-20806 is stored with MAPC/MAPR/MAPS = 3,2,1; RELION ignores these header fields (`src/rwMRC.h` always writes 1,2,3 and reads in file order), so `relion_image_handler` produced a reference and mask transposed x↔z, i.e. the mirror image relative to the particle frame. Both arms (plain: masked 8.17 Å; `--solvent_mask --solvent_correct_fsc`: 11.09 Å) stalled at 13.5–17 Å with final poses ~128° (median) from the deposited ones (= unrelated). Check: 20 Å correlation of the deposited-pose reconstruction with the reference 0.519, with the x↔z transpose 0.943. Both runs deleted.
+- **Fix:** `acquire.sh` reorders the source map to standard axis order (`source-ref-xyz.mrc`) before low-pass and mask; new `reference.sha256`. Correlation with the deposited-pose reconstruction now 0.943.
+- Deposited poses per half with the corrected mask: **masked 3.375 Å** (`runs/EMPIAR-10330/deposited-poses/pp2`). Images, CTF (Q0 = 0.1), pixel size and halves are sound.
+- Baseline rerun on the corrected inputs: `runs/EMPIAR-10330/baseline-17k-r1`.

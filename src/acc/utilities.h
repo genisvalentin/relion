@@ -1,8 +1,6 @@
 #ifndef ACC_UTILITIES_H_
 #define ACC_UTILITIES_H_
 
-#include <cstdlib>
-#include <algorithm>
 #include "src/acc/acc_ptr.h"
 #include "src/acc/data_types.h"
 #include "src/error.h"
@@ -1334,39 +1332,6 @@ void diff2_fine(
 		)
 {
 #ifdef _CUDA_ENABLED
-	// BB4: pixel-tiled variant for 3D references and 2D data (RELION_BB4_FINE_TILED=0 = original kernel)
-	static const bool bb4_on = !(std::getenv("RELION_BB4_FINE_TILED") != nullptr && std::getenv("RELION_BB4_FINE_TILED")[0] == '0');
-	if (REF3D && !DATA3D && bb4_on && block_size == block_sz && grid_size > 0)
-	{
-		static int bb4_target = 0;
-		if (bb4_target == 0)
-		{
-			int dev = 0, nsm = 0;
-			cudaGetDevice(&dev);
-			cudaDeviceGetAttribute(&nsm, cudaDevAttrMultiProcessorCount, dev);
-			bb4_target = std::max(1, 8 * nsm);
-		}
-		const unsigned pass_num = (unsigned)((image_size + block_sz - 1) / block_sz);
-		unsigned nchunks = (unsigned)std::min<unsigned long>(pass_num, std::max<unsigned long>(1, (bb4_target + grid_size - 1) / grid_size));
-		const unsigned ppc = (pass_num + nchunks - 1) / nchunks;
-		nchunks = (pass_num + ppc - 1) / ppc;
-		const size_t need = (size_t)grid_size * nchunks * chunk_sz;
-		thread_local XFLOAT *bb4_buf = nullptr;
-		thread_local size_t bb4_cap = 0;
-		if (need > bb4_cap)
-		{
-			if (bb4_buf) HANDLE_ERROR(cudaFree(bb4_buf));
-			bb4_cap = std::max(need, (size_t)1 << 16);
-			HANDLE_ERROR(cudaMalloc((void **)&bb4_buf, bb4_cap * sizeof(XFLOAT)));
-		}
-		cuda_kernel_diff2_fine_tiled<block_sz, chunk_sz><<<dim3(grid_size, nchunks), block_sz, 0, stream>>>(
-			g_eulers, g_imgs_real, g_imgs_imag, trans_x, trans_y, projector, g_corr_img, bb4_buf,
-			(unsigned)image_size, ppc, d_rot_idx, d_trans_idx, d_job_idx, d_job_num);
-		const unsigned long nt = grid_size * chunk_sz;
-		cuda_kernel_diff2_fine_tiled_sum<chunk_sz><<<(unsigned)((nt + 127) / 128), 128, 0, stream>>>(
-			bb4_buf, g_diff2s, sum_init, nchunks, grid_size, d_job_idx, d_job_num);
-		return;
-	}
 	dim3 block_dim = grid_size;
 	cuda_kernel_diff2_fine<REF3D,DATA3D, block_sz, chunk_sz>
 				<<<block_dim,block_size,0,stream>>>(

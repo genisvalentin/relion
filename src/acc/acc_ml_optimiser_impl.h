@@ -2899,8 +2899,29 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 	RFLOAT thr_wsum_sigma2_offset, thr_sumw_group;
 	MultidimArray<RFLOAT> thr_metadata, zeroArray;
 	// wsum_pdf_direction is a 1D-array (of length sampling.NrDirections()) for each class
-	zeroArray.initZeros(baseMLO->sampling.NrDirections());
-	thr_wsum_pdf_direction.resize(baseMLO->mymodel.nr_classes * baseMLO->mymodel.nr_bodies, zeroArray);
+	// BB3: sparse per-thread pdf_direction sums (RELION_BB3_SPARSE=0 = dense original). A zero-maintained thread-local
+	// scratch row per class/body plus the list of touched directions; the critical section adds only touched entries.
+	// Untouched entries would add +0.0 to non-negative sums, so the result is bitwise identical.
+	static const bool bb3_sparse = !(std::getenv("RELION_BB3_SPARSE") != nullptr && std::getenv("RELION_BB3_SPARSE")[0] == '0');
+	thread_local std::vector<std::vector<RFLOAT> > bb3_val;
+	thread_local std::vector<std::vector<unsigned char> > bb3_mark;
+	thread_local std::vector<std::vector<long> > bb3_touched;
+	const size_t bb3_rows = (size_t)baseMLO->mymodel.nr_classes * baseMLO->mymodel.nr_bodies;
+	const size_t bb3_ndir = baseMLO->sampling.NrDirections();
+	if (bb3_sparse)
+	{
+		if (bb3_val.size() != bb3_rows) { bb3_val.assign(bb3_rows, {}); bb3_mark.assign(bb3_rows, {}); bb3_touched.assign(bb3_rows, {}); }
+		for (size_t r = 0; r < bb3_rows; r++)
+			if (bb3_val[r].size() != bb3_ndir)
+			{
+				bb3_val[r].assign(bb3_ndir, 0.); bb3_mark[r].assign(bb3_ndir, 0); bb3_touched[r].clear();
+			}
+	}
+	else
+	{
+		zeroArray.initZeros(bb3_ndir);
+		thr_wsum_pdf_direction.resize(bb3_rows, zeroArray);
+	}
 	// sumw_group is a RFLOAT for each group
 	thr_sumw_group= 0.;
 	// wsum_pdf_class is a RFLOAT for each class
@@ -3130,7 +3151,13 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 
             // store partials according to indices of the relevant dimension
             unsigned ithr_wsum_pdf_direction = baseMLO->mymodel.nr_bodies > 1 ? ibody : iclass;
-            DIRECT_MULTIDIM_ELEM(thr_wsum_pdf_direction[ithr_wsum_pdf_direction], mydir) += p_weights[n];
+            if (bb3_sparse)
+            {
+                if (!bb3_mark[ithr_wsum_pdf_direction][mydir]) { bb3_mark[ithr_wsum_pdf_direction][mydir] = 1; bb3_touched[ithr_wsum_pdf_direction].push_back(mydir); }
+                bb3_val[ithr_wsum_pdf_direction][mydir] += p_weights[n];
+            }
+            else
+                DIRECT_MULTIDIM_ELEM(thr_wsum_pdf_direction[ithr_wsum_pdf_direction], mydir) += p_weights[n];
             thr_sumw_group                                                               += p_weights[n];
             thr_wsum_pdf_class[iclass]                                                   += p_weights[n];
 
@@ -3864,6 +3891,23 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
         // Calculate DLL for each particle
         RFLOAT logsigma2 = 0.;
         RFLOAT remap_image_sizes = (baseMLO->mymodel.ori_size * baseMLO->mymodel.pixel_size) / (my_image_size * my_pixel_size);
+        // BB2: logsigma2 is the same for every particle with the same optics group, nr_images, Mresol_fine and
+        // sigma2_noise. Cache the value of the unchanged loop per thread, keyed by exact copies of those inputs
+        // (memcmp), so the result is bitwise identical. RELION_BB2_DLL_CACHE=0 = original per-particle loop.
+        static const bool bb2_on = !(std::getenv("RELION_BB2_DLL_CACHE") != nullptr && std::getenv("RELION_BB2_DLL_CACHE")[0] == '0');
+        struct BB2Key { int og = -1; int nimg = -1; RFLOAT remap = 0.; std::vector<int> mres; std::vector<RFLOAT> sig; RFLOAT val = 0.; };
+        thread_local BB2Key bb2;
+        const MultidimArray<int> &bb2_mres = baseMLO->Mresol_fine[optics_group];
+        const MultidimArray<RFLOAT> &bb2_sig = baseMLO->mymodel.sigma2_noise[optics_group];
+        const bool bb2_hit = bb2_on && bb2.og == optics_group && bb2.nimg == (int)sp.nr_images &&
+            std::memcmp(&bb2.remap, &remap_image_sizes, sizeof(RFLOAT)) == 0 &&
+            bb2.mres.size() == (size_t)NZYXSIZE(bb2_mres) && bb2.sig.size() == (size_t)NZYXSIZE(bb2_sig) &&
+            std::memcmp(bb2.mres.data(), MULTIDIM_ARRAY(bb2_mres), bb2.mres.size() * sizeof(int)) == 0 &&
+            std::memcmp(bb2.sig.data(), MULTIDIM_ARRAY(bb2_sig), bb2.sig.size() * sizeof(RFLOAT)) == 0;
+        if (bb2_hit)
+            logsigma2 = bb2.val;
+        else
+        {
         FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(baseMLO->Mresol_fine[optics_group])
         {
             int ires = DIRECT_MULTIDIM_ELEM(baseMLO->Mresol_fine[optics_group], n);
@@ -3872,6 +3916,13 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
             // Also exclude origin from logsigma2, as this will not be considered in the P-calculations
             if (ires > 0 && ires_remapped < XSIZE(baseMLO->mymodel.sigma2_noise[optics_group]))
                 logsigma2 += sp.nr_images * log( 2. * PI * DIRECT_A1D_ELEM(baseMLO->mymodel.sigma2_noise[optics_group], ires_remapped));
+        }
+        if (bb2_on)
+        {
+            bb2.og = optics_group; bb2.nimg = (int)sp.nr_images; bb2.remap = remap_image_sizes; bb2.val = logsigma2;
+            bb2.mres.assign(MULTIDIM_ARRAY(bb2_mres), MULTIDIM_ARRAY(bb2_mres) + NZYXSIZE(bb2_mres));
+            bb2.sig.assign(MULTIDIM_ARRAY(bb2_sig), MULTIDIM_ARRAY(bb2_sig) + NZYXSIZE(bb2_sig));
+        }
         }
 
         RFLOAT dLL;
@@ -3952,7 +4003,15 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 
             for (int n = 0; n < baseMLO->mymodel.nr_classes * baseMLO->mymodel.nr_bodies; n++) {
                 if (!(baseMLO->do_skip_align || baseMLO->do_skip_rotate))
-                    baseMLO->wsum_model.pdf_direction[n] += thr_wsum_pdf_direction[n];
+                {
+                    if (bb3_sparse)
+                    {
+                        for (long k : bb3_touched[n])
+                            DIRECT_MULTIDIM_ELEM(baseMLO->wsum_model.pdf_direction[n], k) += bb3_val[n][k];
+                    }
+                    else
+                        baseMLO->wsum_model.pdf_direction[n] += thr_wsum_pdf_direction[n];
+                }
             }
 
             baseMLO->wsum_model.sigma2_offset += thr_wsum_sigma2_offset;
@@ -3966,6 +4025,13 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 
         } // end pragma lock
 	} // end if !do_skip_maximization
+
+	if (bb3_sparse)   // restore the zero-maintained scratch rows
+		for (size_t r = 0; r < bb3_rows; r++)
+		{
+			for (long k : bb3_touched[r]) { bb3_val[r][k] = 0.; bb3_mark[r][k] = 0; }
+			bb3_touched[r].clear();
+		}
 
 	delete _sws;
 	CTOC(accMLO->timer,"store_post_gpu");

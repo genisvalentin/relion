@@ -2856,10 +2856,12 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 	MultidimArray<RFLOAT> exp_local_STMulti;
 	bool do_subtomo_correction = YSIZE(op.FstMulti) > 1;
 
+	acc_stage_timer::Scope *_sws = new acc_stage_timer::Scope(acc_stage_timer::SW_PRECALC);
 	baseMLO->precalculateShiftedImagesCtfsAndInvSigma2s(false, true, op.part_id, sp.current_oversampling, op.metadata_offset, // inserted SHWS 12112015
 			sp.itrans_min, sp.itrans_max, op.Fimg, op.Fimg_nomask, op.Fctf, op.old_offset, dummy2, dummy2,
 			op.local_Fctf, op.local_sqrtXi2, op.local_Minvsigma2, op.FstMulti, exp_local_STMulti);
 
+    delete _sws; _sws = new acc_stage_timer::Scope(acc_stage_timer::SW_INIT);
     int group_id = baseMLO->mydata.getGroupId(op.part_id);
     int optics_group = baseMLO->mydata.getOpticsGroup(op.part_id);
     RFLOAT my_pixel_size = baseMLO->mydata.getImagePixelSize(op.part_id);
@@ -2912,6 +2914,7 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 	                           COLLECT 2 AND SET METADATA
 	=======================================================================================*/
 
+	delete _sws; _sws = new acc_stage_timer::Scope(acc_stage_timer::SW_COLLECT2);
 	CTIC(accMLO->timer,"collect_data_2");
 	unsigned long nr_transes = sp.nr_trans*sp.nr_oversampled_trans;
 	unsigned long nr_fake_classes = (sp.iclass_max-sp.iclass_min+1);
@@ -3221,6 +3224,7 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 
 	if (!baseMLO->do_skip_maximization)
 	{
+		delete _sws; _sws = new acc_stage_timer::Scope(acc_stage_timer::SW_PREP);
 		CTIC(accMLO->timer,"maximization");
 
         int group_id = baseMLO->mydata.getGroupId(op.part_id);
@@ -3435,6 +3439,7 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 			std::vector<AccPtr<XFLOAT> > eulers(baseMLO->mymodel.nr_classes, ptrFactory.make<XFLOAT>());
 
 			unsigned long classPos = 0;
+			delete _sws; _sws = new acc_stage_timer::Scope(acc_stage_timer::SW_MAP);
 		#ifdef _HIP_ENABLED
             for (unsigned long exp_iclass = sp.iclass_min; exp_iclass <= sp.iclass_max; exp_iclass++)
 				DEBUG_HANDLE_ERROR(hipStreamSynchronize(accMLO->classStreams[exp_iclass]));
@@ -3540,6 +3545,7 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 				CTOC(accMLO->timer,"pre_wavg_map");
 			}
 			sorted_weights.cpToDevice();
+			delete _sws; _sws = new acc_stage_timer::Scope(acc_stage_timer::SW_GPU);
 
 			// These syncs are necessary (for multiple ranks on the same GPU), and (assumed) low-cost.
 		#ifdef _HIP_ENABLED
@@ -3755,6 +3761,7 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 	#endif
 
 			AAXA_pos=0;
+			delete _sws; _sws = new acc_stage_timer::Scope(acc_stage_timer::SW_POST);
 
 			for (unsigned long exp_iclass = sp.iclass_min; exp_iclass <= sp.iclass_max; exp_iclass++)
 			{
@@ -3846,6 +3853,7 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
             thr_wsum_reference_power_spectra += exp_wsum_scale_correction_AA;
         }
 
+        delete _sws; _sws = new acc_stage_timer::Scope(acc_stage_timer::SW_DLL);
         // Calculate DLL for each particle
         RFLOAT logsigma2 = 0.;
         RFLOAT remap_image_sizes = (baseMLO->mymodel.ori_size * baseMLO->mymodel.pixel_size) / (my_image_size * my_pixel_size);
@@ -3873,6 +3881,7 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
         thr_sum_Pmax += DIRECT_A2D_ELEM(baseMLO->exp_metadata, op.metadata_offset, METADATA_PMAX);
 
 
+		delete _sws; _sws = new acc_stage_timer::Scope(acc_stage_timer::SW_CRIT);
 		// Now, inside a global_mutex, update the other weighted sums among all threads
 		#pragma omp critical(AccMLO_global)
         {
@@ -3951,6 +3960,7 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
         } // end pragma lock
 	} // end if !do_skip_maximization
 
+	delete _sws;
 	CTOC(accMLO->timer,"store_post_gpu");
 #ifdef TIMING
 	if (op.part_id == baseMLO->exp_my_first_part_id)
@@ -4161,6 +4171,7 @@ baseMLO->timer.tic(baseMLO->TIMING_ESP_DIFF2_D);
                 // -- go through all classes and generate projectionsetups for all classes - to be used in getASDF and storeWS below --
                 // the reason to do this globally is subtle - we want the orientation_num of all classes to estimate a largest possible
                 // weight-array, which would be insanely much larger than necessary if we had to assume the worst.
+                acc_stage_timer::Scope *_fs = new acc_stage_timer::Scope(acc_stage_timer::FINE_SETUP);
                 FineProjectionData.orientationNumAllClasses = 0;
                 for (int exp_iclass = sp.iclass_min; exp_iclass <= sp.iclass_max; exp_iclass++)
                 {
@@ -4189,6 +4200,7 @@ baseMLO->timer.tic(baseMLO->TIMING_ESP_DIFF2_D);
 #endif
                 FinePassWeights.setDataSize(dataSize);
                 FinePassWeights.dual_alloc_all();
+                delete _fs;
 
 #ifdef TIMING
 // Only time one thread

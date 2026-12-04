@@ -72,6 +72,11 @@ inline int a0Tf32()      { static const int v = envInt("RELION_A0_TF32", 1); ret
 inline int a0FallbackBatches() { static const int v = envInt("RELION_A0_FALLBACK_BATCHES", 16); return v; }
 constexpr int kA0MaxB = 256;
 inline float a0Window()  { static const float v = (float)envDouble("RELION_A0_WINDOW", 30.0); return v; }
+// A8 (diagnostic arm, default off): RELION_A8_NORESCORE=1 keeps the TF32 cross term for every batch and skips all exact
+// rescoring (no A0 window, no A2 near-minimum rescoring, no FP32 speed policy). Coarse scores then carry the TF32 /
+// expanded-form rounding everywhere; they only select the significant coarse set (cumulative-mass cut) for the
+// full-FP32 fine pass. Qualification and decision: Issues/A8.md.
+inline int a8NoRescore() { static const int v = envInt("RELION_A8_NORESCORE", 0); return v; }
 inline int rescoreCap()  { static const int v = envInt("RELION_A2_RESCORE_CAP", 16384); return v > 0 ? v : 16384; }
 // Orientations per projection-build launch (1D grid; tests use small values to exercise the chunking)
 inline int projChunk()   { static const int v = envInt("RELION_A2_PROJ_CHUNK", 16384); return v > 0 ? v : 16384; }
@@ -103,8 +108,8 @@ struct Stats
 	{
 		if (batchSize() <= 1) return;
 		if (a0_tf32_gemms > 0)
-			std::fprintf(stderr, "A0_TF32 gemms=%llu fp32_by_policy=%llu overflow_switches=%llu window=%.1f\n", (unsigned long long)a0_tf32_gemms,
-			             (unsigned long long)a0_fp32_policy, (unsigned long long)a0_overflow_switches, a0Window());
+			std::fprintf(stderr, "A0_TF32 gemms=%llu fp32_by_policy=%llu overflow_switches=%llu window=%.1f a8_norescore=%d\n", (unsigned long long)a0_tf32_gemms,
+			             (unsigned long long)a0_fp32_policy, (unsigned long long)a0_overflow_switches, a0Window(), a8NoRescore());
 		std::fprintf(stderr, "A2_STATS B=%d blocks=%llu subblocks=%llu admission_splits=%llu particles_batched=%llu particles_v3_in_block=%llu "
 				"particles_full_fallback=%llu particles_singleton_v3=%llu particles_total=%llu "
 				"groups=%llu gemm_calls=%llu fallback{mismatch=%llu small_group=%llu no_proj=%llu workspace=%llu cublas=%llu ineligible=%llu geometry=%llu} "

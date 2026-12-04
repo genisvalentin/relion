@@ -851,11 +851,13 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 		Workspace ws;
 		if (ok)
 		{
-			const bool rescore = rescoreOn() != 0;
+			// A8 arm (RELION_A8_NORESCORE=1): TF32 without any rescoring and without the speed policy
+			const bool a8 = a8NoRescore() != 0;
+			const bool rescore = rescoreOn() != 0 && !a8;
 			const int cap = rescoreCap();
 			// A0: TF32 cross term needs the exact rescoring window; speed policy on the previous TF32 batch (see ThreadState)
-			int tf = (rescore && a0Tf32() && B <= kA0MaxB) ? 1 : 0;
-			if (tf)
+			int tf = ((rescore || a8) && a0Tf32() && B <= kA0MaxB) ? 1 : 0;
+			if (tf && rescore)
 			{
 				if (ts->a0_pendingB > 0)
 				{
@@ -982,7 +984,7 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 						m.pending[c] = 0;
 						m.usedGemm = true;
 					}
-					if (tf)
+					if (tf && rescore)
 					{
 						HANDLE_ERROR(cudaMemcpyAsync(ts->a0_hcnt, d_cnt, sizeof(unsigned int) * B, cudaMemcpyDeviceToHost, st));
 						HANDLE_ERROR(cudaEventRecord(ts->a0_ev, st));

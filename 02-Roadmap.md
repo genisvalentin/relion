@@ -6,6 +6,83 @@ Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely b
 
 **D branch parked (user decision, 2026-11-28).** [[D0]] and [[D5]] are **closed-park**: [[D4]] closed NO-GO on every shortened or deepened global phase and on dropping the local prior (HA/RIB 0.5 crossing), and the D5 FM99 arm is kept **opt-in only** (`RELION_D5_FRAC_M`, `wp/D5-frac` @ `2948ee04`), not merged. Current work is **[[A2]] slice 2b (coarse weight pipeline)**.
 
+## Path to 10× — X10 audit (2026-12-04)
+
+**Goal.** 10× against the pinned FIX-BG-L3 baseline (601 s, v1) means **≈ 60 s** with unchanged [[POL-GATES]] (one-sided 0.10 Å at both corrected masked FSC crossings). v7 measured 133 s in its qualification session and **139.4 s** (untraced, j4) in the X10 session, i.e. 4.3–4.5×. Like for like, about **57% of today's wall** must go. Evidence: [[EXP-X10-PROFILE]] (single-session diagnostic, v7 `a2456f26`). Planning model: `Experiments/assets/X10/cost_model.py`.
+
+### Where the time goes today (FIX-BG-L3, 140.6 s timers run)
+
+| Block | s | % | Critical-path limiter (measured) |
+|---|---|---|---|
+| Particle loop it3–20 | 64.4 | 46 | **host round trips**: GPU busy 48%; ≈ 11 D2H syncs and 577 CUDA calls per particle; no gain beyond `--j 6` |
+| Particle loop it2 (broad posterior) | 13.7 | 10 | GPU (80% busy): BP8, fine diff2 |
+| Particle loop it1 (CC) + final iteration loop | 11.5 | 8 | mixed (58% / 67% busy) |
+| M-step + E-step set-up/teardown + writes + final-iteration serial | 36.8 | 26 | single-threaded double-precision volume work at 256³ (FFT only 15%), page faults, I/O |
+| Startup, angular-error estimate, sampling update, device set-up, other | 14.2 | 10 | host I/O and serial set-up (not addressed below) |
+
+**After the next plausible gain** ([[H7]] at its moderate estimate), the work outside the particle loop is ≈ 47% of the remaining wall (51 of 109 s). After [[H7]] + [[I49]], the loop's GPU floor dominates (BP8 26%, fine diff2 20% of kernel time), followed by startup.
+
+**Transfer fixtures.** On [[FIX-TRPV5-50K]] (1702 s), it1 (CC) is 177 s on a GPU saturated by the unbatched CC kernel. The global iterations are host-bound: order 2 at ≈ 34–41% two-follower GPU busy, and order 3 (481 s, the largest block) at 58% busy with fine diff2 27% of its kernel time. Orders 6 and final (583 s) are GPU-bound (≈ 88%). [[FIX-RIB-30K]] was not re-profiled on v7; its order-2 updates were host-bound on v6.
+
+### Lessons from the first 5× that shape this plan
+
+- **What paid:** removing work and host overhead on the measured critical path. Examples: host `-O3` ([[I54]], −21%), batched global scoring ([[A2]], RIB −25%), exact prior culling and per-particle host caches ([[H4]], RIB −23%), register-merged BP ([[H6]]/BP8, TRPV5 −14%).
+- **What did not:** kernel tuning on host-bound phases ([[I38]] screen, [[A3-SINGLE]] slice 2, [[A5]]), precision cuts without a rescoring guard (K1b FP16 library: 0.1% of poses flipped), schedule shortcuts (D branch, parked by the user), more threads, MPS (setup), and pinned staging alone ([[I58]]: the waits are queue delay, not copy time).
+- **Re-tested with a concrete reason:** [[T1]]'s bound excluded the M-step itself (bottleneck changed: now 27–32% of wall), hence [[I49]]. BP9 failed on sm_89 *float* shared atomics, while native int32 shared atomics are 2.06× faster (hardware assumption), hence [[H9]]. The packed float2 texture already exists and fetches 2.07× faster at equal precision, and fine scoring is now a GPU-bound share (bottleneck changed), hence [[I38]] reopened.
+
+### Contenders (each with the cost it can remove, its cheapest falsifier and its gate)
+
+| # | Contender | Cost it can remove (measured bound) | Cheapest experiment that could rule it out | Gate | Verdict |
+|---|---|---|---|---|---|
+| 1 | [[H7]] device-resident, batched particle pipeline | BG loop host path above the post-H7 GPU floor ≈ 54 s (89.6 s loop, 35.6 s floor); TRPV5 orders 2–3 after it1 (662 s); RIB order 2 | **H7-S1** statistics-readback deferral (≤ 1 day, bitwise): does loop wall drop ≥ 2%, or do waits just move? | L2 bitwise, L3-BG, [[POL-INTEGRATION]] | **Rank 1** (largest bucket; evidence: census + j-sweep) |
+| 2 | [[I49]] GPU-resident M-step and reference build | BG 36.8 s addressable (M 16.7, set-up 5.9, teardown 3.9, writes 4.9, final serial 5.4) | **I49-S0** CUDA double-precision reconstruct chain on dumped BP volumes: ≤ 0.1 s and CPU-equal output? | L2 map FSC vs CPU path, L3-BG one-sided 0.10 Å | **Rank 2** (independent of H7; additive) |
+| 3 | [[H8]] allocator polling and heap churn | ≈ 15% of on-CPU loop samples; 304 event polls per particle under the follower lock | two env-switch arms (bounded polling, no `malloc_trim`) × 2 BG runs | L2 bitwise, L3-BG | **Rank 3** (cheap; mostly overlaps H7) |
+| 4 | [[A9]] batch the CC first iteration | TRPV5 −127 s bound (it1 177 → ≈ 50 s); BG ≤ 3 s; RIB ≈ 70 s (v6) | it2 with `RELION_A2_BATCH=0` vs default on TRPV5: < 1.5× ⇒ stop | L2 argmax identity, L3-BG + TRPV5 | **Rank 4** (transfer win; ≈ 0 on BG) |
+| 5 | [[H9]] aggregate BP updates locally (int32 fixed-point tiles) | BP = 52% of TRPV5 GPU-bound kernel time, 26% on BG | replay BP9-int32 on `runs/BP8/bp.dump` + BG capture: < 1.25× or error > BP8 ⇒ reject | double-reference harness, L3 gates | **Rank 5** (TRPV5 −79 s moderate; BG mainly after H7) |
+| 6 | [[I38]] pack the Fourier reference (float2, exact) | projection kernels 34–35% of kernel time | ncu fine/wavg on a TRPV5 order-6 replay: fine < 1.10× ⇒ stop | L2 bitwise, L3 | **Rank 6** (cheap, exact) |
+| 6b | FP16 / block-scaled reference storage | ≤ 1.5× more fetch throughput than float2 (half2 microbenchmark) | offline score-error census on captured jobs (Δ nats, significant-set Jaccard, Δpmax) | M2 ([[I50]]), K1b precedent | **Deferred**, only if I38-S1 leaves fine fetch-bound |
+| 7 | [[E0]]/[[E1]] cull candidates with a bound | fine diff2 20% / 18% of kernel time; wall only in GPU-bound phases: BG ≤ 2 s, TRPV5 ≲ 60 s | share of fine candidates excluded by a partial-shell bound at ≤ 1e-4 discarded mass on RE2/TRPV5 captures | M0/M1 ([[I07]]) | **Backlog** (blocked by I07; lowest value per effort) |
+| 8 | Share projections across particles (local phases) | none at high order: expected multiplicity 0.10 (BG order 6), 0.27 (TRPV5 order 6) | — (model in [[EXP-X10-PROFILE]]; global phase already shared by [[A2]]) | — | **Dropped** ([[K3]] note) |
+
+Overlap is accounted for in the model: H7 and H8 remove the same host allocations, so only half of H8 counts on top of H7. A9/H9/I38 shrink the GPU floor, and only half of their kernel saving shortens a host-bound phase. I49 acts on different buckets from all the others.
+
+### Recommended order
+
+1. **H7-S1 and I49-S0 in parallel** (cheapest experiments on the two largest buckets; separate files, no shared code).
+2. **H8** step 1 (half a day, independent).
+3. **I38-S1 falsifier and H9 replay** (half a day each; their decisive measurements are kernel ratios, which do not depend on H7).
+4. **A9** step 1 (transfer fixtures).
+5. Then H7-S2…S4 and I49-S1…S3 in sequence, each gated as in its issue.
+
+### Combined projection (FIX-BG-L3; planning estimate, not a result)
+
+| Portfolio (cumulative) | conservative | moderate | optimistic |
+|---|---|---|---|
+| today (X10 timers run) | 140.6 s (4.3×) | | |
+| + [[H7]] | 127.1 s (4.7×) | 109.2 s (5.5×) | 89.0 s (6.8×) |
+| + [[H8]] | 126.4 s | 107.8 s | 87.9 s |
+| + [[I49]] | 114.8 s (5.2×) | 83.9 s (7.2×) | 57.5 s (10.4×) |
+| + [[A9]] + [[H9]] + [[I38]] | **114.8 s (5.2×)** | **81.4 s (7.4×)** | **51.9 s (11.6×)** |
+
+**FIX-TRPV5-50K (1702 s), same model:** full portfolio 1459 / 1002 / 655 s (−14% / −41% / −62%). H7+H8 carry −30% at the moderate estimate (host-bound orders 2–3), and the kernel-side items A9+H9+I38 −11% (A9 86 s, H9 79 s, I38 28 s at moderate). On this fixture the portfolio reaches ≈ 1.7× at the moderate estimate.
+
+**Coverage of the required −80.5 s:** 32% (conservative), **74% (moderate)**, 110% (optimistic). At the moderate estimate, **≈ 21 s (≈ 1.35×) remain**. Of the 81 s left, 39 s is still the loop it3–20, plus 8 s in it2 and 7 s of startup.
+
+**Where the evidence falls short.**
+
+- H7's host-path reduction r (0.15 / 0.35 / 0.60) is an assumption. The census shows the waits exist, not that removing them shortens the loop.
+- The GPU floor assumes copies are 25% of the busy union in every phase (whole-run average).
+- I49's factors assume a GPU chain ~10× faster than the CPU chain; the profile supports this, but it is not measured.
+- Kernel ratios for H9 and I38 are microbenchmark-derived.
+- The plan assumes the same iteration count (no convergence change is proposed). Rounding changes from H9/I49 can still shift auto-refine's schedule, so read wall deltas with `relopt itercmp`.
+
+**The experiment that would most change this recommendation is H7-S1.**
+
+- If deferring the end-of-particle syncs leaves loop wall flat, the cap is GPU-side: context time-slicing between the two followers, or per-operation GPU cost. Then H7 falls to its conservative branch. Even with every other issue landing, the portfolio tops out near **6.1× (98.8 s, others moderate) to 6.7× (89.4 s, others optimistic)**. The next lever would have to be fewer GPU operations per particle (H7-S4 batching) or the parked iteration-count work, which is a user decision.
+- If the loop drops by roughly the removed wait, the moderate-to-optimistic branch (7–11×) is credible, and 10× hinges on I49 reaching its optimistic factors plus the loop approaching its GPU floor.
+
+**Not counted** (would close part of the gap but have no issue yet): parallel or asynchronous particle reading at startup (7.2 s); overlapping angular-error estimation and the sampling update with the previous M-step (3.7 s).
+
 ## Now — sequence set by the user (2026-11-25)
 
 1. [[I54]] host `-O3` for nvcc: **merged, −21.4% L3** ([[EXP-I54]]).

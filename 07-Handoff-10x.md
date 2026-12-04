@@ -1,5 +1,7 @@
 # Handoff — from ~5× to 10× (fresh session, 2026-12-04)
 
+**Update 2026-12-04 (X10 audit):** the plan to 10× is now [[02-Roadmap#Path to 10× — X10 audit (2026-12-04)]], evidence in [[EXP-X10-PROFILE]]. New or reopened issues: [[H7]] (foundation), [[I49]], [[H8]], [[A9]], [[H9]], [[I38]]. Open question 2 below is answered there (BG loop is round-trip-bound, ≈ 36% of wall is outside the loop).
+
 **Start here:** baseline, decision rules and gates live in [[00-Index]] (the project index; there is no `01-Index`), [[POL-GATES]], [[POL-INTEGRATION]], [[05-Test-Environment]]. This note holds only what is hard to recover from the vault.
 
 **Load skills:** `relion-cuda-workflows` (testbed procedures, locks, disk rules, pitfalls; its `references/` hold benchmarking, kernel and auto-refine lessons), and `codebase-architecture-audit` for the planned re-audit. Use `systematic-debugging` for any parity or map-gap investigation.

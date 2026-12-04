@@ -1066,7 +1066,11 @@ void MlOptimiserMpi::expectation()
 		mydata.MDimg.clear();
 
 #if !defined(__APPLE__)
-		malloc_trim(0);
+		// H8: RELION_H8_NO_TRIM=1 keeps freed heap pages mapped across iterations, so the next particle loop does
+		// not page-fault its working set in again. Default: trim as upstream.
+		static const bool h8_no_trim = (std::getenv("RELION_H8_NO_TRIM") != NULL && std::getenv("RELION_H8_NO_TRIM")[0] == '1');
+		if (!h8_no_trim)
+			malloc_trim(0);
 #endif
 	}
 

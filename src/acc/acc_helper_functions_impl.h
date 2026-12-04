@@ -1047,28 +1047,7 @@ void runBackProjectKernel(
 							unsigned ny = bp8_split_env > 0 ? (unsigned)bp8_split_env : (unsigned)std::max(1ul, std::min(4ul, (600ul + npxb - 1) / npxb));
 							if (ny > imageCount) ny = std::max(1ul, imageCount);
 							const dim3 nblk(npxb, ny);
-							// BP9: 2D pixel tiles + shared-memory voxel table (RELION_BP9=0 = BP8)
-							static const bool bp9 = !(std::getenv("RELION_BP9") != nullptr && std::getenv("RELION_BP9")[0] == '0');
-							const unsigned ntile = ((imgX + BP9_TW - 1) / BP9_TW) * ((imgY + BP9_TH - 1) / BP9_TH);
-							if (bp9 && ctf_premultiplied)
-								cuda_kernel_backproject3D_bp9<true><<<ntile,BP9_THREADS,0,optStream>>>(
-									d_img_real, d_img_imag, trans_x, trans_y,
-									d_weights, d_Minvsigma2s, d_ctfs,
-									(unsigned)translation_num, (unsigned)imageCount, significant_weight, weight_norm, d_eulers,
-									BP.d_mdlReal, BP.d_mdlImag, BP.d_mdlWeight,
-									BP.maxR2, BP.padding_factor,
-									imgX, imgY, imgX*imgY,
-									BP.mdlX, BP.mdlY, BP.mdlInitY, BP.mdlInitZ);
-							else if (bp9)
-								cuda_kernel_backproject3D_bp9<false><<<ntile,BP9_THREADS,0,optStream>>>(
-									d_img_real, d_img_imag, trans_x, trans_y,
-									d_weights, d_Minvsigma2s, d_ctfs,
-									(unsigned)translation_num, (unsigned)imageCount, significant_weight, weight_norm, d_eulers,
-									BP.d_mdlReal, BP.d_mdlImag, BP.d_mdlWeight,
-									BP.maxR2, BP.padding_factor,
-									imgX, imgY, imgX*imgY,
-									BP.mdlX, BP.mdlY, BP.mdlInitY, BP.mdlInitZ);
-							else if(ctf_premultiplied)
+							if(ctf_premultiplied)
 								cuda_kernel_backproject3D_bp8<true><<<nblk,BP8_THREADS,0,optStream>>>(
 									d_img_real, d_img_imag, trans_x, trans_y,
 									d_weights, d_Minvsigma2s, d_ctfs,

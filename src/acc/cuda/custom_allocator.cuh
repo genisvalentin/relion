@@ -152,10 +152,11 @@ private:
 
 	omp_lock_t mutex;
 
-	// H8: lazy reclaim of deferred frees (RELION_H8_LAZY=1). Deferred frees are kept on their own pending list;
-	// the per-allocation path polls only that list, and only every h8PollEvery-th call (or when the request
-	// cannot be served). tryAlloc/canServe (A2 admission) always reclaim fully, so batching decisions see the
-	// same reclaimable memory as before. Default off = original full-list scan on every allocation.
+	// H8: lazy reclaim of deferred frees (default on; RELION_H8_LAZY=0 = original full-list scan on every
+	// allocation). Deferred frees are kept on their own pending list; the per-allocation path polls only that list,
+	// and only every h8PollEvery-th call (RELION_H8_POLL_EVERY, default 16) or when the request cannot be served.
+	// tryAlloc/canServe (A2 admission) always reclaim fully, so batching decisions see the same reclaimable memory.
+	// The old scan restarted from the list head after every free (~300 cudaEventQuery per particle on FIX-BG-L3).
 	bool h8Lazy;
 	unsigned h8PollEvery;
 	size_t h8Calls;
@@ -164,7 +165,7 @@ private:
 	void _h8ReadEnv()
 	{
 		const char *e = std::getenv("RELION_H8_LAZY");
-		h8Lazy = (e != NULL && e[0] == '1');
+		h8Lazy = !(e != NULL && e[0] == '0');
 		const char *n = std::getenv("RELION_H8_POLL_EVERY");
 		h8PollEvery = (n != NULL && atoi(n) > 0) ? (unsigned) atoi(n) : 16u;
 		h8Calls = 0;

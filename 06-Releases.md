@@ -15,6 +15,7 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 | Release | Tag | Commit | Date | Headline (code-only, beta-gal L3) |
 |---|---|---|---|---|
+| v8 | `relion-opt-v8` | `d297a0b1` (full SHA: `git rev-parse relion-opt-v8^{}`) | 2026-12-04 | v7 + allocator polling and packed reference fetch: beta-gal L3 −3.4%, TRPV5 order-6 iteration −6.5%; resolution matched |
 | v7 | `relion-opt-v7` | `a2456f26` (full SHA: `git rev-parse relion-opt-v7^{}`) | 2026-12-04 | v6 + broad-posterior back-projection/fine pass: beta-gal L3 −6%, TRPV5-50K −14%; resolution matched |
 | v6 | `relion-opt-v6` | `a8add8f37203e99618244e194a67cc030b443461` | 2026-12-03 | v5 + large-box/host fixes: beta-gal L3 ≈164 s → ≈138 s (−16%), RIB-30K −22.8%; resolution matched |
 | v5 | `relion-opt-v5` | `717ec45879dc5ba616a57578d2a80a8b5420471f` | 2026-12-03 | v4 + faster global search: global-phase E-step −22…−36% (L2), RIB-30K −25% for A2 alone; resolution matched |
@@ -27,14 +28,40 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 ## Unreleased
 
-`opt/int4` @ `d297a0b1` = v7 + [[H8]] (lazy deferred-free reclaim) + [[I38]]-S1 (packed float2 reference fetch in every `project3Dmodel` consumer), both default on with opt-outs `RELION_H8_LAZY=0` / `RELION_I38_TEX2=0`. Build receipt `testbed/builds/INT4`. Qualified in [[EXP-X10-WP1]]: FIX-BG-L3 137.75 → 133.0 s (−3.4%, 2 + 2 balanced runs; strict FSC pass vs session base and pinned v1 baseline); [[FIX-TRPV5-50K]] order-6 iteration −6.5% and final iteration −5.5% (replays); L2-G3/L5 at the floor. Candidate for v8; not tagged.
+None. In progress on top of v8: [[A8]] (TF32 coarse cross term without exact rescoring, `wp/A8-norescore`) and [[A9]] (`--firstiter_cc` iteration through the batched GEMMs, `wp/A9-ccgemm`).
+
+---
+
+## v8 — relion-opt-v8
+
+- **Tag:** `relion-opt-v8`, annotated (2026-12-04), on `opt/int4` @ `d297a0b1` (merge of `wp/H8-alloc` @ `f04163f6` and `wp/I38-tex2` @ `28a6e482` onto v7), descends from v7.
+- **Build receipt:** `testbed/builds/INT4` (`source.sha` = the tagged commit, `executables.sha256`); the qualified build is the tagged commit.
+
+### Release notes
+
+relion-opt v8 is round 1 of the 10× plan ([[02-Roadmap]]): two efficiency changes, both on by default with an opt-out.
+
+- **Lazy reclaim of deferred GPU frees ([[H8]]).** The custom allocator polls the events of deferred frees only when an allocation misses the free list, instead of on every call; `cudaEventQuery` calls −69% on beta-gal L3. Opt-out: `RELION_H8_LAZY=0`.
+- **Packed reference fetch ([[I38]] S1).** Every `project3Dmodel` consumer reads one float2 texel per complex reference sample instead of two scalar fetches; fine diff2 1.25× and weighted averaging 1.13× faster on the TRPV5 order-6 replay. Opt-out: `RELION_I38_TEX2=0`.
+
+| test | v7 | v8 | FSC gate |
+|---|---|---|---|
+| beta-gal L3 (2 + 2 balanced runs, one session) | 137.9 / 137.6 s | 132.9 / 133.1 s (−3.4%) | vs session v7: Δ0.143 −0.004 Å, Δ0.5 −0.0001 Å; pass, strict pass (also vs pinned v1 baseline) |
+| TRPV5 order-6 iteration (replay, 2 + 2) | 127.3 / 122.6 s | 116.7 / 116.9 s (−6.5%) | — |
+| TRPV5 final joined iteration (replay, 1 + 1) | 239.3 s | 226.2 s (−5.5%) | — |
+
+### Evidence and limitations
+
+- [[EXP-X10-WP1]]; L2 parity G3/L5 at the floor (identical poses and offsets).
+- TRPV5 numbers are single-iteration replays from the v6 trunk checkpoints, not full runs; no full-run FSC gate on TRPV5, RIB or HA for v8.
+- Rejected this round: [[H9]] (int32 shared-hash back-projection), [[H7]] S1 (separate back-projection stream: the waits moved to the next sync).
 
 ---
 
 ## v7 — relion-opt-v7
 
 - **Tag:** `relion-opt-v7`, annotated (2026-12-04), on `opt/int3` @ `a2456f26` (fast-forward of `wp/BP8`), descends from v6.
-- **Build receipt:** `testbed/builds/BP8` (`source.sha`, `executables.sha256`). Qualified build `1ee13206`; the tagged source differs only by the optional multi-call back-projection capture (`RELION_BP8_DUMP_N`/`_STEP`, off unless set).
+- **Build receipt:** `testbed/builds/BP8` (`source.sha`, `executables.sha256`; build removed after v8, rebuild from the tag). Qualified build `1ee13206`; the tagged source differs only by the optional multi-call back-projection capture (`RELION_BP8_DUMP_N`/`_STEP`, off unless set).
 
 ### Release notes
 
@@ -61,7 +88,7 @@ relion-opt v7 targets broad posteriors at large image sizes ([[H6]], low-SNR mem
 ## v6 — relion-opt-v6
 
 - **Tag:** `relion-opt-v6`, annotated (2026-12-03), on `opt/int3` @ `a8add8f37203e99618244e194a67cc030b443461` (tree `0d010c7f`), descends from v5.
-- **Build receipt:** `testbed/builds/INTB` (`source.sha` = the tagged commit, `executables.sha256`).
+- **Build receipt:** `testbed/builds/INTB` (`source.sha` = the tagged commit, `executables.sha256`; build removed after v8, rebuild from the tag).
 
 ### Release notes
 

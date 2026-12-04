@@ -8,7 +8,7 @@
 
 ## Where we are
 
-- Head `opt/int3` @ `a2456f26` = `relion-opt-v7` (head build `testbed/builds/BP8`; worktree `src/wt/INT3`). See [[06-Releases]].
+- Head `opt/int4` @ `d297a0b1` = `relion-opt-v8` (head build `testbed/builds/INT4`; worktree `src/wt/INT4`) = v7 + [[H8]] + [[I38]]-S1. See [[06-Releases]].
 - Pinned BG L3 baseline 601 s (v1 note). v7 BG L3 ≈ 133 s → **≈4.5×**. 10× means BG L3 ≈ 60 s with the same gates.
 - v7 on the broad-posterior fixture [[FIX-TRPV5-50K]]: 1981.8 s (v6) → 1702/1707 s; order-6 E-step 161 → 110 s; final joined iteration 309 → 234 s ([[EXP-H6-BP8]]).
 

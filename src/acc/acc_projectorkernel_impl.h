@@ -27,6 +27,7 @@ public:
 	PROJECTOR_PTR_TYPE mdlImag;
 #if defined _CUDA_ENABLED && !defined PROJECTOR_NO_TEXTURES
 	cudaTextureObject_t mdlCplx = 0;   // K1: optional interleaved float2 texture (3D models), 0 if absent
+	cudaTextureObject_t mdlCplxProj = 0;   // I38-S1: mdlCplx when project3Dmodel may use it (default; RELION_I38_TEX2=0 off), else 0
 #endif
 #elif _SYCL_ENABLED
 	PROJECTOR_PTR_TYPE mdlComplex;
@@ -136,16 +137,38 @@ public:
 				yp -= mdlInitY;
 				zp -= mdlInitZ;
 
-				real =    tex3D<XFLOAT>(mdlReal, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
-				imag =  - tex3D<XFLOAT>(mdlImag, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+#if defined _CUDA_ENABLED
+				if (mdlCplxProj)   // I38-S1: one float2 fetch of the packed K1 texture (same storage, same filter)
+				{
+					const float2 v = tex3D<float2>(mdlCplxProj, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+					real = v.x;
+					imag = -v.y;
+				}
+				else
+#endif
+				{
+					real =    tex3D<XFLOAT>(mdlReal, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+					imag =  - tex3D<XFLOAT>(mdlImag, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+				}
 			}
 			else
 			{
 				yp -= mdlInitY;
 				zp -= mdlInitZ;
 
-				real =   tex3D<XFLOAT>(mdlReal, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
-				imag =   tex3D<XFLOAT>(mdlImag, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+#if defined _CUDA_ENABLED
+				if (mdlCplxProj)   // I38-S1: one float2 fetch of the packed K1 texture (same storage, same filter)
+				{
+					const float2 v = tex3D<float2>(mdlCplxProj, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+					real = v.x;
+					imag = v.y;
+				}
+				else
+#endif
+				{
+					real =   tex3D<XFLOAT>(mdlReal, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+					imag =   tex3D<XFLOAT>(mdlImag, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+				}
 			}
 #endif
 		}
@@ -213,16 +236,38 @@ public:
 				yp -= mdlInitY;
 				zp -= mdlInitZ;
 
-				real =    tex3D<XFLOAT>(mdlReal, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
-				imag =  - tex3D<XFLOAT>(mdlImag, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+#if defined _CUDA_ENABLED
+				if (mdlCplxProj)   // I38-S1: one float2 fetch of the packed K1 texture (same storage, same filter)
+				{
+					const float2 v = tex3D<float2>(mdlCplxProj, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+					real = v.x;
+					imag = -v.y;
+				}
+				else
+#endif
+				{
+					real =    tex3D<XFLOAT>(mdlReal, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+					imag =  - tex3D<XFLOAT>(mdlImag, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+				}
 			}
 			else
 			{
 				yp -= mdlInitY;
 				zp -= mdlInitZ;
 
-				real =   tex3D<XFLOAT>(mdlReal, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
-				imag =   tex3D<XFLOAT>(mdlImag, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+#if defined _CUDA_ENABLED
+				if (mdlCplxProj)   // I38-S1: one float2 fetch of the packed K1 texture (same storage, same filter)
+				{
+					const float2 v = tex3D<float2>(mdlCplxProj, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+					real = v.x;
+					imag = v.y;
+				}
+				else
+#endif
+				{
+					real =   tex3D<XFLOAT>(mdlReal, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+					imag =   tex3D<XFLOAT>(mdlImag, xp + (XFLOAT)0.5, yp + (XFLOAT)0.5, zp + (XFLOAT)0.5);
+				}
 			}
 #endif
 		}
@@ -320,6 +365,9 @@ __device__ __forceinline__
 				);
 #if defined _CUDA_ENABLED && !defined PROJECTOR_NO_TEXTURES
 		k.mdlCplx = p.mdlCplx;
+		// I38-S1: default on (RELION_I38_TEX2=0 = two single-channel fetches per sample, as before)
+		static const bool i38_tex2 = []{ const char *e = getenv("RELION_I38_TEX2"); return !(e != NULL && e[0] == '0'); }();
+		k.mdlCplxProj = i38_tex2 ? p.mdlCplx : 0;
 #endif
 		return k;
 	}

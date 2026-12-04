@@ -29,7 +29,7 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 ## Unreleased
 
-None (`opt/int5` was tagged as v9). In progress: [[I49]] S0/S1 on `wp/I49-mstep` (not merged).
+`opt/int6` @ `0e678133` = v9 + [[I49]] S0/S1 (GPU double-precision reconstruct, default on, opt-out `RELION_I49_RECON=0`; solvent-mask cache, opt-out `RELION_I49_MASKCACHE=0`; serial-phase timers `RELION_MSTEP_TIMERS=1`). Build receipt `testbed/builds/I49` (tree-identical). FIX-BG-L3 −13.1% (ABBA, strict FSC pass), L2 at the floor ([[EXP-I49-S1]]). Candidate for v10 after the remaining I49 slices and a TRPV5/RIB transfer run.
 
 ---
 

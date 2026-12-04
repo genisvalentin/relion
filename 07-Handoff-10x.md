@@ -9,7 +9,7 @@
 ## Where we are
 
 - Head `opt/int5` @ `3aa22d60` = `relion-opt-v9` (head build `testbed/builds/A9`; worktree `src/wt/INT5`) = v8 + [[A9]] (CC first iteration through the A2 GEMMs). FIX-TRPV5-50K full run 1514.6 s (v7 1702 s), gates pass. v8 = `opt/int4` @ `d297a0b1` (build `INT4` removed, rebuild from the tag). See [[06-Releases]]. [[A8]] closed (rescoring stays, [[EXP-A8-RESCORE]]). TRPV5 replay trunk with it000/it001 checkpoints: `runs/A8/trpv5/trunk`.
-- In progress: [[I49]] S0/S1a on `wp/I49-mstep` (`src/wt/I49`, build `builds/I49`): serial-phase timers (`RELION_MSTEP_TIMERS=1`) and a GPU double-precision reconstruct chain (opt-in `RELION_I49_RECON=1`, `=2` adds a per-call CPU check).
+- Integration candidate `opt/int6` @ `0e678133` = v9 + [[I49]] S0/S1 (GPU reconstruct default on, solvent-mask cache; build `testbed/builds/I49`, worktree `src/wt/INT6`): FIX-BG-L3 −13.1% ([[EXP-I49-S1]]). Next: I49-S2/S3 (reference set-up 4.8 s, writes 4.2 s, symmetrisation 2.5 s per BG run).
 - Pinned BG L3 baseline 601 s (v1 note). v7 BG L3 ≈ 133 s → **≈4.5×**. 10× means BG L3 ≈ 60 s with the same gates.
 - v7 on the broad-posterior fixture [[FIX-TRPV5-50K]]: 1981.8 s (v6) → 1702/1707 s; order-6 E-step 161 → 110 s; final joined iteration 309 → 234 s ([[EXP-H6-BP8]]).
 

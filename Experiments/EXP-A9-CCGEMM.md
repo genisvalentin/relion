@@ -69,3 +69,7 @@ Per-iteration checkpoint times attribute −2.45 s (−39%) to iteration 1; iter
 ## Decision
 
 Accept: default on in `opt/int5` @ `3aa22d60` (fast-forward of `wp/A9-ccgemm` onto v8), opt-out `RELION_A9_CC_BATCH=0`. TF32 for CC stays a diagnostic arm (fails parity, no gain). Before the next release: one FIX-TRPV5-50K full run for the transfer gate and the wall claim.
+
+## Follow-up: FIX-TRPV5-50K full run (release v9)
+
+`opt/int5` @ `3aa22d60` (build `builds/A9`), `runs/EMPIAR-10256/int5-50k-r1`, AC power: wall **1514.6 s** (v7 `bp8-50k-r1` 1702 s; v6 1981.8 s). Iteration walls from optimiser STAR mtimes: it1 34.7 s (v7 177.0 s), it2–5 48.5 / 42.9 / 43.5 / 42.4 s (v7 49.3 / 44.1 / 44.7 / 42.9 s), it1–19 sum 1300.3 s (v7 1472.3 s), final joined iteration 209.7 s (v7 225.1 s). Corrected masked FSC 0.143 / 0.5: 3.627 / 4.211 Å; vs v7 r1 Δ −0.007 / −0.0002 Å, vs v7 r2 Δ −0.014 / +0.002 Å, vs v6 Δ −0.012 / +0.005 Å: one-sided 0.10 Å gate and strict gate pass. The gain over v7 includes v8 (H8, I38-S1).

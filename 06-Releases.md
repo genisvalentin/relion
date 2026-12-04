@@ -15,6 +15,7 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 | Release | Tag | Commit | Date | Headline (code-only, beta-gal L3) |
 |---|---|---|---|---|
+| v9 | `relion-opt-v9` | `3aa22d60` (full SHA: `git rev-parse relion-opt-v9^{}`) | 2026-12-04 | v8 + batched cross-correlation first iteration: TRPV5-50K −11.0% vs v7 (first iteration 177 → 35 s), beta-gal L3 −3.3%; resolution matched |
 | v8 | `relion-opt-v8` | `d297a0b1` (full SHA: `git rev-parse relion-opt-v8^{}`) | 2026-12-04 | v7 + allocator polling and packed reference fetch: beta-gal L3 −3.4%, TRPV5 order-6 iteration −6.5%; resolution matched |
 | v7 | `relion-opt-v7` | `a2456f26` (full SHA: `git rev-parse relion-opt-v7^{}`) | 2026-12-04 | v6 + broad-posterior back-projection/fine pass: beta-gal L3 −6%, TRPV5-50K −14%; resolution matched |
 | v6 | `relion-opt-v6` | `a8add8f37203e99618244e194a67cc030b443461` | 2026-12-03 | v5 + large-box/host fixes: beta-gal L3 ≈164 s → ≈138 s (−16%), RIB-30K −22.8%; resolution matched |
@@ -28,7 +29,32 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 ## Unreleased
 
-`opt/int5` @ `3aa22d60` = v8 + [[A9]] (the `--firstiter_cc` iteration scored through the batched GEMMs, default on, opt-out `RELION_A9_CC_BATCH=0`). Build receipt `testbed/builds/A9` (tree-identical). Qualified in [[EXP-A9-CCGEMM]]: L2 parity at the floor with `--firstiter_cc`; FIX-TRPV5-50K iteration 1 162.5 → 35.2 s with identical poses; FIX-BG-L3 −2.5 s attributable, strict FSC pass. Candidate for v9; not tagged (no TRPV5 full run yet). [[A8]] was tested and rejected ([[EXP-A8-RESCORE]]).
+None (`opt/int5` was tagged as v9). In progress: [[I49]] S0/S1 on `wp/I49-mstep` (not merged).
+
+---
+
+## v9 — relion-opt-v9
+
+- **Tag:** `relion-opt-v9`, annotated (2026-12-04), on `opt/int5` @ `3aa22d60` (v8 + `wp/A9-ccgemm`), descends from v8.
+- **Build receipt:** `testbed/builds/A9` (`source.sha` = the tagged commit, `executables.sha256`); the qualified build is the tagged commit.
+
+### Release notes
+
+relion-opt v9 is round 2 of the 10× plan ([[02-Roadmap]]): one change, on by default with an opt-out.
+
+- **Batched cross-correlation first iteration ([[A9]]).** With `--firstiter_cc`, iteration 1 used to bypass the batched global search and run the untiled CC kernel (one block per orientation × translation). It now goes through the [[A2]] batched GEMMs with a CC epilogue (the two CC sums are exactly the GEMMs' cross and reference-norm terms), in FP32 with no rescoring. TF32 stays off for this iteration: it was not the cause of the slow first iteration, and a hard argmax would make it change poses. Opt-out: `RELION_A9_CC_BATCH=0`.
+
+| test | reference | v9 | FSC gate |
+|---|---|---|---|
+| TRPV5-50K full run (one session each) | v7 `bp8-50k-r1` 1702 s (it1 177.0 s); v6 1981.8 s | **1514.6 s** (it1 34.7 s; same 19 + 1 iterations; final iteration 209.7 s) | corrected masked 0.143 / 0.5 = 3.627 / 4.211 Å; vs v7 r1 Δ −0.007 / −0.0002 Å, vs v7 r2 Δ −0.014 / +0.002 Å, vs v6 Δ −0.012 / +0.005 Å: pass, strict pass |
+| beta-gal L3 (2 + 2 balanced runs, one session) | v8 130.3 / 129.6 s | 125.5 / 125.8 s (−3.3%; it1 6.2 → 3.8 s) | vs session v8 and pinned v1: pass, strict pass |
+| TRPV5 iteration 1 (from scratch, 2 + 2) | v8 162.9 / 162.1 s | 34.2 / 36.1 s | 49,988 / 49,988 identical poses |
+
+### Evidence and limitations
+
+- [[EXP-A9-CCGEMM]] (L2 parity, TRPV5 iteration 1, BG L3 qualification); TRPV5 full run `testbed/runs/EMPIAR-10256/int5-50k-r1` (scored with `tools/fsc_metrics.py --gate`).
+- The TRPV5 full-run gain over v7 also contains v8's changes (H8, I38-S1), which had no full TRPV5 run of their own; it2–it19 changed by −1…−3% per iteration, the final iteration by −15.4 s.
+- Not in v9: [[A8]] (no rescoring; rejected, [[EXP-A8-RESCORE]]).
 
 ---
 

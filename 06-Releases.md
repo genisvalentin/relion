@@ -28,7 +28,7 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 ## Unreleased
 
-None. In progress on top of v8: [[A8]] (TF32 coarse cross term without exact rescoring, `wp/A8-norescore`) and [[A9]] (`--firstiter_cc` iteration through the batched GEMMs, `wp/A9-ccgemm`).
+`opt/int5` @ `3aa22d60` = v8 + [[A9]] (the `--firstiter_cc` iteration scored through the batched GEMMs, default on, opt-out `RELION_A9_CC_BATCH=0`). Build receipt `testbed/builds/A9` (tree-identical). Qualified in [[EXP-A9-CCGEMM]]: L2 parity at the floor with `--firstiter_cc`; FIX-TRPV5-50K iteration 1 162.5 → 35.2 s with identical poses; FIX-BG-L3 −2.5 s attributable, strict FSC pass. Candidate for v9; not tagged (no TRPV5 full run yet). [[A8]] was tested and rejected ([[EXP-A8-RESCORE]]).
 
 ---
 

@@ -418,6 +418,9 @@ inline AccProjectorKernel makeProjKernel(MlClass *accMLO, Member &m, int iclass)
 			m.op.local_Minvsigma2.xdim-1);
 }
 
+// Cross-correlation scoring in this iteration (--firstiter_cc iteration 1, or --always_cc)
+inline bool ccIteration(const MlOptimiser *b) { return (b->iter == 1 && b->do_firstiter_cc) || b->do_always_cc; }
+
 // Production coarse kernel (exactly the call getAllSquaredDifferencesCoarse makes) for the listed classes.
 template <class MlClass>
 void runProductionCoarse(MlClass *accMLO, Member &m, const std::vector<int> &classes)
@@ -445,7 +448,7 @@ void runProductionCoarse(MlClass *accMLO, Member &m, const std::vector<int> &cla
 				m.translation_num,
 				m.image_size,
 				accMLO->classStreams[iclass],
-				false,
+				ccIteration(accMLO->baseMLO),   // do_CC (A9: CC iterations can reach the driver)
 				accMLO->dataIs3D,
 				m.d2c_scratch.getSize() ? ~m.d2c_scratch + m.d2c_per_class * (size_t)(iclass - sp.iclass_min) : nullptr);
 		m.pending[iclass] = 0;
@@ -703,15 +706,20 @@ void stageAAlloc(MlClass *myInstance, Member &m, int thread_id)
 		buildCorrImage(baseMLO,op,m.corr_img,img_id,group_id);
 		m.corr_img.cpToDevice();
 
-		// seed: Xi2/2 (do_CC is excluded from the batched driver)
-		m.seed = (XFLOAT) (op.highres_Xi2_img[img_id] / 2.);
-		AccUtilities::add<XFLOAT>(
-			BLOCK_SIZE,
-			m.allWeights.getStream(),
-			(XFLOAT*)~m.allWeights,
-			m.seed,
-			m.allWeights.getSize()
-		);
+		// seed: Xi2/2; none for CC (production: "do_CC does not seed Xi2 in the input allWeights")
+		if (ccIteration(baseMLO))
+			m.seed = (XFLOAT)0;
+		else
+		{
+			m.seed = (XFLOAT) (op.highres_Xi2_img[img_id] / 2.);
+			AccUtilities::add<XFLOAT>(
+				BLOCK_SIZE,
+				m.allWeights.getStream(),
+				(XFLOAT*)~m.allWeights,
+				m.seed,
+				m.allWeights.getSize()
+			);
+		}
 	}
 
 	// class offsets and pending coarse kernels
@@ -851,11 +859,13 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 		Workspace ws;
 		if (ok)
 		{
-			const bool rescore = rescoreOn() != 0;
+			// A9: CC batches use their own combine, no rescoring, FP32 unless RELION_A9_CC_TF32=1
+			const bool cc = ccIteration(baseMLO);
+			const bool rescore = rescoreOn() != 0 && !cc;
 			const int cap = rescoreCap();
 			// A0: TF32 cross term needs the exact rescoring window; speed policy on the previous TF32 batch (see ThreadState)
-			int tf = (rescore && a0Tf32() && B <= kA0MaxB) ? 1 : 0;
-			if (tf)
+			int tf = cc ? (a9CcTf32() ? 1 : 0) : ((rescore && a0Tf32() && B <= kA0MaxB) ? 1 : 0);
+			if (tf && rescore)
 			{
 				if (ts->a0_pendingB > 0)
 				{
@@ -905,7 +915,8 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 					const float2 *img_t = reinterpret_cast<const float2 *>(scr);
 					const XFLOAT *fp = scr + 2 * (size_t)T * P + 2 * (size_t)P;
 					build_rhs_kernel<<<(unsigned)((Pk + 127) / 128), 128, 0, st>>>(img_t, fp, pe->idx, d_rhs, d_w, (int)T, (int)Pk, b);
-					image_norm_kernel<<<T, 256, 0, st>>>(img_t, d_I, (int)T, (int)P, b);
+					if (!cc)
+						image_norm_kernel<<<T, 256, 0, st>>>(img_t, d_I, (int)T, (int)P, b);
 				}
 				LAUNCH_HANDLE_ERROR(cudaGetLastError());
 				// A7 slice 1: same two GEMMs; a shape-tuned cuBLASLt kernel with bitwise-identical output may replace
@@ -966,7 +977,10 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 					{
 						Member &m = *batch[b];
 						XFLOAT *out = &(~m.allWeights)[m.classPos[c]];
-						combine_kernel<<<grid, 256, 0, st>>>(d_X, d_R, d_I, out, (int)O, (int)T, B, b, (int)P, m.seed, d_u, tf);
+						if (cc)
+							combine_cc_kernel<<<grid, 256, 0, st>>>(d_X, d_R, out, (int)O, (int)T, B, b, (XFLOAT)D2C_BLOCK_SIZE_REF3D);
+						else
+							combine_kernel<<<grid, 256, 0, st>>>(d_X, d_R, d_I, out, (int)O, (int)T, B, b, (int)P, m.seed, d_u, tf);
 						if (rescore)
 						{
 							const XFLOAT *scr = ~m.d2c_scratch + m.d2c_per_class * (size_t)(c - m.sp.iclass_min);
@@ -982,7 +996,12 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 						m.pending[c] = 0;
 						m.usedGemm = true;
 					}
-					if (tf)
+					if (cc)
+					{
+						stats().a9_cc_groups++;
+						if (tf) stats().a9_cc_tf32++;
+					}
+					if (tf && rescore)
 					{
 						HANDLE_ERROR(cudaMemcpyAsync(ts->a0_hcnt, d_cnt, sizeof(unsigned int) * B, cudaMemcpyDeviceToHost, st));
 						HANDLE_ERROR(cudaEventRecord(ts->a0_ev, st));
@@ -1122,8 +1141,7 @@ template <class MlClass>
 inline bool blockEligible(MlClass *inst)
 {
 	MlOptimiser *b = inst->baseMLO;
-	const bool do_CC = (b->iter == 1 && b->do_firstiter_cc) || b->do_always_cc;
-	return !do_CC && b->mymodel.nr_bodies == 1 && inst->refIs3D && !inst->dataIs3D && b->mymodel.data_dim == 2 &&
+	return (!ccIteration(b) || a9CcBatch()) && b->mymodel.nr_bodies == 1 && inst->refIs3D && !inst->dataIs3D && b->mymodel.data_dim == 2 &&
 			b->mymodel.orientational_prior_mode == NOPRIOR && !b->mydata.is_tomo && !b->do_helical_refine &&
 			!b->do_skip_align && !b->do_skip_rotate && !b->do_only_sample_tilt &&
 			d2c_tiled::impl() == 1 && !d2c_tiled::dbgMode() && !d2c_tiled::checkMode();

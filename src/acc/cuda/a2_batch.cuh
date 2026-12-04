@@ -72,6 +72,14 @@ inline int a0Tf32()      { static const int v = envInt("RELION_A0_TF32", 1); ret
 inline int a0FallbackBatches() { static const int v = envInt("RELION_A0_FALLBACK_BATCHES", 16); return v; }
 constexpr int kA0MaxB = 256;
 inline float a0Window()  { static const float v = (float)envDouble("RELION_A0_WINDOW", 30.0); return v; }
+// A9 (default on; RELION_A9_CC_BATCH=0 = production per-particle CC kernel): --firstiter_cc / --always_cc iterations are
+// scored by the batched GEMMs. cuda_kernel_diff2_CC_coarse accumulates s_weight = sum c (ref . img_t) and
+// s_norm = sum c |ref|^2 (c = corr_img, which buildCorrImage sets to CTF^2/Xi2 for CC); the direct-form prep stores
+// sqrt(c/2), so the GEMMs give X = s_weight/2 and R = s_norm/2, and the score is -(2X) / (block_sz * sqrt(2R)) with
+// block_sz = D2C_BLOCK_SIZE_REF3D, added to allWeights = 0 (no Xi2 seed, no rescoring: CC has no likelihood bound).
+inline int a9CcBatch()   { static const int v = envInt("RELION_A9_CC_BATCH", 1); return v; }
+// Diagnostic arm: TF32 cross term for the CC GEMM (default 0 = FP32 GEMM, the exact CC sums up to association order).
+inline int a9CcTf32()    { static const int v = envInt("RELION_A9_CC_TF32", 0); return v; }
 inline int rescoreCap()  { static const int v = envInt("RELION_A2_RESCORE_CAP", 16384); return v > 0 ? v : 16384; }
 // Orientations per projection-build launch (1D grid; tests use small values to exercise the chunking)
 inline int projChunk()   { static const int v = envInt("RELION_A2_PROJ_CHUNK", 16384); return v > 0 ? v : 16384; }
@@ -99,9 +107,12 @@ struct Stats
 	std::atomic<unsigned long long> class_slices_gemm{0}, class_slices_v3{0}, members_multiclass{0}, members_total{0};
 	std::atomic<unsigned long long> rescore_entries_total{0}, rescore_entries{0}, rescore_overflow{0}, rescore_negative{0};
 	std::atomic<unsigned long long> a0_tf32_gemms{0}, a0_fp32_policy{0}, a0_overflow_switches{0};
+	std::atomic<unsigned long long> a9_cc_groups{0}, a9_cc_tf32{0};
 	~Stats()
 	{
 		if (batchSize() <= 1) return;
+		if (a9_cc_groups > 0)
+			std::fprintf(stderr, "A9_CC groups=%llu tf32_groups=%llu\n", (unsigned long long)a9_cc_groups, (unsigned long long)a9_cc_tf32);
 		if (a0_tf32_gemms > 0)
 			std::fprintf(stderr, "A0_TF32 gemms=%llu fp32_by_policy=%llu overflow_switches=%llu window=%.1f\n", (unsigned long long)a0_tf32_gemms,
 			             (unsigned long long)a0_fp32_policy, (unsigned long long)a0_overflow_switches, a0Window());
@@ -369,6 +380,19 @@ __global__ void combine_kernel(const XFLOAT *__restrict__ X, const XFLOAT *__res
 // Select entries that may compete with the minimum: value - bound <= min(value + bound) + window, or value < seed
 // (negative expanded remainder, also NaN). cnt[b] counts all selected entries (may exceed cap: then the rescoring
 // kernel rescores the whole slice).
+// A9: CC score of member b, out[o*T+t] += -(2X) / (block_sz * sqrt(2R)), the arithmetic of cuda_kernel_diff2_CC_coarse
+// (s_weight = 2X, s_norm = 2R; see a9CcBatch()). out holds 0 on entry (CC allWeights carry no seed).
+__global__ void combine_cc_kernel(const XFLOAT *__restrict__ X, const XFLOAT *__restrict__ R, XFLOAT *__restrict__ out,
+		int O, int T, int B, int b, XFLOAT block_sz)
+{
+	const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+	if (i >= (size_t)O * T) return;
+	const int o = (int)(i / T), t = (int)(i % T);
+	const size_t N = (size_t)T * B;
+	const XFLOAT s_weight = 2.f * X[(size_t)o * N + (size_t)b * T + t];
+	const XFLOAT s_norm = 2.f * R[(size_t)o * B + b];
+	out[i] += - (s_weight / (block_sz * sqrtf(s_norm)));
+}
 __global__ void rescore_select_kernel(const XFLOAT *__restrict__ R, const XFLOAT *__restrict__ inorm, const XFLOAT *__restrict__ out,
 		int O, int T, int B, int b, int P, XFLOAT seed, float window, const unsigned int *__restrict__ ubound,
 		unsigned int *__restrict__ cnt, unsigned int *__restrict__ list, int cap, unsigned long long *__restrict__ dstats, int tf)

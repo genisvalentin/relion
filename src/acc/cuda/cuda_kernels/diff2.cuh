@@ -395,11 +395,10 @@ __global__ void cuda_kernel_diff2_fine_pre(
 	__shared__ XFLOAT s_outs[chunk_sz];
 	{
 		unsigned trans_num  = (unsigned)d_job_num[bid];
-		// per-thread partial sums in registers (same additions in the same order as the shared-memory version)
-		XFLOAT acc[chunk_sz];
-#pragma unroll
-		for (int itrans=0; itrans<chunk_sz; itrans++)
-			acc[itrans] = (XFLOAT)0.0;
+		for (int itrans=0; itrans<trans_num; itrans++)
+		{
+			s[itrans*block_sz+tid] = (XFLOAT)0.0;
+		}
 		unsigned long int ix = d_rot_idx[d_job_idx[bid]];
 		unsigned long int iy;
 		const unsigned long iy0 = d_trans_idx[d_job_idx[bid]];
@@ -429,29 +428,20 @@ __global__ void cuda_kernel_diff2_fine_pre(
 					__ldg(&g_eulers[ix*9+6]), __ldg(&g_eulers[ix*9+7]),
 					ref_real, ref_imag);
 
-				const XFLOAT corr = __ldg(&g_corr_img[pixel]);
-#pragma unroll
-				for (int itrans=0; itrans<chunk_sz; itrans++)
+				for (int itrans=0; itrans<trans_num; itrans++)
 				{
-					if (itrans < trans_num)
-					{
-						iy = iy0 + itrans;
-						const size_t o = 2 * ((size_t)iy * image_size + pixel);
-						shifted_real = __ldg(&g_shifted[o]);
-						shifted_imag = __ldg(&g_shifted[o + 1]);
+					iy = iy0 + itrans;
+					const size_t o = 2 * ((size_t)iy * image_size + pixel);
+					shifted_real = __ldg(&g_shifted[o]);
+					shifted_imag = __ldg(&g_shifted[o + 1]);
 
-						diff_real =  ref_real - shifted_real;
-						diff_imag =  ref_imag - shifted_imag;
-						acc[itrans] += (diff_real * diff_real + diff_imag * diff_imag) * (XFLOAT)0.5 * corr;
-					}
+					diff_real =  ref_real - shifted_real;
+					diff_imag =  ref_imag - shifted_imag;
+					s[itrans*block_sz + tid] += (diff_real * diff_real + diff_imag * diff_imag) * (XFLOAT)0.5 * __ldg(&g_corr_img[pixel]);
 				}
 			}
+			__syncthreads();
 		}
-#pragma unroll
-		for (int itrans=0; itrans<chunk_sz; itrans++)
-			if (itrans < trans_num)
-				s[itrans*block_sz+tid] = acc[itrans];
-		__syncthreads();
 		for(int j=(block_sz/2); j>0; j/=2)
 		{
 			if(tid<j)

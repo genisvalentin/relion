@@ -380,7 +380,10 @@ __global__ void cuda_kernel_diff2_fine_pre(
 		unsigned long *d_rot_idx,
 		unsigned long *d_trans_idx,
 		unsigned long *d_job_idx,
-		unsigned long *d_job_num
+		unsigned long *d_job_num,
+		XFLOAT *g_proj,          // PC1: projection cache [orientation][pixel][re,im] or nullptr
+		unsigned *g_stamp,
+		unsigned stamp_cur
 		)
 {
 	unsigned long bid = blockIdx.x;
@@ -403,6 +406,8 @@ __global__ void cuda_kernel_diff2_fine_pre(
 		unsigned long int iy;
 		const unsigned long iy0 = d_trans_idx[d_job_idx[bid]];
 		unsigned pass_num(ceilfracf(image_size,block_sz));
+		if (g_proj != nullptr && tid == 0)
+			g_stamp[ix] = stamp_cur;   // read by wavg later on the same stream
 
 		for (unsigned pass = 0; pass < pass_num; pass++)
 		{
@@ -427,6 +432,12 @@ __global__ void cuda_kernel_diff2_fine_pre(
 					__ldg(&g_eulers[ix*9+3]), __ldg(&g_eulers[ix*9+4]),
 					__ldg(&g_eulers[ix*9+6]), __ldg(&g_eulers[ix*9+7]),
 					ref_real, ref_imag);
+				if (g_proj != nullptr)
+				{
+					const size_t po = 2 * ((size_t)ix * image_size + pixel);
+					g_proj[po] = ref_real;
+					g_proj[po + 1] = ref_imag;
+				}
 
 				for (int itrans=0; itrans<trans_num; itrans++)
 				{

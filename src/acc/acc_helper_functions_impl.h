@@ -2037,7 +2037,8 @@ void runDiff2KernelFine(
 			else if(projector.mdlZ!=0 && shifted != nullptr)
 				cuda_kernel_diff2_fine_pre<D2F_BLOCK_SIZE_REF3D,D2F_CHUNK_REF3D><<<block_dim,D2F_BLOCK_SIZE_REF3D,0,stream>>>(
 					eulers, shifted, projector, corr_img, diff2s, (unsigned)image_size,
-					(XFLOAT)(op.highres_Xi2_img[img_id] / 2.), rot_idx, trans_idx, job_idx, job_num);
+					(XFLOAT)(op.highres_Xi2_img[img_id] / 2.), rot_idx, trans_idx, job_idx, job_num,
+					pc1().armed ? pc1().proj : (XFLOAT *)nullptr, pc1().stamp, pc1().cur);
 #endif
 			else if(projector.mdlZ!=0)
 				AccUtilities::diff2_fine<true,false,D2F_BLOCK_SIZE_REF3D,D2F_CHUNK_REF3D>(

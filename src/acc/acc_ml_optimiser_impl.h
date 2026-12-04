@@ -1918,6 +1918,17 @@ void getAllSquaredDifferencesFine(
 				IndexedDataArray thisClassFinePassWeights(FinePassWeights,FPCMasks[iclass]);
 
 				CTIC(accMLO->timer,"Diff2CALL");
+#ifdef _CUDA_ENABLED
+				// PC1: let wavg reuse this fine pass's projections (single class, single image)
+				pc1().armed = false;
+				if (use_fd1 && pc1Enabled() && sp.iclass_min == sp.iclass_max && sp.nr_images == 1)
+					pc1Arm(orientation_num, image_size, accMLO->classStreams[iclass]);
+				if (pc1().armed && pc1Check() && pc1().d_mism == nullptr)
+				{
+					HANDLE_ERROR(cudaMalloc((void **)&pc1().d_mism, sizeof(unsigned long long)));
+					HANDLE_ERROR(cudaMemset(pc1().d_mism, 0, sizeof(unsigned long long)));
+				}
+#endif
 
 				runDiff2KernelFine(
 						projKernel,

@@ -183,7 +183,11 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_wavg_tiled(
 		unsigned long translation_num,
 		XFLOAT weight_norm,
 		XFLOAT significant_weight,
-		XFLOAT part_scale)
+		XFLOAT part_scale,
+		const XFLOAT * __restrict__ g_proj = nullptr,   // PC1 projection cache (see pc1_cache.h) or nullptr
+		const unsigned * __restrict__ g_stamp = nullptr,
+		unsigned stamp_cur = 0,
+		unsigned long long *g_pc1_mismatch = nullptr)
 {
 	extern __shared__ XFLOAT wavg_tiled_smem[];
 	XFLOAT *s_w  = wavg_tiled_smem;
@@ -246,6 +250,15 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_wavg_tiled(
 	}
 
 	XFLOAT ref_real, ref_imag;
+	const bool cached = REF3D && g_proj != nullptr && g_stamp[bid] == stamp_cur;
+	if (cached && g_pc1_mismatch == nullptr)
+	{
+		const size_t po = 2 * ((size_t)bid * image_size + pixel);
+		ref_real = g_proj[po];
+		ref_imag = g_proj[po + 1];
+	}
+	else
+	{
 	if(REF3D)
 		projector.project3Dmodel(
 			x,y,
@@ -259,6 +272,13 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_wavg_tiled(
 			s_eulers[0], s_eulers[1],
 			s_eulers[3], s_eulers[4],
 			ref_real, ref_imag);
+	if (cached)
+	{
+		const size_t po = 2 * ((size_t)bid * image_size + pixel);
+		if (g_proj[po] != ref_real || g_proj[po + 1] != ref_imag)
+			atomicAdd(g_pc1_mismatch, 1ull);
+	}
+	}
 
 	if (REFCTF)
 	{

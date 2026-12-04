@@ -7,6 +7,7 @@
 #ifdef _CUDA_ENABLED
 #include "src/acc/cuda/cuda_kernels/helper.cuh"
 #include "src/acc/cuda/cuda_kernels/wavg.cuh"
+#include "src/acc/cuda/pc1_cache.h"
 #include "src/acc/cuda/cuda_kernels/diff2.cuh"
 #include "src/acc/cuda/cuda_fft.h"
 using deviceStream_t = cudaStream_t;
@@ -994,6 +995,9 @@ void kernel_wavg(
 		if (orientation_num == 0)
 			return;
 		dim3 grid((image_size + WAVG_TILED_BLOCK_SIZE - 1) / WAVG_TILED_BLOCK_SIZE, orientation_num);
+		// PC1: fine-pass projections of this particle (armed by the fine pass on this thread, same class stream)
+		PC1Ctx &pc = pc1();
+		const bool pc_use = REF3D && pc.armed && pc.image_size == image_size && pc.norient == orientation_num;
 		cuda_kernel_wavg_tiled<REFCTF,REF3D,WAVG_TILED_BLOCK_SIZE><<<grid,WAVG_TILED_BLOCK_SIZE,3*translation_num*sizeof(XFLOAT),stream>>>(
 			g_eulers,
 			projector,
@@ -1010,7 +1014,18 @@ void kernel_wavg(
 			translation_num,
 			weight_norm,
 			significant_weight,
-			part_scale);
+			part_scale,
+			pc_use ? pc.proj : nullptr, pc_use ? pc.stamp : nullptr, pc.cur, pc_use && pc1Check() ? pc.d_mism : nullptr);
+		if (REF3D)
+			(pc_use ? pc1Stats().wavg_used : pc1Stats().wavg_skipped)++;
+		if (pc_use && pc1Check())
+		{
+			unsigned long long h = 0;
+			cudaMemcpyAsync(&h, pc.d_mism, sizeof(h), cudaMemcpyDeviceToHost, stream);
+			cudaMemsetAsync(pc.d_mism, 0, sizeof(h), stream);
+			cudaStreamSynchronize(stream);
+			pc1Stats().mismatches += h;
+		}
 		return;
 	}
 //We only want as many blocks as there are chunks of orientations to be treated

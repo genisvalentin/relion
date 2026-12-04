@@ -1083,8 +1083,8 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_backproject3D_tiled(
  * float atomics per particle). Consecutive fine orientations (oversampled children of one coarse orientation)
  * differ by about one fine step, so for most pixels they land in the same 2x2x2 voxel cell. Here each block takes
  * BP8_THREADS consecutive pixels and loops over ALL significant orientations of the particle in order; a thread keeps
- * the eight corner sums of its current voxel cell in registers and only scatters them (warp-aggregated as in BB7) when
- * the cell changes, and at the end. Per (orientation, pixel) the weighted sum over the significant translations, the
+ * the eight corner sums of its two most recent voxel cells in registers and only scatters a cell when a third one
+ * displaces it, and at the end. Per (orientation, pixel) the weighted sum over the significant translations, the
  * radius test, the Fweight > 0 test and the trilinear weights use the same expressions and order as the tiled kernel;
  * only the association of the per-voxel float additions changes (as with any atomic order).
  *
@@ -1093,8 +1093,15 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_backproject3D_tiled(
  */
 #define BP8_THREADS 128
 #define BP8_CAP_PAIRS 512
+#define BP8_MAX_ROUND_ORI 128
+// Two held voxel cells per pixel: consecutive fine orientations often alternate between two cells (psi children).
+#ifndef BP8_ONE_CELL
+#define BP8_TWO_CELLS
+#endif
 
-__device__ __forceinline__ void bp8_scatter_cell(bool valid, unsigned lane, unsigned i000, unsigned mdl_x, unsigned mdl_xy,
+// Add the eight corner sums of one voxel cell to the volumes. (Warp aggregation as in BB7 does not pay here: after
+// run merging, lanes rarely share a voxel, and the match/shuffle traffic made the kernel slower on captured input.)
+__device__ __forceinline__ void bp8_scatter_cell(unsigned i000, unsigned mdl_x, unsigned mdl_xy,
 		const XFLOAT *acc_r, const XFLOAT *acc_i, const XFLOAT *acc_w, XFLOAT *g_r, XFLOAT *g_i, XFLOAT *g_w)
 {
 	const unsigned i010 = i000 + mdl_x, i100 = i000 + mdl_xy, i110 = i100 + mdl_x;
@@ -1102,25 +1109,9 @@ __device__ __forceinline__ void bp8_scatter_cell(bool valid, unsigned lane, unsi
 #pragma unroll
 	for (int k = 0; k < 8; k++)
 	{
-		const unsigned key = valid ? idx[k] : (0xffffffffu - lane);   // invalid lanes: unique keys, no atomics
-		const unsigned m = __match_any_sync(0xffffffffu, key);
-		if (!valid)
-			continue;
-		const int leader = __ffs(m) - 1;
-		XFLOAT sr = (XFLOAT)0.0, si = (XFLOAT)0.0, sw = (XFLOAT)0.0;
-		for (unsigned mm = m; mm; mm &= mm - 1)
-		{
-			const int l = __ffs(mm) - 1;
-			sr += __shfl_sync(m, acc_r[k], l);
-			si += __shfl_sync(m, acc_i[k], l);
-			sw += __shfl_sync(m, acc_w[k], l);
-		}
-		if ((int)lane == leader)
-		{
-			cuda_atomic_add(&g_r[key], sr);
-			cuda_atomic_add(&g_i[key], si);
-			cuda_atomic_add(&g_w[key], sw);
-		}
+		cuda_atomic_add(&g_r[idx[k]], acc_r[k]);
+		cuda_atomic_add(&g_i[idx[k]], acc_i[k]);
+		cuda_atomic_add(&g_w[idx[k]], acc_w[k]);
 	}
 }
 
@@ -1153,6 +1144,7 @@ __global__ void __launch_bounds__(BP8_THREADS) cuda_kernel_backproject3D_bp8(
 {
 	__shared__ XFLOAT s_pw[BP8_CAP_PAIRS], s_ptx[BP8_CAP_PAIRS], s_pty[BP8_CAP_PAIRS];
 	__shared__ unsigned s_po[BP8_CAP_PAIRS];
+	__shared__ XFLOAT s_eul[BP8_MAX_ROUND_ORI * 6];
 	__shared__ unsigned s_wc[BP8_THREADS / 32];
 	__shared__ unsigned s_n;
 
@@ -1188,14 +1180,30 @@ __global__ void __launch_bounds__(BP8_THREADS) cuda_kernel_backproject3D_bp8(
 	XFLOAT acc_r[8], acc_i[8], acc_w[8];
 #pragma unroll
 	for (int k = 0; k < 8; k++) { acc_r[k] = 0.; acc_i[k] = 0.; acc_w[k] = 0.; }
+#ifdef BP8_TWO_CELLS
+	bool have2 = false;
+	unsigned cur2 = 0;
+	XFLOAT acc2_r[8], acc2_i[8], acc2_w[8];
+#pragma unroll
+	for (int k = 0; k < 8; k++) { acc2_r[k] = 0.; acc2_i[k] = 0.; acc2_w[k] = 0.; }
+#endif
 
+	// blockIdx.y selects a contiguous orientation range (more blocks for small images; merging restarts per range)
+	const unsigned ori_begin = (unsigned)(((unsigned long long)orientation_num * blockIdx.y) / gridDim.y);
+	const unsigned ori_end   = (unsigned)(((unsigned long long)orientation_num * (blockIdx.y + 1)) / gridDim.y);
 	unsigned round_ori = BP8_CAP_PAIRS / translation_num;
 	if (round_ori < 1) round_ori = 1;
-	for (unsigned o0 = 0; o0 < orientation_num; o0 += round_ori)
+	if (round_ori > BP8_MAX_ROUND_ORI) round_ori = BP8_MAX_ROUND_ORI;
+	for (unsigned o0 = ori_begin; o0 < ori_end; o0 += round_ori)
 	{
-		const unsigned o1 = min(orientation_num, o0 + round_ori);
+		const unsigned o1 = min(ori_end, o0 + round_ori);
 		const unsigned nflat = (o1 - o0) * translation_num;
 		if (tid == 0) s_n = 0;
+		for (unsigned e = tid; e < (o1 - o0) * 6; e += BP8_THREADS)
+		{
+			const unsigned oo = e / 6, c = e % 6;
+			s_eul[e] = g_eulers[(size_t)(o0 + oo) * 9 + (c < 2 ? c : (c < 4 ? c + 1 : c + 2))];   // 0,1,3,4,6,7
+		}
 		__syncthreads();
 		// Ordered block-wide compaction of the significant (orientation, translation) pairs of this round
 		for (unsigned f0 = 0; f0 < nflat; f0 += BP8_THREADS)
@@ -1220,7 +1228,7 @@ __global__ void __launch_bounds__(BP8_THREADS) cuda_kernel_backproject3D_bp8(
 				s_pw [pos] = w / weight_norm;
 				s_ptx[pos] = g_trans_x[itrans];
 				s_pty[pos] = g_trans_y[itrans];
-				s_po [pos] = o0 + f / translation_num;
+				s_po [pos] = f / translation_num;      // orientation relative to o0
 			}
 			__syncthreads();
 			if (tid == 0) { unsigned t = 0; for (unsigned ww = 0; ww < BP8_THREADS / 32; ww++) t += s_wc[ww]; s_n += t; }
@@ -1241,9 +1249,9 @@ __global__ void __launch_bounds__(BP8_THREADS) cuda_kernel_backproject3D_bp8(
 			XFLOAT d_r = 0., d_i = 0., d_w = 0., fx = 0., fy = 0., fz = 0.;
 			if (maybe_inside)
 			{
-				const XFLOAT e0 = __ldg(&g_eulers[(size_t)o*9+0]), e1 = __ldg(&g_eulers[(size_t)o*9+1]);
-				const XFLOAT e3 = __ldg(&g_eulers[(size_t)o*9+3]), e4 = __ldg(&g_eulers[(size_t)o*9+4]);
-				const XFLOAT e6 = __ldg(&g_eulers[(size_t)o*9+6]), e7 = __ldg(&g_eulers[(size_t)o*9+7]);
+				const XFLOAT e0 = s_eul[o*6+0], e1 = s_eul[o*6+1];
+				const XFLOAT e3 = s_eul[o*6+2], e4 = s_eul[o*6+3];
+				const XFLOAT e6 = s_eul[o*6+4], e7 = s_eul[o*6+5];
 				XFLOAT xp = (e0 * x + e1 * y ) * padding_factor;
 				XFLOAT yp = (e3 * x + e4 * y ) * padding_factor;
 				XFLOAT zp = (e6 * x + e7 * y ) * padding_factor;
@@ -1283,31 +1291,51 @@ __global__ void __launch_bounds__(BP8_THREADS) cuda_kernel_backproject3D_bp8(
 					}
 				}
 			}
-			// Scatter the held cell where this orientation moves to another cell (warp-uniform call)
-			const bool flush = have && contrib && base != cur;
-			if (__any_sync(0xffffffffu, flush))
-			{
-				bp8_scatter_cell(flush, lane, cur, mdl_x, mdl_xy, acc_r, acc_i, acc_w, g_model_real, g_model_imag, g_model_weight);
-				if (flush)
-				{
-#pragma unroll
-					for (int k = 0; k < 8; k++) { acc_r[k] = 0.; acc_i[k] = 0.; acc_w[k] = 0.; }
-				}
-			}
 			if (contrib)
 			{
 				const XFLOAT mfx = (XFLOAT)1.0 - fx, mfy = (XFLOAT)1.0 - fy, mfz = (XFLOAT)1.0 - fz;
 				const XFLOAT dd[8] = { mfz * mfy * mfx, mfz * mfy * fx, mfz * fy * mfx, mfz * fy * fx,
 				                        fz * mfy * mfx,  fz * mfy * fx,  fz * fy * mfx,  fz * fy * fx };
+#ifdef BP8_TWO_CELLS
+				if (have2 && base == cur2 && base != cur)
+				{
+#pragma unroll
+					for (int k = 0; k < 8; k++) { acc2_r[k] += dd[k] * d_r; acc2_i[k] += dd[k] * d_i; acc2_w[k] += dd[k] * d_w; }
+				}
+				else
+				{
+					if (have && base != cur)
+					{
+						// current cell becomes the second one; the old second one is scattered
+						if (have2) bp8_scatter_cell(cur2, mdl_x, mdl_xy, acc2_r, acc2_i, acc2_w, g_model_real, g_model_imag, g_model_weight);
+#pragma unroll
+						for (int k = 0; k < 8; k++) { acc2_r[k] = acc_r[k]; acc2_i[k] = acc_i[k]; acc2_w[k] = acc_w[k]; acc_r[k] = 0.; acc_i[k] = 0.; acc_w[k] = 0.; }
+						cur2 = cur; have2 = true;
+					}
+#pragma unroll
+					for (int k = 0; k < 8; k++) { acc_r[k] += dd[k] * d_r; acc_i[k] += dd[k] * d_i; acc_w[k] += dd[k] * d_w; }
+					cur = base; have = true;
+				}
+#else
+				if (have && base != cur)
+				{
+					bp8_scatter_cell(cur, mdl_x, mdl_xy, acc_r, acc_i, acc_w, g_model_real, g_model_imag, g_model_weight);
+#pragma unroll
+					for (int k = 0; k < 8; k++) { acc_r[k] = 0.; acc_i[k] = 0.; acc_w[k] = 0.; }
+				}
 #pragma unroll
 				for (int k = 0; k < 8; k++) { acc_r[k] += dd[k] * d_r; acc_i[k] += dd[k] * d_i; acc_w[k] += dd[k] * d_w; }
 				cur = base; have = true;
+#endif
 			}
 			i = i_end;
 		}
 		__syncthreads();   // all lanes done with this round's pairs before they are overwritten
 	}
-	bp8_scatter_cell(have, lane, cur, mdl_x, mdl_xy, acc_r, acc_i, acc_w, g_model_real, g_model_imag, g_model_weight);
+	if (have) bp8_scatter_cell(cur, mdl_x, mdl_xy, acc_r, acc_i, acc_w, g_model_real, g_model_imag, g_model_weight);
+#ifdef BP8_TWO_CELLS
+	if (have2) bp8_scatter_cell(cur2, mdl_x, mdl_xy, acc2_r, acc2_i, acc2_w, g_model_real, g_model_imag, g_model_weight);
+#endif
 }
 
 #endif /* CUDA_PB_KERNELS_CUH_ */

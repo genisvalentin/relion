@@ -32,9 +32,9 @@ int main(int argc, char **argv)
 			v[a][0], v[a][1], v[a][2], max_r2, sc[2], img_x, img_y, np, mdl_x, mdl_y, initY, initZ);
 		else cuda_kernel_backproject3D_tiled<false, 128, true><<<grid, 128, 3 * T * 4>>>(re, im, tx, ty, w, mis, ctf, T, sc[0], sc[1], eu,
 			v[a][0], v[a][1], v[a][2], max_r2, sc[2], img_x, img_y, np, mdl_x, mdl_y, initY, initZ);
-	if (prem) cuda_kernel_backproject3D_bp8<true><<<(np + BP8_THREADS - 1) / BP8_THREADS, BP8_THREADS>>>(re, im, tx, ty, w, mis, ctf, T, O, sc[0], sc[1], eu,
+	if (prem) cuda_kernel_backproject3D_bp8<true><<<dim3((np + BP8_THREADS - 1) / BP8_THREADS, argc > 2 ? atoi(argv[2]) : 1), BP8_THREADS>>>(re, im, tx, ty, w, mis, ctf, T, O, sc[0], sc[1], eu,
 		v[2][0], v[2][1], v[2][2], max_r2, sc[2], img_x, img_y, np, mdl_x, mdl_y, initY, initZ);
-	else cuda_kernel_backproject3D_bp8<false><<<(np + BP8_THREADS - 1) / BP8_THREADS, BP8_THREADS>>>(re, im, tx, ty, w, mis, ctf, T, O, sc[0], sc[1], eu,
+	else cuda_kernel_backproject3D_bp8<false><<<dim3((np + BP8_THREADS - 1) / BP8_THREADS, argc > 2 ? atoi(argv[2]) : 1), BP8_THREADS>>>(re, im, tx, ty, w, mis, ctf, T, O, sc[0], sc[1], eu,
 		v[2][0], v[2][1], v[2][2], max_r2, sc[2], img_x, img_y, np, mdl_x, mdl_y, initY, initZ);
 	printf("sync: %s\n", cudaGetErrorString(cudaDeviceSynchronize()));
 	const char *nm[3] = {"real", "imag", "weight"};

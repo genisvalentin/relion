@@ -1037,7 +1037,12 @@ void runBackProjectKernel(
 									std::fprintf(stderr, " BP8 dump written: %s\n", dumpf);
 								}
 							}
-							const unsigned nblk = (imgX*imgY + BP8_THREADS - 1) / BP8_THREADS;
+							// enough blocks to fill the GPU for small images: split the orientations into up to 4 ranges
+							static const int bp8_split_env = std::getenv("RELION_BP8_SPLIT") ? atoi(std::getenv("RELION_BP8_SPLIT")) : 0;
+							const unsigned npxb = (imgX*imgY + BP8_THREADS - 1) / BP8_THREADS;
+							unsigned ny = bp8_split_env > 0 ? (unsigned)bp8_split_env : (unsigned)std::max(1ul, std::min(4ul, (600ul + npxb - 1) / npxb));
+							if (ny > imageCount) ny = std::max(1ul, imageCount);
+							const dim3 nblk(npxb, ny);
 							if(ctf_premultiplied)
 								cuda_kernel_backproject3D_bp8<true><<<nblk,BP8_THREADS,0,optStream>>>(
 									d_img_real, d_img_imag, trans_x, trans_y,

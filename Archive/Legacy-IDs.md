@@ -14,6 +14,7 @@ One canonical target per historical ID. Some umbrella IDs have additional succes
 | `A6-BIN` | [[A6-BIN]] |
 | `A7` | [[A7]] |
 | `A8` | [[A8]] |
+| `A9` | [[A9]] |
 | `B0` | [[B0]] |
 | `B1` | [[B1]] |
 | `B2` | [[B2]] |

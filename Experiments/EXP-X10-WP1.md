@@ -2,7 +2,7 @@
 type: "experiment"
 id: "EXP-X10-WP1"
 title: "X10 work packages, round 1: H8 lazy reclaim, I38-S1 packed fetch, H7-S1 async BP, H9 int32 BP replay, MPS bound"
-issues: ["[[H7]]", "[[H8]]", "[[H9]]", "[[I38]]", "[[I22]]"]
+issues: ["[[H7]]", "[[H8]]", "[[H9]]", "[[I38]]", "[[I22]]", "[[I49]]", "[[A9]]"]
 kind: "comparison"
 test_layer: "L3"
 fixture_id: "FIX-BG-L3"
@@ -18,7 +18,7 @@ artifact_paths: ["runs/X10/wp"]
 
 # X10 work packages, round 1
 
-**Issues:** [[H8]] · [[I38]] · [[H7]] · [[H9]] · [[I22]]. Follows [[EXP-X10-PROFILE]]; plan and ranking in [[02-Roadmap#Path to 10× — X10 audit (2026-12-04)]].
+**Issues:** [[H8]] · [[I38]] · [[H7]] · [[H9]] · [[I22]] · [[I49]] · [[A9]]. Follows [[EXP-X10-PROFILE]]; plan and ranking in [[02-Roadmap#Path to 10× — X10 audit (2026-12-04)]].
 
 ## Plan (predeclared per issue)
 
@@ -35,7 +35,7 @@ One variable per arm, each behind an env switch in a diagnostic build of `opt/in
 ## Run receipts
 
 - GPU RTX 2000 Ada Laptop (sm_89, driver 595.99.02), CUDA 13.2.86, AC power, n3/j4, pad 1; host load in each `run.log` (`gpu_lock.sh` line). Builds via `runs/X10/wp/build_wp.sh` (same recipe as `builds/INTB`/`BP8`): `builds/H8` @ `31f3b35f` (refine_mpi sha256 `2442716c…`), `builds/I38S1` @ `99538650` (`51427550…`), `builds/H7S1` @ `17447415` (`d8a9d241…`), base `builds/BP8` @ `a2456f26`. H9 harness `tests/h9_replay.cu` (`wp/H9-fix` @ `b63b282c`) built by `runs/X10/wp/h9_build.sh` with BP8's nvcc flags (binary sha256 `804a233c…`).
-- Scripts and raw output: `runs/X10/wp/seq1.sh`–`seq3.sh` (+ `.out`), `h9_run.sh`, `compare_kern.py`; run dirs `runs/X10/wp/{h8,h7,i38,h9,l2}`. Maps deleted after scoring (`tools/clean_run.sh`); final half maps and `pp/` kept for the H8 runs.
+- Scripts and raw output: `runs/X10/wp/seq1.sh`–`seq6.sh` (+ `.out`), `h9_run.sh`, `compare_kern.py`; run dirs `runs/X10/wp/{h8,h7,i38,h9,l2}`. Maps deleted after scoring (`tools/clean_run.sh`); final half maps and `pp/` kept for the H8 runs.
 - **Session drift:** each session began right after a RELION build; walls fall monotonically over the first 4–6 runs (seq2: 141.3 → 130.3 s across arms). Only order-balanced comparisons (ABBA / ABCD-DCBA) are used below. Later sessions start with a discarded warm-up run.
 
 ## Results
@@ -110,8 +110,32 @@ All at the run-to-run floor; FSC never below 0.99 up to Nyquist; Δloglik ≤ 0.
 - **H7-S1:** no loop or wall gain; waits move. Not merged; branch kept for reuse after S3.
 - **H9:** rejected (0.99× / 0.37×, accuracy worse than BP8).
 - **Two-context cap:** MPS bound −20% on the host-bound loop. Re-ranks [[H7]] towards S3 (device-side weights/significance, ≤ 1 readback per particle) as the lead slice; [[I22]] graphs after S3.
-- Combined default path `opt/int4` (H8 + I38): qualification in session 5 below.
+- **Combined default path `opt/int4` (H8 + I38):** FIX-BG-L3 −3.4% wall (137.75 → 133.0 s), strict quality pass vs session base and pinned v1 baseline; TRPV5 order-6 iteration −6.5%, final iteration −5.5%. Qualified; listed as unreleased in [[06-Releases]].
+- **A9:** SGEMM batching gives nothing on TRPV5 it2; the CC kernel layout is the it1 bottleneck (redesign in [[A9]]).
+- **Allocator policy screen:** mechanism visible in the serial buckets, wall within noise; not adopted.
 
-## Combined default path
+### Combined default path `opt/int4` (H8 + I38-S1, both default on; seq5, `builds/INT4` @ `d297a0b1`)
 
-Pending (session 5, `runs/X10/wp/seq5.sh`).
+FIX-BG-L3, discarded warm-up then base `builds/BP8` / INT4 / INT4 / base:
+
+| arm | wall (s) | Δ |
+|---|---|---|
+| base v7 | 137.9 / 137.6 | — |
+| **opt/int4** | **132.9 / 133.1** | **−3.4%** (spread ±0.2 s in each arm) |
+
+Quality (`tools/postproc.sh`, `fsc_metrics.py --gate`): vs session base-2, int4 Δ0.143 −0.004 / −0.001 Å, Δ0.5 −0.0001 / +0.0008 Å (strict PASS; base-1 floor −0.002 / +0.001); vs the pinned `runs/L3/baseline_pad1`, int4 −0.003/−0.002 and −0.001/−0.001 Å (finer, strict PASS).
+
+[[FIX-TRPV5-50K]] replays (`runs/TRPV5P/replay.sh`, untraced, maps deleted): order-6 iteration (it18 from it017) base 127.3 / 122.6 s vs int4 116.7 / 116.9 s (**−6.5%**); final joined iteration (from it018) base 239.3 s vs int4 226.2 s (**−5.5%**, one pair). L2 parity of both changes: table above.
+
+### H8 design 3 / [[I49]] screen: glibc without arena trimming and without mmap (seq4, env only, base binary)
+
+`GLIBC_TUNABLES=glibc.malloc.mmap_max=0:trim_threshold=4 GiB:top_pad=256 MiB`, warm-up then ctl / mmap0 / mmap0 / ctl: wall 134.1 / 130.2 / 133.2 / 139.6 s; it-sum ctl 122.3 / 127.5 s vs mmap0 118.8 / 122.0 s (−3.6% on means, but ctl-2 is high in every segment and mmap0-2 ≈ ctl-1: within noise). The targeted serial buckets move consistently: `expectation_1` per call 0.24–0.27 → 0.17–0.21 s (≈ −25%), `maximization` ≈ −10% (TIMING tables in each `run.log`). The earlier `mmap_threshold=32 MiB` arm (seq2 tun-1/2) ran at the drifting end of its session and is not used. **Not adopted as a global allocator policy** (never returns memory to the OS; resource cost for every user without a gain above noise). Lead for [[I49]]: reuse the 256³ volume buffers across iterations in code.
+
+### [[A9]] step 1: A2 batching on TRPV5 iteration 2 (seq6, base binary, `--auto_iter_max 2`)
+
+| arm | it1 (CC) s | it2 (global order 2) s | wall s |
+|---|---|---|---|
+| A2 on (default) | 177.7 / 177.9 | 51.2 / 51.4 | 233.4 / 233.9 |
+| `RELION_A2_BATCH=0` | 177.3 | **49.0** | 231.0 |
+
+Batching does not speed up TRPV5's global iteration (0.95×), so the it1/it2 gap (≈ 126 s) is not missing batching. It is the CC kernel itself: `cuda_kernel_diff2_CC_coarse` is RELION's original layout (one block per orientation × translation, the projection recomputed for every translation) and takes 91.5 s of rank 1's kernel time in it1, while the tiled v3 coarse kernel serves the same order-2 search in it2. A9's stop rule (< 1.5×) applies to the SGEMM batching design; the redesign is recorded in [[A9]].

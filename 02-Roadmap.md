@@ -97,6 +97,8 @@ Overlap is accounted for in the model: H7 and H8 remove the same host allocation
 | [[H7]]-S1 async back-projection | stage wait −16%, loop flat: **waits move** | falsified; kept opt-in, unmerged |
 | MPS (diagnostic only, setup change) | one shared context: BG it3–17 **−20%**, wall −13…−16% | measures the two-context cap that only fewer sync points per particle (H7-S3/S4, then [[I22]]) can remove in code |
 | [[H9]] int32 tile BP | 0.99× (TRPV5), 0.37× (RE2), accuracy below BP8 | **closed: reject** |
+| Combined path `opt/int4` (H8 + I38) | FIX-BG-L3 **−3.4%** (strict FSC pass); TRPV5 order-6 −6.5%, final −5.5% | qualified, unreleased (v8 candidate) |
+| [[A9]] step 1 | A2 batching on TRPV5 it2: 0.95× | SGEMM design stopped; CC-epilogue redesign |
 
 **What changed.** The prediction above ("the experiment that would most change this recommendation is H7-S1") came true on its pessimistic branch: the loop cap is GPU-side, and the MPS run identifies it as two-context time slicing at every synchronisation point. Deferring one sync moves the wait; only removing most syncs per particle per context can recover the bound. Kernel speed-ups shorten GPU-bound phases (TRPV5 orders 5–6, final; BG it2) but hardly the host-bound loop.
 
@@ -104,7 +106,7 @@ Overlap is accounted for in the model: H7 and H8 remove the same host allocation
 
 1. **[[H7]]-S3** device-side weights, significance and fine job lists (≤ 1 control readback per particle per batch). Upper bound on BG it3–17 ≈ the MPS run (−15 s); TRPV5 orders 2–3 host-bound. First falsifier: a census-shaped prototype of the batch on the A2 driver path showing the readback count and the it3–17 change.
 2. **[[I49]]** GPU-resident M-step and reference build: the largest independent block on BG (36.8 s addressable). First the env screen of glibc trimming/mmap for the 256³ volumes (page faults: 12.5 s on rank 1's main thread), then I49-S0.
-3. **[[A9]]** batched CC first iteration (TRPV5 it1 −127 s bound; ≈ 0 on BG).
+3. **[[A9]]** first iteration (CC): step 1 showed SGEMM batching gives nothing on TRPV5 it2 (0.95×); the it1 cost is the CC kernel's untiled layout (91.5 s kernel time on rank 1). Redesign: CC epilogue on the tiled v3 coarse kernel; bound TRPV5 it1 177 → ≈ 50 s (−127 s, ≈ 7% of the run), similar first-iteration shares on RIB and HA, ≤ 3 s on BG.
 4. [[I22]] graphs after S3.
 
 **Recalibrated projection** (`Experiments/assets/X10/cost_model_r1.py`; factors from [[EXP-X10-WP1]], planning estimate): FIX-BG-L3 full portfolio **127.7 / 101.1 / 85.4 s** (4.7× / 5.9× / 7.0×) vs the 60 s target; [[FIX-TRPV5-50K]] −7% / −25% / −33%. After the portfolio at the moderate estimate, the BG loop it3–20 still holds 53.6 s (53%). **On current evidence, 10× on BG is not reachable with this portfolio;** reaching it would need the loop near its GPU floor (H7-S3/S4 beyond the MPS bound, i.e. fewer and fuller kernels) plus I49 at its optimistic factors, or the parked iteration-count work (user decision).

@@ -27,7 +27,7 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 ## Unreleased
 
-Nothing: `opt/int3` @ `a2456f26` is tagged `relion-opt-v7`.
+`opt/int4` @ `d297a0b1` = v7 + [[H8]] (lazy deferred-free reclaim) + [[I38]]-S1 (packed float2 reference fetch in every `project3Dmodel` consumer), both default on with opt-outs `RELION_H8_LAZY=0` / `RELION_I38_TEX2=0`. Build receipt `testbed/builds/INT4`. Qualified in [[EXP-X10-WP1]]: FIX-BG-L3 137.75 → 133.0 s (−3.4%, 2 + 2 balanced runs; strict FSC pass vs session base and pinned v1 baseline); [[FIX-TRPV5-50K]] order-6 iteration −6.5% and final iteration −5.5% (replays); L2-G3/L5 at the floor. Candidate for v8; not tagged.
 
 ---
 

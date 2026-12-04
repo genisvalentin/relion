@@ -15,6 +15,7 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 | Release | Tag | Commit | Date | Headline (code-only, beta-gal L3) |
 |---|---|---|---|---|
+| v7 | `relion-opt-v7` | `a2456f26` (full SHA: `git rev-parse relion-opt-v7^{}`) | 2026-12-04 | v6 + broad-posterior back-projection/fine pass: beta-gal L3 −6%, TRPV5-50K −14%; resolution matched |
 | v6 | `relion-opt-v6` | `a8add8f37203e99618244e194a67cc030b443461` | 2026-12-03 | v5 + large-box/host fixes: beta-gal L3 ≈164 s → ≈138 s (−16%), RIB-30K −22.8%; resolution matched |
 | v5 | `relion-opt-v5` | `717ec45879dc5ba616a57578d2a80a8b5420471f` | 2026-12-03 | v4 + faster global search: global-phase E-step −22…−36% (L2), RIB-30K −25% for A2 alone; resolution matched |
 | v4 | `relion-opt-v4` | `b9a7673b33dd2c8fbbcfc2e0baf88d4653d0c178` | 2026-11-25 | v3 + runtime features: ≈186 s → ≈166 s; resolution matched |
@@ -26,7 +27,34 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 ## Unreleased
 
-Nothing: `opt/int3` @ `a8add8f3` is tagged `relion-opt-v6`.
+Nothing: `opt/int3` @ `a2456f26` is tagged `relion-opt-v7`.
+
+---
+
+## v7 — relion-opt-v7
+
+- **Tag:** `relion-opt-v7`, annotated (2026-12-04), on `opt/int3` @ `a2456f26` (fast-forward of `wp/BP8`), descends from v6.
+- **Build receipt:** `testbed/builds/BP8` (`source.sha`, `executables.sha256`). Qualified build `1ee13206`; the tagged source differs only by the optional multi-call back-projection capture (`RELION_BP8_DUMP_N`/`_STEP`, off unless set).
+
+### Release notes
+
+relion-opt v7 targets broad posteriors at large image sizes ([[H6]], low-SNR membrane protein, FIX-TRPV5-50K). Both changes are on by default with an opt-out.
+
+- **Orientation-looped back-projection (BP8).** One thread per image pixel walks all significant orientations of the particle and keeps the trilinear sums of its two most recent voxel cells in registers, writing them to the 3D volumes only when a third cell displaces one. Global atomics per broad-posterior particle drop ~2.3×; summation is closer to a double-precision reference than the tiled kernel. Opt-out: `RELION_BP8=0`.
+- **Fine-pass shifts once per particle (FD1).** Translated images for the fine pass are computed once per (image, translation) instead of per scoring job. Opt-out: `RELION_FD1=0`.
+
+| test | off (v6 kernels) | v7 | FSC gate |
+|---|---|---|---|
+| FIX-TRPV5-50K full auto-refine | 1981.8 s (v6 run) | 1702.2 / 1706.6 s (−14%) | masked 0.143 3.639 → 3.634 / 3.641 Å; pass, strict pass |
+| beta-gal L3 | 143.4 / 140.5 s | 134.1 / 132.6 s (−6%) | pass, strict pass |
+| TRPV5 order-6 iteration E-step | 161.3 s | 110.3 s (−32%) | — |
+| TRPV5 final iteration (box 256) | 308.9 s | 234.0 s (−24%) | — |
+
+### Evidence and limitations
+
+- [[EXP-H6-BP8]]; L2 parity G3/RG3/RE2/L5/RL5 clean (no pose changes). The RE2 iteration-map gap on/off (1e-4) is the v6 tiled kernel's rounding; BP8 is 5× closer to a double reference on the summed volumes.
+- TRPV5 full runs: two v7 runs vs one v6 run (n = 2 for the L3 pairs); gains concentrate in local, broad-posterior iterations.
+- Rejected this round (no gain): orientation-looped wavg, block-shared voxel hash (shared-memory float atomics are CAS loops on sm_89), per-thread shared voxel cache, register fine sums.
 
 ---
 

@@ -5,7 +5,7 @@
 // -> real-space window + normalise -> soft mask outside the box sphere -> gridding correction.
 // Host-side API only (no CUDA types) so backprojector.cpp can call it.
 //
-// RELION_I49_RECON: unset/0 = CPU path (default), 1 = GPU path, 2 = GPU path + CPU reference
+// RELION_I49_RECON: unset/1 = GPU path (default), 0 = CPU path, 2 = GPU path + CPU reference
 // per call (reports timings and the max abs difference on stderr; the GPU result is used).
 #include "src/multidim_array.h"
 #include "src/complex.h"

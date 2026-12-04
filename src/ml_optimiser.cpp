@@ -31,7 +31,11 @@
         #define RCTOC(timer,label)
 #endif
 
+#include <sstream>
 #include "src/i49_timer.h"
+#ifdef _CUDA_ENABLED
+#include "src/acc/cuda/i49_recon.h"
+#endif
 #include "src/acc/acc_ctf_cache_job.h"
 #include <sys/time.h>
 #include <stdio.h>
@@ -1672,6 +1676,10 @@ void MlOptimiser::initialise()
             gpuOptimiserDeviceMap.push_back(bundleId);
         }
         mymodel.do_gpu = do_gpu;
+#ifdef _CUDA_ENABLED
+        if (do_gpu && !gpuDevices.empty())
+            i49::setDevice(gpuDevices[0]);
+#endif
 #else
         REPORT_ERROR("GPU usage requested, but RELION was compiled without CUDA or HIP support");
 #endif
@@ -5530,6 +5538,20 @@ void MlOptimiser::solventFlatten()
 
     // First read solvent mask from disc, or pre-calculate it
     Image<RFLOAT> Isolvent, Isolvent2, Ilowpass;
+    // I49-S3: the solvent mask depends only on fixed settings, so it is built (or read) once per process and
+    // reused (bitwise identical). RELION_I49_MASKCACHE=0 rebuilds it every iteration as before.
+    static MultidimArray<RFLOAT> i49_solvent_cache;
+    static std::string i49_solvent_key;
+    static const bool i49_cache_on = [] { const char *e = getenv("RELION_I49_MASKCACHE"); return !(e != NULL && e[0] == '0'); }();
+    std::ostringstream i49_keyss;
+    i49_keyss.precision(17);
+    i49_keyss << fn_mask << '|' << ZSIZE(mymodel.Iref[0]) << 'x' << YSIZE(mymodel.Iref[0]) << 'x' << XSIZE(mymodel.Iref[0])
+              << '|' << STARTINGX(mymodel.Iref[0]) << '|' << particle_diameter << '|' << mymodel.pixel_size << '|' << width_mask_edge
+              << '|' << do_helical_refine << ignore_helical_symmetry << '|' << helical_tube_inner_diameter << '|' << helical_tube_outer_diameter
+              << '|' << mymodel.ref_dim;
+    const bool i49_hit = i49_cache_on && i49_solvent_key == i49_keyss.str();
+    if (!i49_hit)
+    {
     Isolvent().resize(mymodel.Iref[0]);
     Isolvent().setXmippOrigin();
     Isolvent().initZeros();
@@ -5580,13 +5602,20 @@ void MlOptimiser::solventFlatten()
         if (Isolvent().computeMin() < 0. || Isolvent().computeMax() > 1.)
             REPORT_ERROR("MlOptimiser::solventFlatten: ERROR solvent mask should contain values between 0 and 1 only...");
     }
+    if (i49_cache_on)
+    {
+        i49_solvent_cache = Isolvent();
+        i49_solvent_key = i49_keyss.str();
+    }
+    } // end if (!i49_hit)
+    const MultidimArray<RFLOAT> &Msolvent = i49_hit ? i49_solvent_cache : Isolvent();
 
     // Also read a second solvent mask if necessary
     if (fn_mask2 != "None")
     {
         Isolvent2.read(fn_mask2);
         Isolvent2().setXmippOrigin();
-        if (!Isolvent2().sameShape(Isolvent()))
+        if (!Isolvent2().sameShape(Msolvent))
             REPORT_ERROR("MlOptimiser::solventFlatten ERROR: second solvent mask is of incorrect size.");
     }
 
@@ -5595,7 +5624,7 @@ void MlOptimiser::solventFlatten()
     {
         Ilowpass.read(fn_lowpass_mask);
         Ilowpass().setXmippOrigin();
-        if (!Ilowpass().sameShape(Isolvent()))
+        if (!Ilowpass().sameShape(Msolvent))
             REPORT_ERROR("MlOptimiser::solventFlatten ERROR: second solvent mask is of incorrect size.");
     }
 
@@ -5610,7 +5639,7 @@ void MlOptimiser::solventFlatten()
         }
 
         // Then apply the expanded solvent mask to the map
-        mymodel.Iref[iclass] *= Isolvent(); // this is the tight mask
+        mymodel.Iref[iclass] *= Msolvent; // this is the tight mask
 
         if (fn_lowpass_mask != "None")
             mymodel.Iref[iclass] += Itmp;

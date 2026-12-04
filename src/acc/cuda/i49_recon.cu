@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <vector>
 #include "src/acc/cuda/i49_recon.h"
+#include "src/i49_timer.h"
 
 namespace i49 {
 
@@ -22,7 +23,7 @@ int mode()
 {
 	static int m = [] {
 		const char *e = std::getenv("RELION_I49_RECON");
-		return (e == nullptr) ? 0 : std::atoi(e);
+		return (e == nullptr) ? 1 : std::atoi(e);   // default on; RELION_I49_RECON=0 restores the CPU path
 	}();
 	return m;
 }
@@ -256,10 +257,19 @@ bool reconstructGpu(const MultidimArray<Complex> &data, const MultidimArray<RFLO
 	if (ZSIZE(data) != ZSIZE(weight) || YSIZE(data) != YSIZE(weight) || XSIZE(data) != XSIZE(weight) ||
 	    STARTINGX(data) != STARTINGX(weight) || STARTINGY(data) != STARTINGY(weight) || STARTINGZ(data) != STARTINGZ(weight))
 		return false;
-	if (rp.r_max < 1 || XSIZE(tau2) < 1 || NSIZE(data) != 1) return false;
+	if (rp.r_max < 1 || (rp.do_map && XSIZE(tau2) < 1) || NSIZE(data) != 1) return false;
 
 	const auto t0 = std::chrono::steady_clock::now();
 	bool ok = true;
+	const bool tm = i49t::reg().enabled;
+	auto tp = t0;
+	auto phase = [&](const char *name, cudaStream_t st) {
+		if (!tm) return;
+		cudaStreamSynchronize(st);
+		auto now = std::chrono::steady_clock::now();
+		i49t::reg().add(name, std::chrono::duration<double>(now - tp).count());
+		tp = now;
+	};
 	const long R = ROUND(rp.r_max * rp.padding_factor);
 	DevParams p;
 	p.bz = (int)ZSIZE(data); p.by = (int)YSIZE(data); p.bx = (int)XSIZE(data);
@@ -313,11 +323,12 @@ bool reconstructGpu(const MultidimArray<Complex> &data, const MultidimArray<RFLO
 		if (warned++ < 3) std::fprintf(stderr, "I49: not enough device memory (free %zu MB, need %zu MB), CPU reconstruct\n", mfree >> 20, need >> 20);
 		ok = false; goto done;
 	}
+	phase("i49: device set-up, plan, memory check", g_plan.stream);
 	{
 		cudaStream_t st = g_plan.stream;
 		I49_CK(cudaMalloc(&d_data, nb * sizeof(double2)));
 		I49_CK(cudaMalloc(&d_w, nb * sizeof(double)));
-		I49_CK(cudaMalloc(&d_tau2, XSIZE(tau2) * sizeof(double)));
+		I49_CK(cudaMalloc(&d_tau2, std::max((long)XSIZE(tau2), 1L) * sizeof(double)));
 		I49_CK(cudaMalloc(&d_psum, (size_t)nblk1 * p.r_max * sizeof(double)));
 		I49_CK(cudaMalloc(&d_pcnt, (size_t)nblk1 * p.r_max * sizeof(int)));
 		I49_CK(cudaMalloc(&d_radavg, p.r_max * sizeof(double)));
@@ -329,12 +340,14 @@ bool reconstructGpu(const MultidimArray<Complex> &data, const MultidimArray<RFLO
 		I49_CK(cudaMalloc(&d_bg, sizeof(double)));
 		if (g_plan.ws) I49_CK(cudaMalloc(&d_ws, g_plan.ws));
 		I49_CF(cufftSetWorkArea(g_plan.plan, d_ws));
+		phase("i49: cudaMalloc", st);
 
 		I49_CK(cudaMemsetAsync(d_err, 0, sizeof(int), st));
 		I49_CK(cudaMemcpyAsync(d_data, MULTIDIM_ARRAY(data), nb * sizeof(double2), cudaMemcpyHostToDevice, st));
 		I49_CK(cudaMemcpyAsync(d_w, MULTIDIM_ARRAY(weight), nb * sizeof(double), cudaMemcpyHostToDevice, st));
-		I49_CK(cudaMemcpyAsync(d_tau2, MULTIDIM_ARRAY(tau2), XSIZE(tau2) * sizeof(double), cudaMemcpyHostToDevice, st));
+		if (XSIZE(tau2) > 0) I49_CK(cudaMemcpyAsync(d_tau2, MULTIDIM_ARRAY(tau2), XSIZE(tau2) * sizeof(double), cudaMemcpyHostToDevice, st));
 
+		phase("i49: H2D (data, weight, tau2)", st);
 		const size_t shm = (size_t)HIST_WARPS * p.r_max * (sizeof(double) + sizeof(int));
 		if (shm > 48 * 1024) { ok = false; goto done; }
 		k_shell_sums<<<nblk1, HIST_WARPS * 32, shm, st>>>(p, d_w, d_tau2, d_psum, d_pcnt, d_err);
@@ -348,6 +361,7 @@ bool reconstructGpu(const MultidimArray<Complex> &data, const MultidimArray<RFLO
 		I49_CK(cudaGetLastError());
 		I49_CK(cudaMemcpyAsync(&h_err, d_err, sizeof(int), cudaMemcpyDeviceToHost, st));
 		I49_CK(cudaStreamSynchronize(st));
+		phase("i49: kernels + Z2D", st);
 		if (h_err != 0)
 		{
 			static int warned = 0;
@@ -358,6 +372,7 @@ bool reconstructGpu(const MultidimArray<Complex> &data, const MultidimArray<RFLO
 		vol_out.setXmippOrigin();
 		I49_CK(cudaMemcpyAsync(MULTIDIM_ARRAY(vol_out), d_V, nV * sizeof(double), cudaMemcpyDeviceToHost, st));
 		I49_CK(cudaStreamSynchronize(st));
+		phase("i49: D2H (map)", st);
 	}
 done:
 	if (d_data) cudaFree(d_data);
@@ -373,6 +388,7 @@ done:
 	if (d_bgpart) cudaFree(d_bgpart);
 	if (d_bg) cudaFree(d_bg);
 	if (d_ws) cudaFree(d_ws);
+	if (ok) phase("i49: cudaFree", g_plan.stream);
 	if (cur >= 0 && cur != g_device) cudaSetDevice(cur);
 	if (gpu_ms) *gpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 	return ok;

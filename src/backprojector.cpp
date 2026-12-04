@@ -1437,13 +1437,17 @@ void BackProjector::reconstruct(MultidimArray<RFLOAT> &vol_out,
 			rp.ori_size = ori_size; rp.r_max = r_max; rp.ref_dim = ref_dim; rp.data_dim = data_dim;
 			rp.interpolator = interpolator; rp.r_min_nn = r_min_nn; rp.minres_map = minres_map;
 			rp.padding_factor = padding_factor; rp.tau2_fudge = tau2_fudge; rp.do_map = do_map;
+			const bool i49_check = (i49::mode() == 2);
 			MultidimArray<RFLOAT> vol_gpu;
 			double gpu_ms = 0.;
 			bool served;
-			{ I49_SCOPE("rc: GPU chain (I49)"); served = i49::reconstructGpu(data, weight, tau2, rp, vol_gpu, &gpu_ms); }
+			// mode 1 writes straight into vol_out (its allocation is reused when the size is unchanged)
+			{ I49_SCOPE("rc: GPU chain (I49)"); served = i49::reconstructGpu(data, weight, tau2, rp, i49_check ? vol_gpu : vol_out, &gpu_ms); }
 			if (served)
 			{
-				if (i49::mode() == 2)
+				if (!i49_check)
+					return;
+				else
 				{
 					i49_in_check = 1;
 					const auto i49_t0 = std::chrono::steady_clock::now();

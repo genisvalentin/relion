@@ -51,8 +51,11 @@
 #define TIMING_TIC(id) proj_timer.tic(id)
 #define TIMING_TOC(id) proj_timer.toc(id)
 #else
-#define TIMING_TIC(id)
-#define TIMING_TOC(id)
+// I49 diagnostics: route the phase markers to the RELION_MSTEP_TIMERS registry (no-ops when disabled)
+#include <unordered_map>
+static thread_local std::unordered_map<std::string, std::chrono::steady_clock::time_point> i49_proj_t0;
+#define TIMING_TIC(id) do { if (i49t::reg().enabled) i49_proj_t0[#id] = std::chrono::steady_clock::now(); } while (0)
+#define TIMING_TOC(id) do { if (i49t::reg().enabled) i49t::reg().add("P:  " #id, std::chrono::duration<double>(std::chrono::steady_clock::now() - i49_proj_t0[#id]).count()); } while (0)
 #endif
 
 using namespace gravis;

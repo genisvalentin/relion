@@ -144,6 +144,7 @@ static void bb6WidenAffinity(int nr_threads, int rank)
 
 void MlOptimiserMpi::initialise()
 {
+	I49_SCOPE("run: initialise()");
 	bb6WidenAffinity(nr_threads, node->rank);
 
 #ifdef DEBUG
@@ -1079,7 +1080,7 @@ void MlOptimiserMpi::expectation()
 #endif
 	}
 
-	MPI_Barrier(MPI_COMM_WORLD);
+	{ I49_SCOPE("E: barrier after set-up"); MPI_Barrier(MPI_COMM_WORLD); }
 #ifdef TIMING
 	timer.toc(TIMING_EXP_1a);
 #endif
@@ -1138,7 +1139,10 @@ void MlOptimiserMpi::expectation()
 	// During gradient refinement only do this every 10 iterations
 	if (!((iter==1 && do_firstiter_cc) || do_always_cc) && !(do_skip_align && do_skip_rotate || do_only_sample_tilt) &&
        (do_auto_refine || !do_grad || iter % 10 == 0 || iter == nr_iter || iter <= 1))
+	{
+		I49_SCOPE("E: calculateExpectedAngularErrors");
 		calculateExpectedAngularErrors(0, n_trials_acc - 1);
+	}
 
 #ifdef TIMING
 		timer.toc(TIMING_EXP_2);
@@ -1146,7 +1150,10 @@ void MlOptimiserMpi::expectation()
 #endif
 	// D. Update the angular sampling (all nodes except leader)
 	if (!do_grad && !node->isLeader() && ( (do_auto_refine || do_auto_sampling) && iter > 1 || (mymodel.nr_classes > 1 && allow_coarser_samplings) ))
+	{
+		I49_SCOPE("E: updateAngularSampling");
 		updateAngularSampling(node->rank == 1);
+	}
 
 	// D. Update the angular sampling (all nodes except leader) for gradient refinement, only once every 10 iters
 	if (do_grad && ( (do_auto_refine || do_auto_sampling) && iter > 1 && iter % 10 == 0 ))
@@ -1198,6 +1205,7 @@ void MlOptimiserMpi::expectation()
 	{
 		// Check whether everything fits into memory
 		int myverb = (node->rank == first_follower) ? 1 : 0;
+		I49_SCOPE("E: expectationSetupCheckMemory");
 		MlOptimiser::expectationSetupCheckMemory(myverb);
 
 	}
@@ -1211,7 +1219,7 @@ void MlOptimiserMpi::expectation()
 #endif
 
 	// Wait until expected angular errors have been calculated
-	MPI_Barrier(MPI_COMM_WORLD);
+	{ I49_SCOPE("E: barrier after angular errors"); MPI_Barrier(MPI_COMM_WORLD); }
 #ifdef TIMING
 	timer.toc(TIMING_EXP_4a);
 #endif
@@ -1238,6 +1246,7 @@ void MlOptimiserMpi::expectation()
 #ifdef TIMING
 		timer.tic(TIMING_EXP_4b);
 #endif
+			I49_SCOPE("E: GPU bundle + setupFixedSizedObjects");
 			MlDeviceBundle *b = new MlDeviceBundle(this);
 			b->setDevice(gpuDevices[i]);
 			b->setupFixedSizedObjects();
@@ -1253,6 +1262,7 @@ void MlOptimiserMpi::expectation()
 		{
 			std::stringstream didSs;
 			didSs << "RRr" << node->rank << "t" << i;
+			I49_SCOPE("E: GPU optimiser create + resetData");
 			MlOptimiserAccGPU *b = new MlOptimiserAccGPU(this, (MlDeviceBundle*) accDataBundles[gpuOptimiserDeviceMap[i]],didSs.str().c_str());
 			b->resetData();
 			gpuOptimisers.push_back((void*)b);
@@ -1261,7 +1271,7 @@ void MlOptimiserMpi::expectation()
 
 		int devCount;
 		HANDLE_ERROR(accGPUGetDeviceCount(&devCount));
-		HANDLE_ERROR(accGPUDeviceSynchronize());
+		{ I49_SCOPE("E: GPU device sync after set-up"); HANDLE_ERROR(accGPUDeviceSynchronize()); }
 
 		for (int i = 0; i < accDataBundles.size(); i ++)
 		{
@@ -1314,10 +1324,11 @@ void MlOptimiserMpi::expectation()
 		}
 	}
 
-	MPI_Barrier(MPI_COMM_WORLD);
+	{ I49_SCOPE("E: barrier before tunable objects"); MPI_Barrier(MPI_COMM_WORLD); }
 
 	if (do_gpu && ! node->isLeader())
 	{
+		I49_SCOPE("E: GPU setupTunableSizedObjects");
 		for (int i = 0; i < accDataBundles.size(); i ++)
 			((MlDeviceBundle*)accDataBundles[i])->setupTunableSizedObjects(allocationSizes[i]);
 	}
@@ -1646,7 +1657,7 @@ void MlOptimiserMpi::expectation()
 				timer.tic(TIMING_MPISLAVEWAIT1);
 #endif
 				//Receive a new bunch of particles
-				node->relion_MPI_Recv(MULTIDIM_ARRAY(first_last_nr_images), MULTIDIM_SIZE(first_last_nr_images), MPI_LONG, 0, MPITAG_JOB_REPLY, MPI_COMM_WORLD, status);
+				{ I49_SCOPE("E: follower wait for job reply"); node->relion_MPI_Recv(MULTIDIM_ARRAY(first_last_nr_images), MULTIDIM_SIZE(first_last_nr_images), MPI_LONG, 0, MPITAG_JOB_REPLY, MPI_COMM_WORLD, status); }
 #ifdef TIMING
 				timer.toc(TIMING_MPISLAVEWAIT1);
 #endif
@@ -1725,7 +1736,7 @@ void MlOptimiserMpi::expectation()
 							else
 								exp_imagedata.resize(JOB_NIMG, mysize, mysize);
 						}
-						node->relion_MPI_Recv(MULTIDIM_ARRAY(exp_imagedata), MULTIDIM_SIZE(exp_imagedata), MY_MPI_DOUBLE, 0, MPITAG_IMAGE, MPI_COMM_WORLD, status);
+						{ I49_SCOPE("E: follower recv image data"); node->relion_MPI_Recv(MULTIDIM_ARRAY(exp_imagedata), MULTIDIM_SIZE(exp_imagedata), MY_MPI_DOUBLE, 0, MPITAG_IMAGE, MPI_COMM_WORLD, status); }
 					}
 
 					// Now process these images
@@ -1762,8 +1773,9 @@ void MlOptimiserMpi::expectation()
 #ifdef TIMING
 		timer.tic(TIMING_EXP_7);
 #endif
+					I49_SCOPE("E: teardown getMdlData + host sum");
 					MlDeviceBundle* b = ((MlDeviceBundle*)accDataBundles[i]);
-					b->syncAllBackprojects();
+					{ I49_SCOPE("E: teardown syncAllBackprojects"); b->syncAllBackprojects(); }
 
 					for (int j = 0; j < b->projectors.size(); j++)
 						b->projectors[j].clear();
@@ -1800,6 +1812,7 @@ void MlOptimiserMpi::expectation()
 #ifdef TIMING
 		timer.tic(TIMING_EXP_8);
 #endif
+				I49_SCOPE("E: teardown delete optimisers + bundles");
 				for (int i = 0; i < gpuOptimisers.size(); i ++)
 					delete (MlOptimiserAccGPU*) gpuOptimisers[i];
 
@@ -3914,6 +3927,7 @@ void MlOptimiserMpi::updateAngularSamplingGrad(long int my_first_part_id, long i
 
 void MlOptimiserMpi::iterate()
 {
+	I49_SCOPE("run: iterate()");
 #ifdef TIMING
 	// MPI-specific timing stuff goes here...
 	TIMING_MPIWAIT= timer.setNew("mpiWaitEndOfExpectation");

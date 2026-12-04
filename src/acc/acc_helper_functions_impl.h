@@ -1005,7 +1005,31 @@ void runBackProjectKernel(
 						size_t smem = 3*translation_num*sizeof(XFLOAT);
 						// BB7: warp-aggregated scatter (RELION_BB7_BPAGG=0 = per-pixel atomics)
 						static const bool bb7 = !(std::getenv("RELION_BB7_BPAGG") != nullptr && std::getenv("RELION_BB7_BPAGG")[0] == '0');
-						if (bb7 && (BP_TILED_BLOCK_SIZE % 32) == 0)
+						// BP8: orientation-looped kernel with a shared-memory voxel accumulator (RELION_BP8=0 = BB7/K2 kernel)
+						static const bool bp8 = !(std::getenv("RELION_BP8") != nullptr && std::getenv("RELION_BP8")[0] == '0');
+						if (bp8 && bb7)
+						{
+							const unsigned tiles_x = (imgX + 7) / 8, tiles_y = (imgY + 7) / 8;
+							if(ctf_premultiplied)
+								cuda_kernel_backproject3D_bp8<true><<<tiles_x*tiles_y,BP8_THREADS,0,optStream>>>(
+									d_img_real, d_img_imag, trans_x, trans_y,
+									d_weights, d_Minvsigma2s, d_ctfs,
+									(unsigned)translation_num, (unsigned)imageCount, significant_weight, weight_norm, d_eulers,
+									BP.d_mdlReal, BP.d_mdlImag, BP.d_mdlWeight,
+									BP.maxR2, BP.padding_factor,
+									imgX, imgY, tiles_x,
+									BP.mdlX, BP.mdlY, BP.mdlInitY, BP.mdlInitZ);
+							else
+								cuda_kernel_backproject3D_bp8<false><<<tiles_x*tiles_y,BP8_THREADS,0,optStream>>>(
+									d_img_real, d_img_imag, trans_x, trans_y,
+									d_weights, d_Minvsigma2s, d_ctfs,
+									(unsigned)translation_num, (unsigned)imageCount, significant_weight, weight_norm, d_eulers,
+									BP.d_mdlReal, BP.d_mdlImag, BP.d_mdlWeight,
+									BP.maxR2, BP.padding_factor,
+									imgX, imgY, tiles_x,
+									BP.mdlX, BP.mdlY, BP.mdlInitY, BP.mdlInitZ);
+						}
+						else if (bb7 && (BP_TILED_BLOCK_SIZE % 32) == 0)
 						{
 							if(ctf_premultiplied)
 								cuda_kernel_backproject3D_tiled<true, BP_TILED_BLOCK_SIZE, true><<<grid,BP_TILED_BLOCK_SIZE,smem,optStream>>>(

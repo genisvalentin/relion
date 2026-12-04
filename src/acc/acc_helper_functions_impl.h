@@ -1009,6 +1009,34 @@ void runBackProjectKernel(
 						static const bool bp8 = !(std::getenv("RELION_BP8") != nullptr && std::getenv("RELION_BP8")[0] == '0');
 						if (bp8 && bb7)
 						{
+							// Testbed capture of one call's inputs (RELION_BP8_DUMP=<file>, RELION_BP8_DUMP_AT=<call index>)
+							static const char *dumpf = std::getenv("RELION_BP8_DUMP");
+							if (dumpf)
+							{
+								static std::atomic<long> ncall(0);
+								static const long at = std::getenv("RELION_BP8_DUMP_AT") ? atol(std::getenv("RELION_BP8_DUMP_AT")) : 1000;
+								if (ncall++ == at)
+								{
+									cudaStreamSynchronize(optStream);
+									const size_t np = (size_t)imgX*imgY, nw = (size_t)imageCount*translation_num;
+									std::vector<XFLOAT> h(np*4 + 2*translation_num + nw + 9*imageCount);
+									size_t o = 0;
+									cudaMemcpy(&h[o], d_img_real, np*4, cudaMemcpyDeviceToHost); o += np;
+									cudaMemcpy(&h[o], d_img_imag, np*4, cudaMemcpyDeviceToHost); o += np;
+									cudaMemcpy(&h[o], d_Minvsigma2s, np*4, cudaMemcpyDeviceToHost); o += np;
+									cudaMemcpy(&h[o], d_ctfs, np*4, cudaMemcpyDeviceToHost); o += np;
+									cudaMemcpy(&h[o], trans_x, translation_num*4, cudaMemcpyDeviceToHost); o += translation_num;
+									cudaMemcpy(&h[o], trans_y, translation_num*4, cudaMemcpyDeviceToHost); o += translation_num;
+									cudaMemcpy(&h[o], d_weights, nw*4, cudaMemcpyDeviceToHost); o += nw;
+									cudaMemcpy(&h[o], d_eulers, 9*imageCount*4, cudaMemcpyDeviceToHost); o += 9*imageCount;
+									FILE *f = fopen(dumpf, "wb");
+									long hdr[12] = { imgX, imgY, (long)translation_num, (long)imageCount, BP.maxR2, (long)BP.mdlX, (long)BP.mdlY, (long)BP.mdlZ,
+									                 (long)BP.mdlInitY, (long)BP.mdlInitZ, (long)ctf_premultiplied, 0 };
+									float sc[3] = { (float)significant_weight, (float)weight_norm, (float)BP.padding_factor };
+									fwrite(hdr, sizeof(long), 12, f); fwrite(sc, 4, 3, f); fwrite(h.data(), 4, h.size(), f); fclose(f);
+									std::fprintf(stderr, " BP8 dump written: %s\n", dumpf);
+								}
+							}
 							const unsigned nblk = (imgX*imgY + BP8_THREADS - 1) / BP8_THREADS;
 							if(ctf_premultiplied)
 								cuda_kernel_backproject3D_bp8<true><<<nblk,BP8_THREADS,0,optStream>>>(

@@ -14,7 +14,7 @@ Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely b
 
 | Block | s | % | Critical-path limiter (measured) |
 |---|---|---|---|
-| Particle loop it3–20 | 64.4 | 46 | **host round trips**: GPU busy 48%; ≈ 11 D2H syncs and 577 CUDA calls per particle; no gain beyond `--j 6` |
+| Particle loop it3–20 | 64.4 | 46 | **host round trips, multiplied by two contexts on one GPU**: GPU busy 48%; ≈ 11 D2H syncs and 577 CUDA calls per particle; no gain beyond `--j 6`; the same submission pattern without real work loses 3.1× throughput when two processes share the GPU |
 | Particle loop it2 (broad posterior) | 13.7 | 10 | GPU (80% busy): BP8, fine diff2 |
 | Particle loop it1 (CC) + final iteration loop | 11.5 | 8 | mixed (58% / 67% busy) |
 | M-step + E-step set-up/teardown + writes + final-iteration serial | 36.8 | 26 | single-threaded double-precision volume work at 256³ (FFT only 15%), page faults, I/O |
@@ -42,6 +42,9 @@ Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely b
 | 6 | [[I38]] pack the Fourier reference (float2, exact) | projection kernels 34–35% of kernel time | ncu fine/wavg on a TRPV5 order-6 replay: fine < 1.10× ⇒ stop | L2 bitwise, L3 | **Rank 6** (cheap, exact) |
 | 6b | FP16 / block-scaled reference storage | ≤ 1.5× more fetch throughput than float2 (half2 microbenchmark) | offline score-error census on captured jobs (Δ nats, significant-set Jaccard, Δpmax) | M2 ([[I50]]), K1b precedent | **Deferred**, only if I38-S1 leaves fine fetch-bound |
 | 7 | [[E0]]/[[E1]] cull candidates with a bound | fine diff2 20% / 18% of kernel time; wall only in GPU-bound phases: BG ≤ 2 s, TRPV5 ≲ 60 s | share of fine candidates excluded by a partial-shell bound at ≤ 1e-4 discarded mass on RE2/TRPV5 captures | M0/M1 ([[I07]]) | **Backlog** (blocked by I07; lowest value per effort) |
+| 7b | CUDA graphs ([[I22]], [[G0]]) | submission overhead only; measured on a census-shaped pattern: per-segment graphs 1.2× under two contexts, one graph per particle + 1 readback 5.2× vs 3.0× for readback removal alone | done (`graphbench2`) | graph lifetime contract ([[I22]]) | **After H7-S3** (blocked_by [[H7]]); ≈ 1–2% of BG loop on today's pipeline |
+| 7c | wavg+BP fusion ([[A6]] re-bound) | wavg ≤ 10% of TRPV5 order-6 kernel time (≲ 35 s); PC1 precedent: cache cost = saving | — | — | **Not reopened** |
+| 7d | Compression of particle data / reference subspaces ([[B4]], [[B3]], [[B1]], [[B2]]) | closed 2026-12-02 (no capacity limit; rank/recall/support bounds); transfers become moot under H7 (data stays on the GPU) | — | — | **Unchanged** |
 | 8 | Share projections across particles (local phases) | none at high order: expected multiplicity 0.10 (BG order 6), 0.27 (TRPV5 order 6) | — (model in [[EXP-X10-PROFILE]]; global phase already shared by [[A2]]) | — | **Dropped** ([[K3]] note) |
 
 Overlap is accounted for in the model: H7 and H8 remove the same host allocations, so only half of H8 counts on top of H7. A9/H9/I38 shrink the GPU floor, and only half of their kernel saving shortens a host-bound phase. I49 acts on different buckets from all the others.
@@ -75,6 +78,8 @@ Overlap is accounted for in the model: H7 and H8 remove the same host allocation
 - I49's factors assume a GPU chain ~10× faster than the CPU chain; the profile supports this, but it is not measured.
 - Kernel ratios for H9 and I38 are microbenchmark-derived.
 - The plan assumes the same iteration count (no convergence change is proposed). Rounding changes from H9/I49 can still shift auto-refine's schedule, so read wall deltas with `relopt itercmp`.
+
+**Calibration since the first draft:** a two-process microbenchmark (`graphbench2`, [[EXP-X10-PROFILE]]) attributes ≈ 0.31 ms of the real 0.89 ms per particle to round trips multiplied by context switches between the two followers. Removing them brackets H7's loop reduction at ≈ 24–43%, which supports the moderate assumption.
 
 **The experiment that would most change this recommendation is H7-S1.**
 

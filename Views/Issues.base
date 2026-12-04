@@ -6,6 +6,9 @@ filters:
 views:
   - type: table
     name: All issues
+    filters:
+      and:
+        - state != "closed"
     order:
       - file.name
       - title

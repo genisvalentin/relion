@@ -48,7 +48,7 @@ Transfer checks on [[FIX-TRPV5-50K]] covered its first-iteration (CC) and global
 | TRPV5 it1 timers | `runs/X10/trpv5g/timers1` | stage timers | 182.6 | `--auto_iter_max 1` |
 | TRPV5 order 3 (failed) | `runs/X10/trpv5g/nsys3` | `nsys -y 375 -d 190` | 569.4 (EXIT 143) | nsys `-d` SIGTERMs the app at the end of the window; rank streams truncated, not importable |
 | TRPV5 order 3 | `runs/X10/trpv5g/nsys4` | `nsys -y 372`, `--auto_iter_max 6` | 629.9 (EXIT 0) | trace covers the it6 particle loop (77.2 s burst) on both followers |
-| Microbenchmarks | `runs/X10/ubench` | `satomics.cu`, `texfetch.cu` (nvcc, sm_89) | — | under `gpu_lock.sh` |
+| Microbenchmarks | `runs/X10/ubench` | `satomics.cu`, `texfetch.cu`, `graphbench.cu` / `graphbench2.cu` (nvcc, sm_89) | — | under bench lock + `gpu_lock.sh` |
 
 Disk rule: `tools/clean_run.sh` was run on `runs/X10/{prof,jsweep,trpv5g}` after analysis. Per-iteration maps and the multi-GB SQLite exports are gone; the `.nsys-rep` files, perf data, STARs, logs and `runmon.csv` remain. Regenerate a census input with `nsys export -t sqlite -o X.sqlite X.nsys-rep`.
 
@@ -133,6 +133,17 @@ D2H readbacks are synchronisation points: 134 thread-s of waiting for 3.6 s of c
 | 1 × float2 `tex3D` (same values) | 29.4 | 25.4 | 10.8 |
 | 1 × half2 `tex3D` (FP16 storage) | 39.2 | 38.4 | 19.1 |
 
+**Submission patterns, CUDA graphs and the two-context penalty** (`graphbench.cu`, `graphbench2.cu`, outputs `graphbench.out`, `graphbench2.out`). The workload is census-shaped and has no real GPU work. One "particle" is 11 segments, each with 2 tiny pageable H2D, 5 tiny kernels (≈ 2 µs) and 1 blocking 4-byte D2H readback.
+
+| Pattern | 1 proc × 1 thread (µs/particle) | 1 proc × 4 threads (particles/s) | 1 proc × 8 threads | **2 procs × 4 threads (aggregate)** |
+|---|---|---|---|---|
+| stream launches + 11 readbacks (today) | 273.6 | 10,841 (10,004 rerun) | 11,687 | **3,232** (2.3–2.5 ms/particle/thread) |
+| CUDA graph per segment + 11 readbacks | 224.5 | 14,639 | 16,200 | 3,944 |
+| stream launches, 1 readback | 136.9 | 11,032 | 12,925 | 9,813 |
+| one graph per particle, 1 readback | 92.8 | 18,577 | 24,806 | **16,676** |
+
+With one process, graphs and readback removal each give little alone at 4 threads (+35% and +2%) and much together (+71%). With **two processes on one GPU (the n3 layout, two contexts, no MPS)**, today's pattern loses 3.1× aggregate throughput and each particle takes 6× longer: every blocking readback pays for context switches between the followers. Removing readbacks recovers 3.0×, and readbacks plus graphs (or batching) 5.2×; graphs alone recover 1.2×. Calibration against the real BG loop (both followers ≈ 1.12k particles/s, i.e. 0.89 ms per particle): kernel time ≈ 0.47 ms + this round-trip overhead ≈ 0.31 ms + ≈ 0.11 ms other. This explains the 48% GPU busy in iterations 3–20 and the flat `--j` scaling. It also shows the "GPU-side cap" risk in [[H7]] is itself driven by the number of round trips.
+
 ### 8. Local-search orientation multiplicity (model) and TRPV5 order 3
 
 Expected particles per window orientation, m = N·W/O (uniform orientations, 3σ prior window ≈ 207 orientations from the saved `rlnSigmaPriorRotAngle`): BG (2,250 per half, D2) 6.3 / 0.79 / 0.10 / 0.01 at orders 4 / 5 / 6 / 7; TRPV5 (25k per half, C1) 17.5 / 2.2 / 0.27 at orders 4 / 5 / 6. A model, not a measurement.
@@ -143,7 +154,7 @@ Expected particles per window orientation, m = N·W/O (uniform orientations, 3σ
 
 No performance or quality verdict (diagnostic). Findings, with the owning issues:
 
-1. **The BG particle loop is round-trip-bound, not GPU-bound.** About 11 D2H readbacks per particle act as syncs, there are 577 API calls per particle, the GPU is 48% busy in iterations 3–20, and the loop does not scale past `--j 6` → [[H7]] (foundation), [[H8]] (allocator polling under the follower-wide lock, heap churn).
+1. **The BG particle loop is round-trip-bound, not GPU-bound.** About 11 D2H readbacks per particle act as syncs, there are 577 API calls per particle, the GPU is 48% busy in iterations 3–20, and the loop does not scale past `--j 6`. Two followers sharing one GPU multiply the cost of each round trip (context switches: 3.1× lower throughput in `graphbench2`) → [[H7]] (foundation), [[H8]] (allocator polling under the follower-wide lock, heap churn). CUDA graphs alone recover little (1.2×) while readbacks remain → [[I22]] after H7-S3.
 2. **≈ 36% of BG wall is outside the particle loop**, mostly single-threaded double-precision volume work at 256³ in which FFT is only 15% → [[I49]] (reopened; [[T1]]'s bound excluded the M-step).
 3. **TRPV5 it1 is GPU-saturated by the unbatched CC kernel** (10.4% of the run) → [[A9]].
 4. **Kernel-side levers on GPU-bound phases:** native int32 shared atomics revive BP tile aggregation ([[H9]]). The existing float2 texture halves fetches for the projection consumers ([[I38]]). Both matter most on TRPV5 orders 5–6 and the final iteration, and on BG after H7.

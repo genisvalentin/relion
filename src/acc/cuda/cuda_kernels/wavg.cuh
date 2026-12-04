@@ -294,4 +294,172 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_wavg_tiled(
 	cuda_atomic_add(&g_wdiff2s_parts[pixel], sum_parts);
 }
 
+/*
+ * WV1: orientation-looped weighted average (2D images, 3D or 2D reference; not DATA3D).
+ *
+ * cuda_kernel_wavg_tiled adds three atomics per (significant orientation, pixel) into the same three image-sized
+ * arrays, so with broad posteriors (~100 orientations) every pixel address takes ~300 contended atomics per particle.
+ * Here a block takes WV1_THREADS consecutive pixels and loops over the significant orientations of its orientation
+ * range (blockIdx.y); each thread keeps its three per-pixel sums in registers and adds them once at the end. Per
+ * (orientation, pixel) the projection, CTF/scale, translations and partial sums use the same expressions and order as
+ * the tiled kernel; only the association of the sums over orientations changes.
+ */
+#define WV1_THREADS 128
+#define WV1_CAP_PAIRS 512
+#define WV1_MAX_ROUND_ORI 128
+
+template<bool REFCTF, bool REF3D>
+__global__ void __launch_bounds__(WV1_THREADS) cuda_kernel_wavg_wv1(
+		const XFLOAT * __restrict__ g_eulers,
+		AccProjectorKernel projector,
+		unsigned image_size,
+		const XFLOAT * __restrict__ g_img_real,
+		const XFLOAT * __restrict__ g_img_imag,
+		const XFLOAT * __restrict__ g_trans_x,
+		const XFLOAT * __restrict__ g_trans_y,
+		const XFLOAT * __restrict__ g_weights,
+		const XFLOAT * __restrict__ g_ctfs,
+		XFLOAT *g_wdiff2s_parts,
+		XFLOAT *g_wdiff2s_AA,
+		XFLOAT *g_wdiff2s_XA,
+		unsigned translation_num,
+		unsigned orientation_num,
+		XFLOAT weight_norm,
+		XFLOAT significant_weight,
+		XFLOAT part_scale)
+{
+	__shared__ XFLOAT s_pw[WV1_CAP_PAIRS], s_ptx[WV1_CAP_PAIRS], s_pty[WV1_CAP_PAIRS];
+	__shared__ unsigned s_po[WV1_CAP_PAIRS];
+	__shared__ XFLOAT s_eul[WV1_MAX_ROUND_ORI * 6];
+	__shared__ unsigned s_wc[WV1_THREADS / 32];
+	__shared__ unsigned s_n;
+
+	const unsigned tid = threadIdx.x;
+	const unsigned lane = tid & 31u, warp = tid >> 5;
+	const unsigned pixel = blockIdx.x * WV1_THREADS + tid;
+	const bool in_img = pixel < image_size;
+	const unsigned px = in_img ? pixel : 0u;
+
+	int x = px % projector.imgX;
+	int y = px / projector.imgX;
+	if (y > projector.maxR)
+	{
+		if (y >= projector.imgY - projector.maxR)
+			y = y - projector.imgY;
+		else
+			x = projector.maxR;
+	}
+	XFLOAT img_real = g_img_real[px];
+	XFLOAT img_imag = g_img_imag[px];
+	const XFLOAT ctf = REFCTF ? __ldg(&g_ctfs[px]) : (XFLOAT)0.;
+
+	XFLOAT tot_parts = (XFLOAT)0.0, tot_XA = (XFLOAT)0.0, tot_A2 = (XFLOAT)0.0;
+	bool any = false;
+
+	const unsigned ori_begin = (unsigned)(((unsigned long long)orientation_num * blockIdx.y) / gridDim.y);
+	const unsigned ori_end   = (unsigned)(((unsigned long long)orientation_num * (blockIdx.y + 1)) / gridDim.y);
+	unsigned round_ori = WV1_CAP_PAIRS / translation_num;
+	if (round_ori < 1) round_ori = 1;
+	if (round_ori > WV1_MAX_ROUND_ORI) round_ori = WV1_MAX_ROUND_ORI;
+	for (unsigned o0 = ori_begin; o0 < ori_end; o0 += round_ori)
+	{
+		const unsigned o1 = min(ori_end, o0 + round_ori);
+		const unsigned nflat = (o1 - o0) * translation_num;
+		if (tid == 0) s_n = 0;
+		for (unsigned e = tid; e < (o1 - o0) * 6; e += WV1_THREADS)
+		{
+			const unsigned oo = e / 6, c = e % 6;
+			s_eul[e] = g_eulers[(size_t)(o0 + oo) * 9 + (c < 2 ? c : (c < 4 ? c + 1 : c + 2))];   // 0,1,3,4,6,7
+		}
+		__syncthreads();
+		for (unsigned f0 = 0; f0 < nflat; f0 += WV1_THREADS)
+		{
+			const unsigned f = f0 + tid;
+			XFLOAT w = 0.;
+			bool sig = false;
+			if (f < nflat)
+			{
+				w = g_weights[(size_t)o0 * translation_num + f];
+				sig = (w >= significant_weight);
+			}
+			const unsigned mask = __ballot_sync(0xffffffffu, sig);
+			if (lane == 0) s_wc[warp] = __popc(mask);
+			__syncthreads();
+			unsigned off = s_n;
+			for (unsigned ww = 0; ww < warp; ww++) off += s_wc[ww];
+			if (sig)
+			{
+				const unsigned pos = off + __popc(mask & ((1u << lane) - 1u));
+				const unsigned itrans = f % translation_num;
+				s_pw [pos] = w / weight_norm;
+				s_ptx[pos] = g_trans_x[itrans];
+				s_pty[pos] = g_trans_y[itrans];
+				s_po [pos] = f / translation_num;
+			}
+			__syncthreads();
+			if (tid == 0) { unsigned t = 0; for (unsigned ww = 0; ww < WV1_THREADS / 32; ww++) t += s_wc[ww]; s_n += t; }
+			__syncthreads();
+		}
+		const unsigned n = s_n;
+		unsigned i = 0;
+		while (i < n)
+		{
+			const unsigned o = s_po[i];
+			unsigned i_end = i + 1;
+			while (i_end < n && s_po[i_end] == o) i_end++;
+			if (in_img)
+			{
+				XFLOAT ref_real, ref_imag;
+				if(REF3D)
+					projector.project3Dmodel(
+						x,y,
+						s_eul[o*6+0], s_eul[o*6+1],
+						s_eul[o*6+2], s_eul[o*6+3],
+						s_eul[o*6+4], s_eul[o*6+5],
+						ref_real, ref_imag);
+				else
+					projector.project2Dmodel(
+						x,y,
+						s_eul[o*6+0], s_eul[o*6+1],
+						s_eul[o*6+2], s_eul[o*6+3],
+						ref_real, ref_imag);
+				if (REFCTF)
+				{
+					ref_real *= ctf;
+					ref_imag *= ctf;
+				}
+				else
+				{
+					ref_real *= part_scale;
+					ref_imag *= part_scale;
+				}
+				XFLOAT sum_parts = (XFLOAT)0.0, sum_XA = (XFLOAT)0.0, sum_A2 = (XFLOAT)0.0;
+				for (unsigned j = i; j < i_end; j++)
+				{
+					const XFLOAT weight = s_pw[j];
+					XFLOAT trans_real, trans_imag;
+					translatePixel(x, y, s_ptx[j], s_pty[j], img_real, img_imag, trans_real, trans_imag);
+
+					XFLOAT diff_real = ref_real - trans_real;
+					XFLOAT diff_imag = ref_imag - trans_imag;
+
+					sum_parts += weight * (diff_real*diff_real + diff_imag*diff_imag);
+					sum_XA    += weight * ( ref_real * trans_real + ref_imag * trans_imag);
+					sum_A2    += weight * ( ref_real*ref_real  +  ref_imag*ref_imag );
+				}
+				tot_parts += sum_parts; tot_XA += sum_XA; tot_A2 += sum_A2;
+				any = true;
+			}
+			i = i_end;
+		}
+		__syncthreads();
+	}
+	if (in_img && any)
+	{
+		cuda_atomic_add(&g_wdiff2s_XA[pixel], tot_XA);
+		cuda_atomic_add(&g_wdiff2s_AA[pixel], tot_A2);
+		cuda_atomic_add(&g_wdiff2s_parts[pixel], tot_parts);
+	}
+}
+
 #endif /* CUDA_WAVG_KERNEL_CUH_ */

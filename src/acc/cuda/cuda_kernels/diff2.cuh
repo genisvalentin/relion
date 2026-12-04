@@ -361,7 +361,8 @@ __global__ void cuda_kernel_shift_images_2d(
 			x = maxR;
 	}
 	XFLOAT shifted_real, shifted_imag;
-	translatePixel(x, y, trans_x[itrans], trans_y[itrans], g_imgs_real[pixel], g_imgs_imag[pixel], shifted_real, shifted_imag);
+	XFLOAT img_real = g_imgs_real[pixel], img_imag = g_imgs_imag[pixel];
+	translatePixel(x, y, trans_x[itrans], trans_y[itrans], img_real, img_imag, shifted_real, shifted_imag);
 	const size_t o = 2 * ((size_t)itrans * image_size + pixel);
 	g_shifted[o] = shifted_real;
 	g_shifted[o + 1] = shifted_imag;

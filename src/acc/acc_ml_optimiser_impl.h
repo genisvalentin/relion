@@ -1706,6 +1706,25 @@ void getAllSquaredDifferencesFine(
 		Fimg_.cpToDevice();
 		corr_img.cpToDevice();
 
+		// FD1: translated images for the fine pass, once per particle image (RELION_FD1=0 = per-job translation)
+#ifdef _CUDA_ENABLED
+		static const bool fd1 = !(std::getenv("RELION_FD1") != nullptr && std::getenv("RELION_FD1")[0] == '0');
+		const bool use_fd1 = fd1 && accMLO->refIs3D && !accMLO->dataIs3D &&
+				!((baseMLO->iter == 1 && baseMLO->do_firstiter_cc) || baseMLO->do_always_cc);
+		AccPtr<XFLOAT> shifted = ptrFactory.make<XFLOAT>(use_fd1 ? (size_t)translation_num * image_size * 2 : (size_t)0);
+		if (use_fd1)
+		{
+			shifted.deviceAlloc();
+			dim3 sgrid((image_size + 127) / 128, translation_num);
+			cuda_kernel_shift_images_2d<<<sgrid, 128, 0, cudaStreamPerThread>>>(
+				&(~Fimg_)[img_re_offset], &(~Fimg_)[img_im_offset],
+				&(~trans_xyz)[trans_x_offset], &(~trans_xyz)[trans_y_offset],
+				~shifted, (unsigned)image_size, (unsigned)translation_num,
+				(int)op.local_Minvsigma2.xdim, (int)op.local_Minvsigma2.ydim, (int)op.local_Minvsigma2.xdim - 1);
+			LAUNCH_HANDLE_ERROR(cudaGetLastError());
+		}
+#endif
+
 		CTOC(accMLO->timer,"kernel_init_1");
 
 		std::vector< AccPtr<XFLOAT> > eulers((size_t)(sp.iclass_max-sp.iclass_min+1), ptrFactory.make<XFLOAT>());
@@ -1927,6 +1946,9 @@ void getAllSquaredDifferencesFine(
 						FPCMasks[iclass].jobOrigin.getSize(),
 						((baseMLO->iter == 1 && baseMLO->do_firstiter_cc) || baseMLO->do_always_cc),
 						accMLO->dataIs3D
+#ifdef _CUDA_ENABLED
+						, use_fd1 ? ~shifted : (XFLOAT *)nullptr
+#endif
 						);
 
 //				#ifdef _CUDA_ENABLED

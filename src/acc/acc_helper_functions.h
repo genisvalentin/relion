@@ -284,7 +284,8 @@ void runDiff2KernelFine(
 		deviceStream_t stream,
 		long unsigned job_num_count,
 		bool do_CC,
-		bool data_is_3D);
+		bool data_is_3D,
+		XFLOAT *shifted = nullptr);   // FD1: precomputed translated images (REF3D, 2D data) or nullptr
 
 void runCollect2jobs(	int grid_dim,
 						XFLOAT * oo_otrans_x,          // otrans-size -> make const

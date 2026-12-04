@@ -330,6 +330,137 @@ __global__ void cuda_kernel_diff2_fine(
 	}
 }
 
+/*
+ * FD1: fine-pass translated images computed once per particle and image instead of once per (job, pixel,
+ * translation). cuda_kernel_shift_images_2d evaluates exactly the per-pixel coordinate mapping and translatePixel
+ * call of cuda_kernel_diff2_fine<REF3D=true, DATA3D=false>, and cuda_kernel_diff2_fine_pre is that kernel with the
+ * translatePixel call replaced by a load of the precomputed value, so the scores are bitwise identical.
+ * Layout: g_shifted[2*(itrans*image_size + pixel) + {0,1}] = {real, imag}.
+ */
+__global__ void cuda_kernel_shift_images_2d(
+		const XFLOAT * __restrict__ g_imgs_real,
+		const XFLOAT * __restrict__ g_imgs_imag,
+		const XFLOAT * __restrict__ trans_x,
+		const XFLOAT * __restrict__ trans_y,
+		XFLOAT *g_shifted,
+		unsigned image_size,
+		unsigned translation_num,
+		int imgX, int imgY, int maxR)
+{
+	const unsigned pixel = blockIdx.x * blockDim.x + threadIdx.x;
+	const unsigned itrans = blockIdx.y;
+	if (pixel >= image_size || itrans >= translation_num)
+		return;
+	int x = pixel % imgX;
+	int y = floorfracf( pixel , imgX);
+	if (y > maxR)
+	{
+		if (y >= imgY - maxR)
+			y = y - imgY;
+		else
+			x = maxR;
+	}
+	XFLOAT shifted_real, shifted_imag;
+	translatePixel(x, y, trans_x[itrans], trans_y[itrans], g_imgs_real[pixel], g_imgs_imag[pixel], shifted_real, shifted_imag);
+	const size_t o = 2 * ((size_t)itrans * image_size + pixel);
+	g_shifted[o] = shifted_real;
+	g_shifted[o + 1] = shifted_imag;
+}
+
+template<int block_sz, int chunk_sz>
+__global__ void cuda_kernel_diff2_fine_pre(
+		XFLOAT *g_eulers,
+		const XFLOAT * __restrict__ g_shifted,
+		AccProjectorKernel projector,
+		XFLOAT *g_corr_img,
+		XFLOAT *g_diff2s,
+		unsigned image_size,
+		XFLOAT sum_init,
+		unsigned long *d_rot_idx,
+		unsigned long *d_trans_idx,
+		unsigned long *d_job_idx,
+		unsigned long *d_job_num
+		)
+{
+	unsigned long bid = blockIdx.x;
+	unsigned long tid = threadIdx.x;
+
+	unsigned long pixel;
+	XFLOAT ref_real, ref_imag,
+		shifted_real, shifted_imag,
+		diff_real, diff_imag;
+
+	__shared__ XFLOAT s[block_sz*chunk_sz];
+	__shared__ XFLOAT s_outs[chunk_sz];
+	{
+		unsigned trans_num  = (unsigned)d_job_num[bid];
+		for (int itrans=0; itrans<trans_num; itrans++)
+		{
+			s[itrans*block_sz+tid] = (XFLOAT)0.0;
+		}
+		unsigned long int ix = d_rot_idx[d_job_idx[bid]];
+		unsigned long int iy;
+		const unsigned long iy0 = d_trans_idx[d_job_idx[bid]];
+		unsigned pass_num(ceilfracf(image_size,block_sz));
+
+		for (unsigned pass = 0; pass < pass_num; pass++)
+		{
+			pixel = (pass * block_sz) + tid;
+
+			if(pixel < image_size)
+			{
+				int x,y;
+				x =             pixel % projector.imgX;
+				y = floorfracf( pixel , projector.imgX);
+				if (y > projector.maxR)
+				{
+					if (y >= projector.imgY - projector.maxR)
+						y = y - projector.imgY;
+					else
+						x = projector.maxR;
+				}
+
+				projector.project3Dmodel(
+					x,y,
+					__ldg(&g_eulers[ix*9  ]), __ldg(&g_eulers[ix*9+1]),
+					__ldg(&g_eulers[ix*9+3]), __ldg(&g_eulers[ix*9+4]),
+					__ldg(&g_eulers[ix*9+6]), __ldg(&g_eulers[ix*9+7]),
+					ref_real, ref_imag);
+
+				for (int itrans=0; itrans<trans_num; itrans++)
+				{
+					iy = iy0 + itrans;
+					const size_t o = 2 * ((size_t)iy * image_size + pixel);
+					shifted_real = __ldg(&g_shifted[o]);
+					shifted_imag = __ldg(&g_shifted[o + 1]);
+
+					diff_real =  ref_real - shifted_real;
+					diff_imag =  ref_imag - shifted_imag;
+					s[itrans*block_sz + tid] += (diff_real * diff_real + diff_imag * diff_imag) * (XFLOAT)0.5 * __ldg(&g_corr_img[pixel]);
+				}
+			}
+			__syncthreads();
+		}
+		for(int j=(block_sz/2); j>0; j/=2)
+		{
+			if(tid<j)
+			{
+				for (int itrans=0; itrans<trans_num; itrans++)
+				{
+					s[itrans*block_sz+tid] += s[itrans*block_sz+tid+j];
+				}
+			}
+			__syncthreads();
+		}
+		if (tid < trans_num)
+		{
+			s_outs[tid]=s[tid*block_sz]+sum_init;
+			iy=d_job_idx[bid]+tid;
+			g_diff2s[iy] += s_outs[tid];
+		}
+	}
+}
+
 
 
 

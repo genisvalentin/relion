@@ -337,7 +337,7 @@ __global__ void cuda_kernel_diff2_fine(
  * translatePixel call replaced by a load of the precomputed value, so the scores are bitwise identical.
  * Layout: g_shifted[2*(itrans*image_size + pixel) + {0,1}] = {real, imag}.
  */
-__global__ void cuda_kernel_shift_images_2d(
+static __global__ void cuda_kernel_shift_images_2d(
 		const XFLOAT * __restrict__ g_imgs_real,
 		const XFLOAT * __restrict__ g_imgs_imag,
 		const XFLOAT * __restrict__ trans_x,

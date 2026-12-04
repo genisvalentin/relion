@@ -16,6 +16,7 @@
 
 ## Vault navigation
 
+- [[07-Handoff-10x]] — fresh-session handoff: v7 bottlenecks, rejected ideas, precision lessons, open questions.
 - [[02-Roadmap]] — why the work is ordered this way.
 - [[04-Backlog]] — live issue list and ready/blocked/closed views.
 - [[03-Results]] — historical evidence and future comparison ledger.

@@ -993,19 +993,6 @@ void kernel_wavg(
 		// K2: pixel-tiled variant (see cuda_kernel_wavg_tiled)
 		if (orientation_num == 0)
 			return;
-		// WV1: orientation-looped kernel (RELION_WV1=0 = K2 tiled kernel)
-		static const bool wv1 = !(std::getenv("RELION_WV1") != nullptr && std::getenv("RELION_WV1")[0] == '0');
-		if (wv1)
-		{
-			const unsigned npxb = (image_size + WV1_THREADS - 1) / WV1_THREADS;
-			unsigned ny = (unsigned)std::max(1ul, std::min(4ul, (600ul + npxb - 1) / npxb));
-			if (ny > orientation_num) ny = (unsigned)orientation_num;
-			cuda_kernel_wavg_wv1<REFCTF,REF3D><<<dim3(npxb, ny),WV1_THREADS,0,stream>>>(
-				g_eulers, projector, image_size, g_img_real, g_img_imag, g_trans_x, g_trans_y, g_weights, g_ctfs,
-				g_wdiff2s_parts, g_wdiff2s_AA, g_wdiff2s_XA, (unsigned)translation_num, (unsigned)orientation_num,
-				weight_norm, significant_weight, part_scale);
-			return;
-		}
 		dim3 grid((image_size + WAVG_TILED_BLOCK_SIZE - 1) / WAVG_TILED_BLOCK_SIZE, orientation_num);
 		cuda_kernel_wavg_tiled<REFCTF,REF3D,WAVG_TILED_BLOCK_SIZE><<<grid,WAVG_TILED_BLOCK_SIZE,3*translation_num*sizeof(XFLOAT),stream>>>(
 			g_eulers,

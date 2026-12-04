@@ -31,6 +31,7 @@
         #define RCTOC(timer,label)
 #endif
 
+#include "src/i49_timer.h"
 #include "src/acc/acc_ctf_cache_job.h"
 #include <sys/time.h>
 #include <stdio.h>
@@ -4022,10 +4023,10 @@ void MlOptimiser::expectationSetup()
 
     // Initialise Projectors and fill vector with power_spectra for all classes
     MultidimArray<RFLOAT> *my_fourier_mask = (XSIZE(helical_fourier_mask) > 0) ? &helical_fourier_mask : NULL;
-    mymodel.setFourierTransformMaps(!fix_tau, nr_threads, strict_lowres_exp, my_fourier_mask);
+    { I49_SCOPE("E: setFourierTransformMaps"); mymodel.setFourierTransformMaps(!fix_tau, nr_threads, strict_lowres_exp, my_fourier_mask); }
 
     // Initialise all weighted sums to zero
-    wsum_model.initZeros();
+    { I49_SCOPE("E: wsum_model.initZeros"); wsum_model.initZeros(); }
 }
 
 void MlOptimiser::expectationSetupCheckMemory(int myverb)
@@ -5139,6 +5140,7 @@ void MlOptimiser::centerClasses()
 
 void MlOptimiser::maximizationOtherParameters()
 {
+	I49_SCOPE("M: maximizationOtherParameters");
     // Note that reconstructions are done elsewhere!
 #ifdef DEBUG
     std::cerr << "Entering maximizationOtherParameters" << std::endl;

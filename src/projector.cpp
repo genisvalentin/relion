@@ -17,6 +17,7 @@
  * source code. Additional authorship citations may be added, but existing
  * author citations must be preserved.
  ***************************************************************************/
+#include "src/i49_timer.h"
 #include "src/projector.h"
 #include <src/jaz/gravis/t3Vector.h>
 #include <src/time.h>
@@ -118,6 +119,7 @@ void Projector::computeFourierTransformMap(
 		int current_size, int nr_threads, bool do_gridding, bool do_heavy, int min_ires,
 		const MultidimArray<RFLOAT>* fourier_mask, bool do_gpu)
 {
+	I49_SCOPE("P: computeFourierTransformMap");
 	TIMING_TIC(TIMING_TOP);
 
 	TIMING_TIC(TIMING_INIT1);

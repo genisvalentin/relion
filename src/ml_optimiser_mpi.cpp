@@ -17,6 +17,10 @@
  * source code. Additional authorship citations may be added, but existing
  * author citations must be preserved.
  ***************************************************************************/
+#include "src/i49_timer.h"
+#ifdef _CUDA_ENABLED
+#include "src/acc/cuda/i49_recon.h"
+#endif
 #include "src/acc/acc_ctf_cache_job.h"
 #include "src/ml_optimiser_mpi.h"
 #include "src/ml_optimiser.h"
@@ -518,6 +522,10 @@ will still yield good performance and possibly a more stable execution. \n" << s
 			}
 		}
 		mymodel.do_gpu = do_gpu;
+#ifdef _CUDA_ENABLED
+		if (do_gpu && !gpuDevices.empty())
+			i49::setDevice(gpuDevices[0]);
+#endif
 	}
 	/************************************************************************/
 #endif // _CUDA_ENABLED or _HIP_ENABLED
@@ -1061,12 +1069,12 @@ void MlOptimiserMpi::expectation()
 #endif
 	if (!node->isLeader())
 	{
-		MlOptimiser::expectationSetup();
+		{ I49_SCOPE("E: expectationSetup"); MlOptimiser::expectationSetup(); }
 
 		mydata.MDimg.clear();
 
 #if !defined(__APPLE__)
-		malloc_trim(0);
+		{ I49_SCOPE("E: malloc_trim"); malloc_trim(0); }
 #endif
 	}
 
@@ -1727,7 +1735,7 @@ void MlOptimiserMpi::expectation()
 					timer.toc(TIMING_MPISLAVEWAIT2);
 					timer.tic(TIMING_MPISLAVEWORK);
 #endif
-					expectationSomeParticles(JOB_FIRST, JOB_LAST);
+					{ I49_SCOPE("E: expectationSomeParticles"); expectationSomeParticles(JOB_FIRST, JOB_LAST); }
 #ifdef TIMING
 					timer.toc(TIMING_MPISLAVEWORK);
 					timer.tic(TIMING_MPISLAVEWAIT3);
@@ -3987,13 +3995,13 @@ void MlOptimiserMpi::iterate()
 			std::cerr << " WARNING: skipping randomisation of particle order because random_seed equals zero..." << std::endl;
 		}
 
-		expectation();
+		{ I49_SCOPE("it: expectation()"); expectation(); }
 		acc_ctf_cache::Job::end_expectation();
 #ifdef DEBUG
 		std::cerr << " finished expectation..." << std::endl;
 #endif
 
-		MPI_Barrier(MPI_COMM_WORLD);
+		{ I49_SCOPE("it: barrier after E"); MPI_Barrier(MPI_COMM_WORLD); }
 
 		if (do_skip_maximization)
 		{
@@ -4017,7 +4025,7 @@ void MlOptimiserMpi::iterate()
 		if (combine_weights_thru_disc)
 			combineAllWeightedSumsViaFile();
 		else
-			combineAllWeightedSums();
+		{ I49_SCOPE("it: combineAllWeightedSums"); combineAllWeightedSums(); }
 #ifdef DEBUG
 		std::cerr << " after combineAllWeightedSums..." << std::endl;
 #endif
@@ -4045,7 +4053,7 @@ void MlOptimiserMpi::iterate()
 					std::cout << " Applying helical symmetry from the last iteration in real space..." << std::endl;
 			}
 		}
-		symmetriseReconstructions();
+		{ I49_SCOPE("it: symmetriseReconstructions"); symmetriseReconstructions(); }
 
 		if ( (verb > 0) && (node->isLeader()) && (fn_local_symmetry_masks.size() != 0) && (fn_local_symmetry_operators.size() != 0) )
 			std::cout << " Applying local symmetry in real space..." << std::endl;
@@ -4063,7 +4071,7 @@ void MlOptimiserMpi::iterate()
 
 			// For asymmetric molecules, join 2 half-reconstructions at the lowest resolutions to prevent them from diverging orientations
 			if (low_resol_join_halves > 0.)
-				joinTwoHalvesAtLowResolution();
+			{ I49_SCOPE("it: joinTwoHalvesAtLowResolution"); joinTwoHalvesAtLowResolution(); }
 
 #ifdef DEBUG
 			std::cerr << " before compareHalves..." << std::endl;
@@ -4092,9 +4100,9 @@ void MlOptimiserMpi::iterate()
 			// Sjors 27-oct-2015
 			// Calculate gold-standard FSC curve
 			if (do_phase_random_fsc && (fn_mask != "None" || mymodel.nr_bodies > 1) )
-				reconstructUnregularisedMapAndCalculateSolventCorrectedFSC();
+			{ I49_SCOPE("it: unregularised map + solvent-corrected FSC"); reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(); }
 			else
-				compareTwoHalves();
+			{ I49_SCOPE("it: compareTwoHalves"); compareTwoHalves(); }
 #ifdef DEBUG
 			std::cerr << " after compareHalves..." << std::endl;
 #endif
@@ -4154,7 +4162,7 @@ void MlOptimiserMpi::iterate()
 		timer.tic(TIMING_MAX);
 #endif
 
-		maximization();
+		{ I49_SCOPE("it: maximization()"); maximization(); }
 
 		// Make sure all nodes have the same resolution, set the data_vs_prior array from half1 also for half2
 		// Because there is an if-statement on ave_Pmax to set the image size, also make sure this one is the same for both halves
@@ -4225,13 +4233,13 @@ void MlOptimiserMpi::iterate()
         timer.tic(TIMING_SOLVFLAT);
 #endif
         if (do_solvent && !has_converged)
-        	solventFlatten();
+        { I49_SCOPE("it: solventFlatten"); solventFlatten(); }
 #ifdef TIMING
         timer.toc(TIMING_SOLVFLAT);
         timer.tic(TIMING_UPDATERES);
 #endif
         // Re-calculate the current resolution, do this before writing to get the correct values in the output files
-        updateCurrentResolution();
+        { I49_SCOPE("it: updateCurrentResolution"); updateCurrentResolution(); }
 #ifdef TIMING
         timer.toc(TIMING_UPDATERES);
         timer.tic(TIMING_ITER_WRITE);
@@ -4250,6 +4258,7 @@ void MlOptimiserMpi::iterate()
 		if (node->rank == 1 || (do_split_random_halves && !do_join_random_halves && node->rank == 2))
 		{
 			//Only the first_follower of each subset writes model to disc (do not write the data.star file, only leader will do this)
+			I49_SCOPE("it: write (model, follower)");
 			MlOptimiser::write(DO_WRITE_SAMPLING, DONT_WRITE_DATA, DO_WRITE_OPTIMISER, DO_WRITE_MODEL, node->rank);
 		}
 		else if (node->isLeader())

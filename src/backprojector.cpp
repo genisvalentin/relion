@@ -24,7 +24,12 @@
  *      Author: scheres
  */
 
+#include "src/i49_timer.h"
 #include "src/backprojector.h"
+#include <chrono>
+#ifdef _CUDA_ENABLED
+#include "src/acc/cuda/i49_recon.h"
+#endif
 
 #ifdef TIMING
 	#define RCTIC(timer,label) (timer.tic(label))
@@ -1049,6 +1054,7 @@ void BackProjector::updateSSNRarrays(RFLOAT tau2_fudge,
                                      bool is_whole_instead_of_half,
 									 bool correct_tau2_by_avgctf2)
 {
+	I49_SCOPE("BP: updateSSNRarrays");
 	// never rely on references (handed to you from the outside) for computation:
 	// they could be the same (i.e. reconstruct(..., dummy, dummy, dummy, dummy, ...); )
 	MultidimArray<RFLOAT> sigma2, data_vs_prior, fourier_coverage;
@@ -1418,6 +1424,41 @@ void BackProjector::reconstruct(MultidimArray<RFLOAT> &vol_out,
 	int ReconS_24 = ReconTimer.setNew(" RcS24_extra ");
 #endif
 
+	I49_SCOPE("BP: reconstruct (total)");
+#ifdef _CUDA_ENABLED
+	// I49: GPU double-precision chain for the default direct path (RELION_I49_RECON=1; =2 adds a CPU check).
+	{
+		static thread_local int i49_in_check = 0;
+		if (i49::mode() > 0 && !i49_in_check && weight_out == 0 && !printTimes &&
+		    (skip_gridding || max_iter_preweight <= 0) && ref_dim == 3 &&
+		    (interpolator == TRILINEAR || interpolator == NEAREST_NEIGHBOUR))
+		{
+			i49::ReconParams rp;
+			rp.ori_size = ori_size; rp.r_max = r_max; rp.ref_dim = ref_dim; rp.data_dim = data_dim;
+			rp.interpolator = interpolator; rp.r_min_nn = r_min_nn; rp.minres_map = minres_map;
+			rp.padding_factor = padding_factor; rp.tau2_fudge = tau2_fudge; rp.do_map = do_map;
+			MultidimArray<RFLOAT> vol_gpu;
+			double gpu_ms = 0.;
+			bool served;
+			{ I49_SCOPE("rc: GPU chain (I49)"); served = i49::reconstructGpu(data, weight, tau2, rp, vol_gpu, &gpu_ms); }
+			if (served)
+			{
+				if (i49::mode() == 2)
+				{
+					i49_in_check = 1;
+					const auto i49_t0 = std::chrono::steady_clock::now();
+					reconstruct(vol_out, max_iter_preweight, do_map, tau2, tau2_fudge, normalise, minres_map, printTimes, weight_out);
+					const double cpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - i49_t0).count();
+					i49_in_check = 0;
+					i49::reportCheck(vol_gpu, vol_out, rp, gpu_ms, cpu_ms);
+				}
+				vol_out.moveFrom(vol_gpu);
+				return;
+			}
+		}
+	}
+#endif
+	i49t::Scope *i49_prep = new i49t::Scope("rc: decenter/regularise/divide");
 	RCTIC(ReconTimer,ReconS_1);
 	const int max_r2 = ROUND(r_max * padding_factor) * ROUND(r_max * padding_factor);
 	RFLOAT oversampling_correction = (ref_dim == 3) ? (padding_factor * padding_factor * padding_factor) : (padding_factor * padding_factor);
@@ -1785,8 +1826,9 @@ void BackProjector::reconstruct(MultidimArray<RFLOAT> &vol_out,
 	// Now do inverse FFT and window to original size in real-space
 	// Pass the transformer to prevent making and clearing a new one before clearing the one declared above....
 	// The latter may give memory problems as detected by electric fence....
+	delete i49_prep; i49_prep = nullptr;
 	RCTIC(ReconTimer,ReconS_17);
-	windowToOridimRealSpace(transformer, vol_out, printTimes);
+	{ I49_SCOPE("rc: windowToOridimRealSpace (iFFT+mask)"); windowToOridimRealSpace(transformer, vol_out, printTimes); }
 	RCTOC(ReconTimer,ReconS_17);
 
 #endif
@@ -1799,7 +1841,7 @@ void BackProjector::reconstruct(MultidimArray<RFLOAT> &vol_out,
 	// Correct for the linear/nearest-neighbour interpolation that led to the data array
 	RCTIC(ReconTimer,ReconS_18);
 
-	griddingCorrect(vol_out);
+	{ I49_SCOPE("rc: griddingCorrect"); griddingCorrect(vol_out); }
 
 	RCTOC(ReconTimer,ReconS_18);
 	RCTIC(ReconTimer,ReconS_23);
@@ -2150,6 +2192,7 @@ void BackProjector::symmetrise(int nr_helical_asu, RFLOAT helical_twist, RFLOAT 
 
 void BackProjector::enforceHermitianSymmetry()
 {
+	I49_SCOPE("BP: enforceHermitianSymmetry");
 	for (int iz = STARTINGZ(data); iz <=FINISHINGZ(data); iz++)
 	{
 		// Make sure all points are only included once.
@@ -2316,6 +2359,7 @@ void BackProjector::applyHelicalSymmetry(int nr_helical_asu, RFLOAT helical_twis
 
 void BackProjector::applyPointGroupSymmetry(int threads)
 {
+	I49_SCOPE("BP: applyPointGroupSymmetry");
 
 //#define DEBUG_SYMM
 #ifdef DEBUG_SYMM

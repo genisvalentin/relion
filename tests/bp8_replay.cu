@@ -47,5 +47,22 @@ int main(int argc, char **argv)
 			nz += a[i] != 0; onlyA += (a[i] != 0 && x[i] == 0); onlyX += (x[i] != 0 && a[i] == 0); }
 		printf("%-6s nonzero %zu  floor(tiled vs tiled) rel_rms %.3e   bp8 vs tiled rel_rms %.3e  only_tiled %zu only_bp8 %zu\n", nm[c], nz, sqrt(fl / den), sqrt(dx / den), onlyA, onlyX);
 	}
+	{
+		// ratio data/weight per voxel (what the reconstruction divides): floor vs bp8, rms and max relative
+		std::vector<float> ar(NV), aw(NV), br(NV), bw(NV), xr(NV), xw(NV);
+		cudaMemcpy(ar.data(), v[0][0], NV * 4, cudaMemcpyDeviceToHost); cudaMemcpy(aw.data(), v[0][2], NV * 4, cudaMemcpyDeviceToHost);
+		cudaMemcpy(br.data(), v[1][0], NV * 4, cudaMemcpyDeviceToHost); cudaMemcpy(bw.data(), v[1][2], NV * 4, cudaMemcpyDeviceToHost);
+		cudaMemcpy(xr.data(), v[2][0], NV * 4, cudaMemcpyDeviceToHost); cudaMemcpy(xw.data(), v[2][2], NV * 4, cudaMemcpyDeviceToHost);
+		double den = 0, fl = 0, dx = 0, mfl = 0, mdx = 0; size_t n = 0;
+		for (size_t i = 0; i < NV; i++) if (aw[i] > 0) { double ra = ar[i] / aw[i]; den += ra * ra; n++; }
+		const double rms = sqrt(den / n);
+		for (size_t i = 0; i < NV; i++) if (aw[i] > 0)
+		{
+			const double ra = ar[i] / aw[i], rb = br[i] / bw[i], rx = xr[i] / xw[i];
+			fl += (ra - rb) * (ra - rb); dx += (ra - rx) * (ra - rx);
+			mfl = fmax(mfl, fabs(ra - rb) / rms); mdx = fmax(mdx, fabs(ra - rx) / rms);
+		}
+		printf("ratio real/weight: floor rel_rms %.3e max %.3e   bp8 rel_rms %.3e max %.3e\n", sqrt(fl / den), mfl, sqrt(dx / den), mdx);
+	}
 	return 0;
 }

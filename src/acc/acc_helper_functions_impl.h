@@ -1015,7 +1015,10 @@ void runBackProjectKernel(
 							{
 								static std::atomic<long> ncall(0);
 								static const long at = std::getenv("RELION_BP8_DUMP_AT") ? atol(std::getenv("RELION_BP8_DUMP_AT")) : 1000;
-								if (ncall++ == at)
+								static const long ndump = std::getenv("RELION_BP8_DUMP_N") ? atol(std::getenv("RELION_BP8_DUMP_N")) : 1;
+								static const long step = std::getenv("RELION_BP8_DUMP_STEP") ? atol(std::getenv("RELION_BP8_DUMP_STEP")) : 97;
+								const long icall = ncall++;
+								if (icall >= at && (icall - at) % step == 0 && (icall - at) / step < ndump)
 								{
 									cudaStreamSynchronize(optStream);
 									const size_t np = (size_t)imgX*imgY, nw = (size_t)imageCount*translation_num;
@@ -1029,12 +1032,13 @@ void runBackProjectKernel(
 									cudaMemcpy(&h[o], trans_y, translation_num*4, cudaMemcpyDeviceToHost); o += translation_num;
 									cudaMemcpy(&h[o], d_weights, nw*4, cudaMemcpyDeviceToHost); o += nw;
 									cudaMemcpy(&h[o], d_eulers, 9*imageCount*4, cudaMemcpyDeviceToHost); o += 9*imageCount;
-									FILE *f = fopen(dumpf, "wb");
+									const std::string fname = ndump > 1 ? std::string(dumpf) + "." + std::to_string((icall - at) / step) : std::string(dumpf);
+									FILE *f = fopen(fname.c_str(), "wb");
 									long hdr[12] = { imgX, imgY, (long)translation_num, (long)imageCount, BP.maxR2, (long)BP.mdlX, (long)BP.mdlY, (long)BP.mdlZ,
 									                 (long)BP.mdlInitY, (long)BP.mdlInitZ, (long)ctf_premultiplied, 0 };
 									float sc[3] = { (float)significant_weight, (float)weight_norm, (float)BP.padding_factor };
 									fwrite(hdr, sizeof(long), 12, f); fwrite(sc, 4, 3, f); fwrite(h.data(), 4, h.size(), f); fclose(f);
-									std::fprintf(stderr, " BP8 dump written: %s\n", dumpf);
+									std::fprintf(stderr, " BP8 dump written: %s\n", fname.c_str());
 								}
 							}
 							// enough blocks to fill the GPU for small images: split the orientations into up to 4 ranges
@@ -1043,7 +1047,28 @@ void runBackProjectKernel(
 							unsigned ny = bp8_split_env > 0 ? (unsigned)bp8_split_env : (unsigned)std::max(1ul, std::min(4ul, (600ul + npxb - 1) / npxb));
 							if (ny > imageCount) ny = std::max(1ul, imageCount);
 							const dim3 nblk(npxb, ny);
-							if(ctf_premultiplied)
+							// BP9: 2D pixel tiles + shared-memory voxel table (RELION_BP9=0 = BP8)
+							static const bool bp9 = !(std::getenv("RELION_BP9") != nullptr && std::getenv("RELION_BP9")[0] == '0');
+							const unsigned ntile = ((imgX + BP9_TW - 1) / BP9_TW) * ((imgY + BP9_TH - 1) / BP9_TH);
+							if (bp9 && ctf_premultiplied)
+								cuda_kernel_backproject3D_bp9<true><<<ntile,BP9_THREADS,0,optStream>>>(
+									d_img_real, d_img_imag, trans_x, trans_y,
+									d_weights, d_Minvsigma2s, d_ctfs,
+									(unsigned)translation_num, (unsigned)imageCount, significant_weight, weight_norm, d_eulers,
+									BP.d_mdlReal, BP.d_mdlImag, BP.d_mdlWeight,
+									BP.maxR2, BP.padding_factor,
+									imgX, imgY, imgX*imgY,
+									BP.mdlX, BP.mdlY, BP.mdlInitY, BP.mdlInitZ);
+							else if (bp9)
+								cuda_kernel_backproject3D_bp9<false><<<ntile,BP9_THREADS,0,optStream>>>(
+									d_img_real, d_img_imag, trans_x, trans_y,
+									d_weights, d_Minvsigma2s, d_ctfs,
+									(unsigned)translation_num, (unsigned)imageCount, significant_weight, weight_norm, d_eulers,
+									BP.d_mdlReal, BP.d_mdlImag, BP.d_mdlWeight,
+									BP.maxR2, BP.padding_factor,
+									imgX, imgY, imgX*imgY,
+									BP.mdlX, BP.mdlY, BP.mdlInitY, BP.mdlInitZ);
+							else if(ctf_premultiplied)
 								cuda_kernel_backproject3D_bp8<true><<<nblk,BP8_THREADS,0,optStream>>>(
 									d_img_real, d_img_imag, trans_x, trans_y,
 									d_weights, d_Minvsigma2s, d_ctfs,

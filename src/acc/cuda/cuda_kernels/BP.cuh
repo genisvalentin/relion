@@ -1338,4 +1338,310 @@ __global__ void __launch_bounds__(BP8_THREADS) cuda_kernel_backproject3D_bp8(
 #endif
 }
 
+/*
+ * BP9: BP8 on 2D pixel tiles with a block-level shared-memory voxel table.
+ *
+ * Over all significant orientations of a particle, the pixels of a small 2D tile touch only a few hundred to ~1.5k
+ * distinct voxels (captured TRPV5 order-6 particle: 16x8 tile, max 1469; BP8's register merging alone still issues
+ * ~40x more global atomics than that). Each block takes a BP9_TW x BP9_TH pixel tile; threads keep BP8's two held
+ * voxel cells in registers, and a displaced cell is added into an open-addressing hash table in shared memory
+ * (key = global voxel index, linear probing, BP9_PROBES slots; a corner that finds no slot goes straight to the global
+ * volumes). The table is added to the global volumes once at the end. Per (orientation, pixel) the arithmetic is
+ * BP8's; only the association of the per-voxel float additions changes.
+ */
+#ifndef BP9_TW
+#define BP9_TW 16
+#endif
+#ifndef BP9_TH
+#define BP9_TH 8
+#endif
+#define BP9_THREADS (BP9_TW * BP9_TH)
+#ifndef BP9_HASH_LOG2
+#define BP9_HASH_LOG2 11
+#endif
+#define BP9_HASH (1u << BP9_HASH_LOG2)
+#define BP9_PROBES 32
+#define BP9_EMPTY 0xffffffffu
+
+__device__ __forceinline__ void bp9_add_cell(unsigned i000, unsigned mdl_x, unsigned mdl_xy,
+		const XFLOAT *acc_r, const XFLOAT *acc_i, const XFLOAT *acc_w,
+		unsigned *s_key, XFLOAT *s_vr, XFLOAT *s_vi, XFLOAT *s_vw,
+		XFLOAT *g_r, XFLOAT *g_i, XFLOAT *g_w)
+{
+	const unsigned i010 = i000 + mdl_x, i100 = i000 + mdl_xy, i110 = i100 + mdl_x;
+	const unsigned idx[8] = { i000, i000 + 1, i010, i010 + 1, i100, i100 + 1, i110, i110 + 1 };
+#pragma unroll
+	for (int k = 0; k < 8; k++)
+	{
+		const unsigned v = idx[k];
+		unsigned h = (v * 2654435761u) >> (32 - BP9_HASH_LOG2);
+		bool done = false;
+		for (int probe = 0; probe < BP9_PROBES; probe++)
+		{
+			unsigned key = ((volatile unsigned *)s_key)[h];
+			if (key == BP9_EMPTY)
+				key = atomicCAS(&s_key[h], BP9_EMPTY, v);
+			if (key == BP9_EMPTY || key == v)
+			{
+				atomicAdd(&s_vr[h], acc_r[k]);
+				atomicAdd(&s_vi[h], acc_i[k]);
+				atomicAdd(&s_vw[h], acc_w[k]);
+				done = true;
+				break;
+			}
+			h = (h + 1) & (BP9_HASH - 1);
+		}
+		if (!done)
+		{
+			cuda_atomic_add(&g_r[v], acc_r[k]);
+			cuda_atomic_add(&g_i[v], acc_i[k]);
+			cuda_atomic_add(&g_w[v], acc_w[k]);
+		}
+	}
+}
+
+template < bool CTF_PREMULTIPLIED >
+__global__ void __launch_bounds__(BP9_THREADS) cuda_kernel_backproject3D_bp9(
+		const XFLOAT * __restrict__ g_img_real,
+		const XFLOAT * __restrict__ g_img_imag,
+		const XFLOAT * __restrict__ g_trans_x,
+		const XFLOAT * __restrict__ g_trans_y,
+		const XFLOAT * __restrict__ g_weights,
+		const XFLOAT * __restrict__ g_Minvsigma2s,
+		const XFLOAT * __restrict__ g_ctfs,
+		unsigned translation_num,
+		unsigned orientation_num,
+		XFLOAT significant_weight,
+		XFLOAT weight_norm,
+		const XFLOAT * __restrict__ g_eulers,
+		XFLOAT *g_model_real,
+		XFLOAT *g_model_imag,
+		XFLOAT *g_model_weight,
+		int max_r2,
+		XFLOAT padding_factor,
+		unsigned img_x,
+		unsigned img_y,
+		unsigned img_xy,
+		unsigned mdl_x,
+		unsigned mdl_y,
+		int mdl_inity,
+		int mdl_initz)
+{
+	__shared__ XFLOAT s_pw[BP8_CAP_PAIRS], s_ptx[BP8_CAP_PAIRS], s_pty[BP8_CAP_PAIRS];
+	__shared__ unsigned s_po[BP8_CAP_PAIRS];
+	__shared__ XFLOAT s_eul[BP8_MAX_ROUND_ORI * 6];
+	__shared__ unsigned s_wc[BP9_THREADS / 32];
+	__shared__ unsigned s_key[BP9_HASH];
+	__shared__ XFLOAT s_vr[BP9_HASH], s_vi[BP9_HASH], s_vw[BP9_HASH];
+	__shared__ unsigned s_n;
+
+	const unsigned tid = threadIdx.x;
+	const unsigned lane = tid & 31u, warp = tid >> 5;
+	const unsigned tiles_x = (img_x + BP9_TW - 1) / BP9_TW;
+	const unsigned gx = (blockIdx.x % tiles_x) * BP9_TW + tid % BP9_TW;
+	const unsigned gy = (blockIdx.x / tiles_x) * BP9_TH + tid / BP9_TW;
+	const bool in_img = gx < img_x && gy < img_y;
+	const unsigned px = in_img ? gy * img_x + gx : 0u;
+	const int x = px % img_x;
+	int y = px / img_x;
+	if (y > (int)(img_y / 2))
+		y = y - img_y;
+
+	const int max_r2_vol = max_r2 * padding_factor * padding_factor;
+	// Conservative pixel skip: rotation preserves |(x,y)|, so a pixel with (x^2+y^2)*pad^2 well above max_r2_vol never
+	// passes the per-orientation radius test below.
+	const bool maybe_inside = in_img &&
+			(XFLOAT)(x * x + y * y) * padding_factor * padding_factor <= (XFLOAT)max_r2_vol * (XFLOAT)1.001 + (XFLOAT)2.;
+	if (!__syncthreads_or(maybe_inside))
+		return;
+	for (unsigned e = tid; e < BP9_HASH; e += BP9_THREADS)
+	{
+		s_key[e] = BP9_EMPTY; s_vr[e] = 0.; s_vi[e] = 0.; s_vw[e] = 0.;
+	}
+	// (made visible by the first __syncthreads of the round loop)
+
+	XFLOAT img_real = 0., img_imag = 0., minvsigma2 = 0., ctf = 0.;
+	if (in_img)
+	{
+		img_real = g_img_real[px]; img_imag = g_img_imag[px];
+		minvsigma2 = g_Minvsigma2s[px]; ctf = g_ctfs[px];
+	}
+	const unsigned mdl_xy = mdl_x * mdl_y;
+
+	// current voxel cell and its eight corner sums
+	bool have = false;
+	unsigned cur = 0;
+	XFLOAT acc_r[8], acc_i[8], acc_w[8];
+#pragma unroll
+	for (int k = 0; k < 8; k++) { acc_r[k] = 0.; acc_i[k] = 0.; acc_w[k] = 0.; }
+#ifdef BP8_TWO_CELLS
+	bool have2 = false;
+	unsigned cur2 = 0;
+	XFLOAT acc2_r[8], acc2_i[8], acc2_w[8];
+#pragma unroll
+	for (int k = 0; k < 8; k++) { acc2_r[k] = 0.; acc2_i[k] = 0.; acc2_w[k] = 0.; }
+#endif
+
+	// blockIdx.y selects a contiguous orientation range (more blocks for small images; merging restarts per range)
+	const unsigned ori_begin = (unsigned)(((unsigned long long)orientation_num * blockIdx.y) / gridDim.y);
+	const unsigned ori_end   = (unsigned)(((unsigned long long)orientation_num * (blockIdx.y + 1)) / gridDim.y);
+	unsigned round_ori = BP8_CAP_PAIRS / translation_num;
+	if (round_ori < 1) round_ori = 1;
+	if (round_ori > BP8_MAX_ROUND_ORI) round_ori = BP8_MAX_ROUND_ORI;
+	for (unsigned o0 = ori_begin; o0 < ori_end; o0 += round_ori)
+	{
+		const unsigned o1 = min(ori_end, o0 + round_ori);
+		const unsigned nflat = (o1 - o0) * translation_num;
+		if (tid == 0) s_n = 0;
+		for (unsigned e = tid; e < (o1 - o0) * 6; e += BP9_THREADS)
+		{
+			const unsigned oo = e / 6, c = e % 6;
+			s_eul[e] = g_eulers[(size_t)(o0 + oo) * 9 + (c < 2 ? c : (c < 4 ? c + 1 : c + 2))];   // 0,1,3,4,6,7
+		}
+		__syncthreads();
+		// Ordered block-wide compaction of the significant (orientation, translation) pairs of this round
+		for (unsigned f0 = 0; f0 < nflat; f0 += BP9_THREADS)
+		{
+			const unsigned f = f0 + tid;
+			XFLOAT w = 0.;
+			bool sig = false;
+			if (f < nflat)
+			{
+				w = g_weights[(size_t)o0 * translation_num + f];
+				sig = (w >= significant_weight);
+			}
+			const unsigned mask = __ballot_sync(0xffffffffu, sig);
+			if (lane == 0) s_wc[warp] = __popc(mask);
+			__syncthreads();
+			unsigned off = s_n;
+			for (unsigned ww = 0; ww < warp; ww++) off += s_wc[ww];
+			if (sig)
+			{
+				const unsigned pos = off + __popc(mask & ((1u << lane) - 1u));
+				const unsigned itrans = f % translation_num;
+				s_pw [pos] = w / weight_norm;
+				s_ptx[pos] = g_trans_x[itrans];
+				s_pty[pos] = g_trans_y[itrans];
+				s_po [pos] = f / translation_num;      // orientation relative to o0
+			}
+			__syncthreads();
+			if (tid == 0) { unsigned t = 0; for (unsigned ww = 0; ww < BP9_THREADS / 32; ww++) t += s_wc[ww]; s_n += t; }
+			__syncthreads();
+		}
+		const unsigned n = s_n;
+
+		// Walk the orientations of this round in order (all lanes of a warp at the same orientation)
+		unsigned i = 0;
+		while (i < n)
+		{
+			const unsigned o = s_po[i];
+			unsigned i_end = i + 1;
+			while (i_end < n && s_po[i_end] == o) i_end++;
+
+			bool contrib = false;
+			unsigned base = 0;
+			XFLOAT d_r = 0., d_i = 0., d_w = 0., fx = 0., fy = 0., fz = 0.;
+			if (maybe_inside)
+			{
+				const XFLOAT e0 = s_eul[o*6+0], e1 = s_eul[o*6+1];
+				const XFLOAT e3 = s_eul[o*6+2], e4 = s_eul[o*6+3];
+				const XFLOAT e6 = s_eul[o*6+4], e7 = s_eul[o*6+5];
+				XFLOAT xp = (e0 * x + e1 * y ) * padding_factor;
+				XFLOAT yp = (e3 * x + e4 * y ) * padding_factor;
+				XFLOAT zp = (e6 * x + e7 * y ) * padding_factor;
+				if ( ( xp * xp + yp * yp  + zp * zp ) <= max_r2_vol)
+				{
+					XFLOAT Fweight = (XFLOAT) 0.0, real = (XFLOAT) 0.0, imag = (XFLOAT) 0.0;
+					for (unsigned j = i; j < i_end; j++)
+					{
+						XFLOAT weight;
+						if(CTF_PREMULTIPLIED)
+						{
+							weight = s_pw[j] * minvsigma2;
+							Fweight += weight * ctf;
+						}
+						else
+						{
+							weight = s_pw[j] * ctf * minvsigma2;
+							Fweight += weight * ctf;
+						}
+						XFLOAT temp_real, temp_imag;
+						translatePixel(x, y, s_ptx[j], s_pty[j], img_real, img_imag, temp_real, temp_imag);
+						real += temp_real * weight;
+						imag += temp_imag * weight;
+					}
+					if (Fweight > (XFLOAT) 0.0)
+					{
+						if (xp < (XFLOAT) 0.0)
+						{
+							xp = -xp; yp = -yp; zp = -zp; imag = -imag;
+						}
+						int x0 = floorf(xp); fx = xp - x0;
+						int y0 = floorf(yp); fy = yp - y0; y0 -= mdl_inity;
+						int z0 = floorf(zp); fz = zp - z0; z0 -= mdl_initz;
+						base = z0 * mdl_xy + y0 * mdl_x + x0;
+						d_r = real; d_i = imag; d_w = Fweight;
+						contrib = true;
+					}
+				}
+			}
+			if (contrib)
+			{
+				const XFLOAT mfx = (XFLOAT)1.0 - fx, mfy = (XFLOAT)1.0 - fy, mfz = (XFLOAT)1.0 - fz;
+				const XFLOAT dd[8] = { mfz * mfy * mfx, mfz * mfy * fx, mfz * fy * mfx, mfz * fy * fx,
+				                        fz * mfy * mfx,  fz * mfy * fx,  fz * fy * mfx,  fz * fy * fx };
+#ifdef BP8_TWO_CELLS
+				if (have2 && base == cur2 && base != cur)
+				{
+#pragma unroll
+					for (int k = 0; k < 8; k++) { acc2_r[k] += dd[k] * d_r; acc2_i[k] += dd[k] * d_i; acc2_w[k] += dd[k] * d_w; }
+				}
+				else
+				{
+					if (have && base != cur)
+					{
+						// current cell becomes the second one; the old second one is scattered
+						if (have2) bp9_add_cell(cur2, mdl_x, mdl_xy, acc2_r, acc2_i, acc2_w, s_key, s_vr, s_vi, s_vw, g_model_real, g_model_imag, g_model_weight);
+#pragma unroll
+						for (int k = 0; k < 8; k++) { acc2_r[k] = acc_r[k]; acc2_i[k] = acc_i[k]; acc2_w[k] = acc_w[k]; acc_r[k] = 0.; acc_i[k] = 0.; acc_w[k] = 0.; }
+						cur2 = cur; have2 = true;
+					}
+#pragma unroll
+					for (int k = 0; k < 8; k++) { acc_r[k] += dd[k] * d_r; acc_i[k] += dd[k] * d_i; acc_w[k] += dd[k] * d_w; }
+					cur = base; have = true;
+				}
+#else
+				if (have && base != cur)
+				{
+					bp9_add_cell(cur, mdl_x, mdl_xy, acc_r, acc_i, acc_w, s_key, s_vr, s_vi, s_vw, g_model_real, g_model_imag, g_model_weight);
+#pragma unroll
+					for (int k = 0; k < 8; k++) { acc_r[k] = 0.; acc_i[k] = 0.; acc_w[k] = 0.; }
+				}
+#pragma unroll
+				for (int k = 0; k < 8; k++) { acc_r[k] += dd[k] * d_r; acc_i[k] += dd[k] * d_i; acc_w[k] += dd[k] * d_w; }
+				cur = base; have = true;
+#endif
+			}
+			i = i_end;
+		}
+		__syncthreads();   // all lanes done with this round's pairs before they are overwritten
+	}
+	if (have) bp9_add_cell(cur, mdl_x, mdl_xy, acc_r, acc_i, acc_w, s_key, s_vr, s_vi, s_vw, g_model_real, g_model_imag, g_model_weight);
+#ifdef BP8_TWO_CELLS
+	if (have2) bp9_add_cell(cur2, mdl_x, mdl_xy, acc2_r, acc2_i, acc2_w, s_key, s_vr, s_vi, s_vw, g_model_real, g_model_imag, g_model_weight);
+#endif
+	__syncthreads();
+	for (unsigned e = tid; e < BP9_HASH; e += BP9_THREADS)
+	{
+		const unsigned v = s_key[e];
+		if (v != BP9_EMPTY)
+		{
+			cuda_atomic_add(&g_model_real[v], s_vr[e]);
+			cuda_atomic_add(&g_model_imag[v], s_vi[e]);
+			cuda_atomic_add(&g_model_weight[v], s_vw[e]);
+		}
+	}
+}
+
+
 #endif /* CUDA_PB_KERNELS_CUH_ */

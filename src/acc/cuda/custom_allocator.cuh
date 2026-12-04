@@ -152,6 +152,64 @@ private:
 
 	omp_lock_t mutex;
 
+	// H8: lazy reclaim of deferred frees (default on; RELION_H8_LAZY=0 = original full-list scan on every
+	// allocation). Deferred frees are kept on their own pending list; the per-allocation path polls only that list,
+	// and only every h8PollEvery-th call (RELION_H8_POLL_EVERY, default 16) or when the request cannot be served.
+	// tryAlloc/canServe (A2 admission) always reclaim fully, so batching decisions see the same reclaimable memory.
+	// The old scan restarted from the list head after every free (~300 cudaEventQuery per particle on FIX-BG-L3).
+	bool h8Lazy;
+	unsigned h8PollEvery;
+	size_t h8Calls;
+	std::vector<Alloc*> h8Pending;
+
+	void _h8ReadEnv()
+	{
+		const char *e = std::getenv("RELION_H8_LAZY");
+		h8Lazy = !(e != NULL && e[0] == '0');
+		const char *n = std::getenv("RELION_H8_POLL_EVERY");
+		h8PollEvery = (n != NULL && atoi(n) > 0) ? (unsigned) atoi(n) : 16u;
+		h8Calls = 0;
+	}
+
+	void _h8Forget(Alloc *a)
+	{
+		for (size_t i = 0; i < h8Pending.size(); i++)
+			if (h8Pending[i] == a)
+			{
+				h8Pending[i] = h8Pending.back();
+				h8Pending.pop_back();
+				return;
+			}
+	}
+
+	// Free every pending allocation whose ready event has completed (lazy mode).
+	bool _h8FreePendingReady()
+	{
+		bool somethingFreed(false);
+		size_t i = 0;
+		while (i < h8Pending.size())
+		{
+			Alloc *curr = h8Pending[i];
+			cudaError_t e = cudaEventQuery(curr->readyEvent);
+			if (e == cudaSuccess)
+			{
+				h8Pending[i] = h8Pending.back();   // remove before _free (which would search the list)
+				h8Pending.pop_back();
+				curr->freeWhenReady = false;       // _free clears it anyway; avoids a second search
+				_free(curr);
+				somethingFreed = true;
+			}
+			else if (e != cudaErrorNotReady)
+			{
+				_printState();
+				HandleError( e, __FILE__, __LINE__ );
+			}
+			else
+				i++;
+		}
+		return somethingFreed;
+	}
+
 
 	//Look for the first suited space
 	Alloc *_getFirstSuitedFree(size_t size)
@@ -187,6 +245,8 @@ private:
 	//Free allocs with recorded ready events
 	bool _freeReadyAllocs()
 	{
+		if (h8Lazy)
+			return _h8FreePendingReady();
 		bool somethingFreed(false);
 		Alloc *next = first;
 		Alloc *curr;
@@ -400,6 +460,9 @@ private:
 
 		a->free = true;
 
+		if (h8Lazy && a->freeWhenReady)
+			_h8Forget(a);
+
 		// Clear any deferred-free state: alloc() may hand this record out again as an exact fit,
 		// and a stale freeWhenReady/readyEvent would make _freeReadyAllocs() free it under its new owner.
 		if (a->readyEvent != 0)
@@ -487,6 +550,7 @@ private:
 
 	void _clear()
 	{
+		h8Pending.clear();
 		if (first->ptr != NULL)
 			DEBUG_HANDLE_ERROR(cudaFree( first->ptr ));
 
@@ -507,6 +571,7 @@ public:
 	CudaCustomAllocator(size_t size, size_t alignmentSize):
 		totalSize(size), alignmentSize(alignmentSize), first(0), cache(true)
 	{
+		_h8ReadEnv();
 		_setup();
 
 		omp_init_lock(&mutex);
@@ -527,7 +592,9 @@ public:
 	// activity-dump bookkeeping.
 	Alloc* _alloc(size_t requestedSize, bool fatal, size_t keepFree)
 	{
-		_freeReadyAllocs();
+		bool h8Polled = (!h8Lazy || !fatal || (++h8Calls % h8PollEvery) == 0);
+		if (h8Polled)
+			_freeReadyAllocs();
 
 //		printf("alloc: %u ", size);
 //		_printState();
@@ -553,6 +620,10 @@ public:
 				return NULL;
 
 			Alloc *curAlloc = _getFirstSuitedFree(size);
+
+			// H8 lazy mode: a skipped poll must not push a servable request into the blocking recovery path below.
+			if (curAlloc == NULL && !h8Polled && _freeReadyAllocs())
+				curAlloc = _getFirstSuitedFree(size);
 
 			if (curAlloc == NULL && !fatal)
 				return NULL;
@@ -685,6 +756,8 @@ public:
 		Lock ml(&mutex);
 		if (!keepRecorded || a->readyEvent == 0)
 			a->markReadyEvent(stream);
+		if (h8Lazy && !a->freeWhenReady && !a->free)
+			h8Pending.push_back(a);
 		a->freeWhenReady = true;
 	}
 

@@ -56,6 +56,7 @@ L2 parity (G3 RG3 RE2 L5 RL5, 2 reps, same binary): no pose/offset column differ
 - **FD1 register sums**: 114.5 vs 114.8 s — no gain (`baf94b69`, reverted).
 - **BP9** 2D pixel tile + block-shared voxel hash (`580645f5`): L2 red sectors 16.2M → 0.37M (43×) but 2.77 ms vs BP8 1.19 ms (best tuned 1.79 ms); shared-memory float `atomicAdd` compiles to an `ATOMS.CAS` loop on sm_89 (768 sites). Offline model `runs/BP8/sim_atomics.py` (matches ncu: 16.07M predicted vs 16.2M measured for two held cells).
 - **BP10** per-thread direct-mapped shared-memory voxel cache (no atomics, conflict-free columns): 1.26–1.35 ms, no gain (occupancy 16%).
+- **PC1** (after v7, `wp/PC1` @ `c878a506`): per-thread cache of the fine-pass reference projections, reused by wavg of the same particle (same class stream, stamp per orientation, single class/image). Bitwise check mode on RE2/L5/G3 and TRPV5: 0 mismatches, every wavg call served from the cache; TRPV5 order-6 E-step 113.3 s on vs 112.4 s off, final iteration 239.0 vs 239.5 s — no gain (the cache writes in the fine kernel cost what wavg saves). Not merged.
 - BP8 v3 after these: L1/TEX 83%, L2 65%, issue 23%, occupancy 28% (register-limited); further BP work needs a different decomposition.
 
 ## Profile after BP8 v3 + FD1 (order-6 replay)

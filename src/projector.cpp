@@ -60,6 +60,41 @@ static thread_local std::unordered_map<std::string, std::chrono::steady_clock::t
 
 using namespace gravis;
 
+// I49-S2: leaner device path for the reference build (no host zeroing of buffers the device overwrites, cached
+// cuFFT plan, no host copy of the map in MlModel::setFourierTransformMaps). Results are identical to the old
+// device path. RELION_I49_REFBUILD=0 restores it.
+static bool i49_refbuild_on()
+{
+	static const bool on = [] { const char *e = getenv("RELION_I49_REFBUILD"); return !(e != NULL && e[0] == '0'); }();
+	return on;
+}
+#ifdef _CUDA_ENABLED
+#include <mutex>
+#include <map>
+#include <tuple>
+static cufftHandle i49_cached_plan(int rank, int *n, cufftType type, size_t *ws_sz)
+{
+	static std::mutex mu;
+	static std::map<std::tuple<int, int, int, int, int>, std::pair<cufftHandle, size_t> > plans;
+	std::lock_guard<std::mutex> g(mu);
+	auto key = std::make_tuple(rank, n[0], n[1], rank > 2 ? n[2] : 0, (int)type);
+	auto it = plans.find(key);
+	if (it == plans.end())
+	{
+		cufftHandle plan;
+		size_t ws = 0;
+		if (cufftCreate(&plan) != CUFFT_SUCCESS) REPORT_ERROR("failed to create cufft plan");
+		cufftSetAutoAllocation(plan, 0);
+		if (cufftMakePlanMany(plan, rank, n, NULL, 0, 0, NULL, 0, 0, type, 1, &ws) != CUFFT_SUCCESS)
+			REPORT_ERROR("failed to create cufft plan");
+		it = plans.emplace(key, std::make_pair(plan, ws)).first;
+	}
+	if (it->second.second > *ws_sz) REPORT_ERROR("I49: cached cuFFT plan needs a larger work area than estimated");
+	*ws_sz = it->second.second;
+	return it->second.first;
+}
+#endif
+
 void Projector::initialiseData(int current_size)
 {
 	// By default r_max is half ori_size
@@ -120,7 +155,7 @@ long int Projector::getSize()
 void Projector::computeFourierTransformMap(
 		MultidimArray<RFLOAT> &vol_in, MultidimArray<RFLOAT> &power_spectrum,
 		int current_size, int nr_threads, bool do_gridding, bool do_heavy, int min_ires,
-		const MultidimArray<RFLOAT>* fourier_mask, bool do_gpu)
+		const MultidimArray<RFLOAT>* fourier_mask, bool do_gpu, bool keep_input)
 {
 	I49_SCOPE("P: computeFourierTransformMap");
 	TIMING_TIC(TIMING_TOP);
@@ -128,6 +163,8 @@ void Projector::computeFourierTransformMap(
 	TIMING_TIC(TIMING_INIT1);
 	MultidimArray<RFLOAT> Mpad;
 	MultidimArray<Complex > Faux;
+	MultidimArray<RFLOAT> vol_keep_copy;
+	MultidimArray<RFLOAT> *pvol = &vol_in;
 	FourierTransformer transformer;
 	RFLOAT normfft;
 
@@ -142,6 +179,11 @@ void Projector::computeFourierTransformMap(
 	ref_dim = vol_in.getDim();
 
 	bool do_fourier_mask = (fourier_mask != NULL);
+#ifdef _CUDA_ENABLED
+	const bool mpad_skipped_zero = (ref_dim == 3 && do_heavy && do_gpu && i49_refbuild_on());
+#else
+	const bool mpad_skipped_zero = false;
+#endif
 
 	// Make Mpad
 	switch (ref_dim)
@@ -157,10 +199,10 @@ void Projector::computeFourierTransformMap(
 			normfft = (RFLOAT)(padding_factor * padding_factor * ori_size);
 		break;
 	case 3:
-		if(do_heavy)
+		if(do_heavy && !mpad_skipped_zero)
 			Mpad.initZeros(padoridim, padoridim, padoridim);
 		else
-			Mpad.reshape(padoridim, padoridim, padoridim);
+			Mpad.reshape(padoridim, padoridim, padoridim); // I49-S2: the device path pads on the GPU; host Mpad holds only the shape
 		if (data_dim == 3)
 			normfft = (RFLOAT)(padding_factor * padding_factor * padding_factor);
 		else
@@ -222,6 +264,8 @@ void Projector::computeFourierTransformMap(
 				REPORT_ERROR("semop unlock error");
 		}
 	}
+	if (do_heavy && !do_gpu && mpad_skipped_zero)
+		Mpad.initZeros(); // device path dropped after the memory check: the host pad needs zeros
 	AccPtrFactory ptrFactory(allocator);
 	AccPtr<RFLOAT> dMpad = ptrFactory.make<RFLOAT>(MULTIDIM_SIZE(Mpad));
 	AccPtr<Complex> dFaux = ptrFactory.make<Complex>(Faux_sz);
@@ -314,7 +358,14 @@ void Projector::computeFourierTransformMap(
 			}
 			else
 #endif
-			griddingCorrect(vol_in);
+			{
+				if (keep_input)
+				{
+					vol_keep_copy = vol_in;  // I49-S2: the caller's map must stay unmodified
+					pvol = &vol_keep_copy;
+				}
+				griddingCorrect(*pvol);
+			}
 		else
 			vol_in.setXmippOrigin();
 	}
@@ -340,8 +391,8 @@ void Projector::computeFourierTransformMap(
 		}
 		else
 #endif
-		FOR_ALL_ELEMENTS_IN_ARRAY3D(vol_in) // This will also work for 2D
-			A3D_ELEM(Mpad, k, i, j) = A3D_ELEM(vol_in, k, i, j);
+		FOR_ALL_ELEMENTS_IN_ARRAY3D(*pvol) // This will also work for 2D
+			A3D_ELEM(Mpad, k, i, j) = A3D_ELEM(*pvol, k, i, j);
 	}
 	TIMING_TOC(TIMING_PAD);
 
@@ -355,17 +406,26 @@ void Projector::computeFourierTransformMap(
 			cufftResult err;
 			cufftHandle plan;
 
-			err = cufftCreate(&plan);
-			if(err != CUFFT_SUCCESS)
-				REPORT_ERROR("failed to create cufft plan");
-			cufftSetAutoAllocation(plan, 0); // do not allocate work area
-			//Allocate space with smart allocator
+			const bool cached_plan = i49_refbuild_on();
 			AccPtr<char> fft_ws = ptrFactory.make<char>(ws_sz);
 			fft_ws.accAlloc();
-			cufftSetWorkArea(plan, ~fft_ws);
-			err = cufftMakePlanMany(plan, ref_dim, n, NULL, 0, 0, NULL, 0, 0, cufft_type, 1, &ws_sz);
-			if(err != CUFFT_SUCCESS)
-				REPORT_ERROR("failed to create cufft plan");
+			if (cached_plan)
+			{
+				// I49-S2: one plan per (dims, type) per process; the work area comes from this call's allocator
+				plan = i49_cached_plan(ref_dim, n, cufft_type, &ws_sz);
+				cufftSetWorkArea(plan, ~fft_ws);
+			}
+			else
+			{
+				err = cufftCreate(&plan);
+				if(err != CUFFT_SUCCESS)
+					REPORT_ERROR("failed to create cufft plan");
+				cufftSetAutoAllocation(plan, 0); // do not allocate work area
+				cufftSetWorkArea(plan, ~fft_ws);
+				err = cufftMakePlanMany(plan, ref_dim, n, NULL, 0, 0, NULL, 0, 0, cufft_type, 1, &ws_sz);
+				if(err != CUFFT_SUCCESS)
+					REPORT_ERROR("failed to create cufft plan");
+			}
 
 			// do inverse FFT (dMpad->dFaux)
 			if(sizeof(RFLOAT) == sizeof(double))
@@ -375,7 +435,8 @@ void Projector::computeFourierTransformMap(
 			if(err != CUFFT_SUCCESS)
 				REPORT_ERROR("failed to exec fft");
 			// deallocate plan, free mem
-			cufftDestroy(plan);
+			if (!cached_plan)
+				cufftDestroy(plan);
 			fft_ws.freeIfSet();
 
 			size_t normfft = (size_t)padoridim*(size_t)padoridim;
@@ -451,6 +512,11 @@ void Projector::computeFourierTransformMap(
 	Mpad.clear();
 
 	// Resize data array to the right size and initialise to zero
+#if defined _CUDA_ENABLED
+	if (do_heavy && do_gpu && i49_refbuild_on())
+		initialiseData(current_size); // I49-S2: every element is overwritten by the device result below
+	else
+#endif
 	initZeros(current_size);
 
 	// Fill data only for those points with distance to origin less than max_r

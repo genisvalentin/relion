@@ -2372,6 +2372,58 @@ void BackProjector::applyPointGroupSymmetry(int threads)
 #endif
 
 	int rmax2 = ROUND(r_max * padding_factor) * ROUND(r_max * padding_factor);
+#ifdef _CUDA_ENABLED
+	// I49-S3: device symmetrisation, bitwise identical to the loop below (RELION_I49_SYMM=0 keeps the host loop)
+	static thread_local bool i49_symm_busy = false;   // re-entry from check mode runs the host loop
+	if (SL.SymsNo() > 0 && ref_dim == 3 && i49::symmEnabled() && !i49_symm_busy)
+	{
+		i49_symm_busy = true;
+		struct I49Unbusy { bool &b; ~I49Unbusy() { b = false; } } i49_unbusy{i49_symm_busy};
+		Matrix2D<RFLOAT> Lg(4, 4), Rg(4, 4);
+		std::vector<double> Rs;
+		Rs.reserve(9 * SL.SymsNo());
+		for (int isym = 0; isym < SL.SymsNo(); isym++)
+		{
+			SL.get_matrices(isym, Lg, Rg);
+			for (int a = 0; a < 3; a++)
+				for (int c = 0; c < 3; c++)
+					Rs.push_back(Rg(a, c));
+		}
+		if (i49::symmMode() == 2)
+		{
+			static thread_local bool i49_symm_in_check = false;
+			if (!i49_symm_in_check)
+			{
+				MultidimArray<Complex> gdata = data;
+				MultidimArray<RFLOAT> gweight = weight;
+				if (i49::symmetriseGpu(gdata, gweight, Rs, rmax2))
+				{
+					i49_symm_in_check = true;
+					applyPointGroupSymmetry(threads);   // host loop on the originals
+					i49_symm_in_check = false;
+					long nd = 0, nw = 0; double md = 0., mw = 0.;
+					for (long n = 0; n < MULTIDIM_SIZE(data); n++)
+					{
+						const Complex a = DIRECT_MULTIDIM_ELEM(data, n), g = DIRECT_MULTIDIM_ELEM(gdata, n);
+						if (a.real != g.real || a.imag != g.imag) { nd++; md = XMIPP_MAX(md, XMIPP_MAX(fabs(a.real - g.real), fabs(a.imag - g.imag))); }
+						if (DIRECT_MULTIDIM_ELEM(weight, n) != DIRECT_MULTIDIM_ELEM(gweight, n)) { nw++; mw = XMIPP_MAX(mw, fabs(DIRECT_MULTIDIM_ELEM(weight, n) - DIRECT_MULTIDIM_ELEM(gweight, n))); }
+					}
+					const char *rk = getenv("OMPI_COMM_WORLD_RANK");
+					fprintf(stderr, "I49_SYMM_CHECK rank=%s n=%ld ops=%d data_mismatch=%ld (max %.3e) weight_mismatch=%ld (max %.3e)\n",
+					        rk ? rk : "-", (long)MULTIDIM_SIZE(data), SL.SymsNo(), nd, md, nw, mw);
+					return;
+				}
+			}
+		}
+		else
+		{
+			bool served;
+			{ I49_SCOPE("BP: applyPointGroupSymmetry (GPU)"); served = i49::symmetriseGpu(data, weight, Rs, rmax2); }
+			if (served)
+				return;
+		}
+	}
+#endif
 	if (SL.SymsNo() > 0 && ref_dim == 3)
 	{
 		Matrix2D<RFLOAT> L(4, 4), R(4, 4); // A matrix from the list

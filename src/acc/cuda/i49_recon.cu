@@ -395,6 +395,130 @@ done:
 #endif
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// I49-S3: point-group symmetrisation (BackProjector::applyPointGroupSymmetry), bitwise identical to the host loop:
+// sum = data; for each operator: sum += trilinear(data at R*(x,y,z)) (conjugate if the rotated x < 0); same for
+// weight. All arithmetic uses round-to-nearest intrinsics so that nvcc cannot contract to FMA (the host build uses
+// -ffp-contract=off).
+int symmMode()
+{
+	static const int m = [] { const char *e = std::getenv("RELION_I49_SYMM"); return (e == nullptr) ? 1 : std::atoi(e); }();
+	return m;
+}
+bool symmEnabled() { return symmMode() > 0; }
+
+__device__ __forceinline__ double lerp_rn(double a, double l, double h) { return __dadd_rn(l, __dmul_rn(__dsub_rn(h, l), a)); }
+__device__ __forceinline__ int floor_relion(double x) { return (x == (int)x) ? (int)x : ((x > 0) ? (int)x : (int)(x - 1)); }
+
+__global__ void k_symmetrise(const double2 *__restrict__ data, const double *__restrict__ weight,
+                             double2 *__restrict__ sdata, double *__restrict__ sweight,
+                             int bz, int by, int bx, long bz0, long by0, int rmax2,
+                             const double *__restrict__ R, int nops, int *err)
+{
+	const long n = (long)bz * by * bx;
+	for (long idx = (long)blockIdx.x * blockDim.x + threadIdx.x; idx < n; idx += (long)gridDim.x * blockDim.x)
+	{
+		int jx = (int)(idx % bx); long t = idx / bx; int iy = (int)(t % by); int kz = (int)(t / by);
+		double x = (double)jx, y = (double)(iy + by0), z = (double)(kz + bz0);
+		double2 sd = data[idx];
+		double sw = weight[idx];
+		double r2 = __dadd_rn(__dadd_rn(__dmul_rn(x, x), __dmul_rn(y, y)), __dmul_rn(z, z));
+		if (r2 <= (double)rmax2)
+		{
+			for (int o = 0; o < nops; o++)
+			{
+				const double *M = R + 9 * o;
+				double xp = __dadd_rn(__dadd_rn(__dmul_rn(x, M[0]), __dmul_rn(y, M[1])), __dmul_rn(z, M[2]));
+				double yp = __dadd_rn(__dadd_rn(__dmul_rn(x, M[3]), __dmul_rn(y, M[4])), __dmul_rn(z, M[5]));
+				double zp = __dadd_rn(__dadd_rn(__dmul_rn(x, M[6]), __dmul_rn(y, M[7])), __dmul_rn(z, M[8]));
+				bool neg = false;
+				if (xp < 0) { xp = -xp; yp = -yp; zp = -zp; neg = true; }
+				int x0 = floor_relion(xp); double fx = __dsub_rn(xp, (double)x0); int x1 = x0 + 1;
+				int y0 = floor_relion(yp); double fy = __dsub_rn(yp, (double)y0); y0 -= (int)by0; int y1 = y0 + 1;
+				int z0 = floor_relion(zp); double fz = __dsub_rn(zp, (double)z0); z0 -= (int)bz0; int z1 = z0 + 1;
+				if (x0 < 0 || y0 < 0 || z0 < 0 || x1 >= bx || y1 >= by || z1 >= bz) { *err = 1; continue; }
+				const long b000 = ((long)z0 * by + y0) * bx + x0, b001 = b000 + 1;
+				const long b010 = ((long)z0 * by + y1) * bx + x0, b011 = b010 + 1;
+				const long b100 = ((long)z1 * by + y0) * bx + x0, b101 = b100 + 1;
+				const long b110 = ((long)z1 * by + y1) * bx + x0, b111 = b110 + 1;
+				double2 d000 = data[b000], d001 = data[b001], d010 = data[b010], d011 = data[b011];
+				double2 d100 = data[b100], d101 = data[b101], d110 = data[b110], d111 = data[b111];
+				double rx00 = lerp_rn(fx, d000.x, d001.x), ix00 = lerp_rn(fx, d000.y, d001.y);
+				double rx01 = lerp_rn(fx, d100.x, d101.x), ix01 = lerp_rn(fx, d100.y, d101.y);
+				double rx10 = lerp_rn(fx, d010.x, d011.x), ix10 = lerp_rn(fx, d010.y, d011.y);
+				double rx11 = lerp_rn(fx, d110.x, d111.x), ix11 = lerp_rn(fx, d110.y, d111.y);
+				double rxy0 = lerp_rn(fy, rx00, rx10), ixy0 = lerp_rn(fy, ix00, ix10);
+				double rxy1 = lerp_rn(fy, rx01, rx11), ixy1 = lerp_rn(fy, ix01, ix11);
+				double vr = lerp_rn(fz, rxy0, rxy1), vi = lerp_rn(fz, ixy0, ixy1);
+				if (neg) vi = -vi;
+				sd.x = __dadd_rn(sd.x, vr); sd.y = __dadd_rn(sd.y, vi);
+				double w000 = weight[b000], w001 = weight[b001], w010 = weight[b010], w011 = weight[b011];
+				double w100 = weight[b100], w101 = weight[b101], w110 = weight[b110], w111 = weight[b111];
+				double wx00 = lerp_rn(fx, w000, w001), wx01 = lerp_rn(fx, w100, w101);
+				double wx10 = lerp_rn(fx, w010, w011), wx11 = lerp_rn(fx, w110, w111);
+				double wxy0 = lerp_rn(fy, wx00, wx10), wxy1 = lerp_rn(fy, wx01, wx11);
+				sw = __dadd_rn(sw, lerp_rn(fz, wxy0, wxy1));
+			}
+		}
+		sdata[idx] = sd;
+		sweight[idx] = sw;
+	}
+}
+
+bool symmetriseGpu(MultidimArray<Complex> &data, MultidimArray<RFLOAT> &weight, const std::vector<double> &Rs, int rmax2)
+{
+#ifdef RELION_SINGLE_PRECISION
+	return false;
+#else
+	if (g_device < 0 || Rs.empty() || Rs.size() % 9 != 0) return false;
+	if (ZSIZE(data) != ZSIZE(weight) || YSIZE(data) != YSIZE(weight) || XSIZE(data) != XSIZE(weight) ||
+	    STARTINGX(data) != 0 || STARTINGX(weight) != 0 || STARTINGY(data) != STARTINGY(weight) ||
+	    STARTINGZ(data) != STARTINGZ(weight) || NSIZE(data) != 1)
+		return false;
+	bool ok = true;
+	const long nb = MULTIDIM_SIZE(data);
+	const int nops = (int)(Rs.size() / 9);
+	double2 *d_data = nullptr, *d_sdata = nullptr; double *d_w = nullptr, *d_sw = nullptr, *d_R = nullptr; int *d_err = nullptr;
+	int h_err = 0, cur = -1; size_t mfree = 0, mtot = 0;
+	const size_t need = nb * 2 * (sizeof(double2) + sizeof(double));
+	cudaStream_t st = 0;
+	I49_CK(cudaGetDevice(&cur));
+	if (cur != g_device) I49_CK(cudaSetDevice(g_device));
+	if (!g_plan.stream) I49_CK(cudaStreamCreateWithFlags(&g_plan.stream, cudaStreamNonBlocking));
+	st = g_plan.stream;
+	I49_CK(cudaMemGetInfo(&mfree, &mtot));
+	if (mfree < need + ((size_t)256 << 20)) { ok = false; goto done; }
+	I49_CK(cudaMalloc(&d_data, nb * sizeof(double2)));
+	I49_CK(cudaMalloc(&d_sdata, nb * sizeof(double2)));
+	I49_CK(cudaMalloc(&d_w, nb * sizeof(double)));
+	I49_CK(cudaMalloc(&d_sw, nb * sizeof(double)));
+	I49_CK(cudaMalloc(&d_R, Rs.size() * sizeof(double)));
+	I49_CK(cudaMalloc(&d_err, sizeof(int)));
+	I49_CK(cudaMemsetAsync(d_err, 0, sizeof(int), st));
+	I49_CK(cudaMemcpyAsync(d_data, MULTIDIM_ARRAY(data), nb * sizeof(double2), cudaMemcpyHostToDevice, st));
+	I49_CK(cudaMemcpyAsync(d_w, MULTIDIM_ARRAY(weight), nb * sizeof(double), cudaMemcpyHostToDevice, st));
+	I49_CK(cudaMemcpyAsync(d_R, Rs.data(), Rs.size() * sizeof(double), cudaMemcpyHostToDevice, st));
+	k_symmetrise<<<1024, 256, 0, st>>>(d_data, d_w, d_sdata, d_sw, (int)ZSIZE(data), (int)YSIZE(data), (int)XSIZE(data),
+	                                   STARTINGZ(data), STARTINGY(data), rmax2, d_R, nops, d_err);
+	I49_CK(cudaGetLastError());
+	I49_CK(cudaMemcpyAsync(&h_err, d_err, sizeof(int), cudaMemcpyDeviceToHost, st));
+	I49_CK(cudaStreamSynchronize(st));
+	if (h_err != 0) { ok = false; goto done; }
+	I49_CK(cudaMemcpyAsync(MULTIDIM_ARRAY(data), d_sdata, nb * sizeof(double2), cudaMemcpyDeviceToHost, st));
+	I49_CK(cudaMemcpyAsync(MULTIDIM_ARRAY(weight), d_sw, nb * sizeof(double), cudaMemcpyDeviceToHost, st));
+	I49_CK(cudaStreamSynchronize(st));
+done:
+	if (d_data) cudaFree(d_data);
+	if (d_sdata) cudaFree(d_sdata);
+	if (d_w) cudaFree(d_w);
+	if (d_sw) cudaFree(d_sw);
+	if (d_R) cudaFree(d_R);
+	if (d_err) cudaFree(d_err);
+	if (cur >= 0 && cur != g_device) cudaSetDevice(cur);
+	return ok;
+#endif
+}
+
 void reportCheck(const MultidimArray<RFLOAT> &gpu, const MultidimArray<RFLOAT> &cpu,
                  const ReconParams &p, double gpu_ms, double cpu_ms)
 {

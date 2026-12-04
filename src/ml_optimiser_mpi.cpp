@@ -18,6 +18,7 @@
  * author citations must be preserved.
  ***************************************************************************/
 #include "src/i49_timer.h"
+#include "src/i49_writer.h"
 #ifdef _CUDA_ENABLED
 #include "src/acc/cuda/i49_recon.h"
 #endif
@@ -4333,6 +4334,7 @@ void MlOptimiserMpi::iterate()
     } // end loop iters
 
 	// Hopefully this barrier will prevent some bus errors
+	i49w::flush();   // I49-S3: all per-iteration maps on disk before leaving iterate()
 	MPI_Barrier(MPI_COMM_WORLD);
 
 	// delete threads etc.

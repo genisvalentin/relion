@@ -18,6 +18,8 @@
  * author citations must be preserved.
  ***************************************************************************/
 
+#include "src/i49_timer.h"
+#include "src/i49_writer.h"
 #include "src/ml_model.h"
 
 #define MOM2_INIT_CONSTANT 1
@@ -468,6 +470,7 @@ void MlModel::read(FileName fn_in, int nr_optics_groups_from_mydata, bool _do_gr
 
 void MlModel::write(FileName fn_out, HealpixSampling &sampling, bool do_write_bild, bool only_write_images)
 {
+	I49_SCOPE("W: MlModel::write (total)");
 
 	MetaDataTable MDclass, MDgroup, MDopticsgroup, MDlog, MDsigma, MDbodies;
 	FileName fn_tmp, fn_tmp2, fn_mom1, fn_mom2;
@@ -532,10 +535,22 @@ void MlModel::write(FileName fn_out, HealpixSampling &sampling, bool do_write_bi
 	}
 	else
 	{
+		I49_SCOPE("W: model maps (copy + write)");
 		Image<RFLOAT> img;
+		const bool i49_async = i49w::asyncScope() && i49w::enabled() && nr_bodies == 1;
 		// Set correct voxel size in the header
 		for (int iclass = 0; iclass < nr_classes_bodies; iclass++)
 		{
+			if (i49_async)
+			{
+				// I49-S3: per-iteration map, written by the background writer (same bytes as img.write below)
+				Image<RFLOAT> *pimg = new Image<RFLOAT>();
+				(*pimg)() = Iref[iclass];
+				pimg->setSamplingRateInHeader(pixel_size);
+				fn_tmp.compose(fn_out+"_class", iclass+1, "mrc", 3);
+				i49w::writer().push(pimg, fn_tmp);
+				continue;
+			}
 			img() = Iref[iclass];
 			img.setSamplingRateInHeader(pixel_size);
 			if (nr_bodies > 1)
@@ -1524,6 +1539,10 @@ void MlModel::setFourierTransformMaps(bool update_tau2_spectra, int nr_threads, 
 	{
 
 		MultidimArray<RFLOAT> Irefp;
+		// I49-S2: single-body models hand Iref over directly (no 256^3 copy); computeFourierTransformMap(keep_input)
+		// copies only if it takes the host gridding path, which would modify its input. RELION_I49_REFBUILD=0: old copy.
+		static const bool i49_nocopy = [] { const char *e = getenv("RELION_I49_REFBUILD"); return !(e != NULL && e[0] == '0'); }();
+		const bool use_direct = (nr_bodies == 1 && i49_nocopy);
 		if (nr_bodies > 1)
 		{
 			// ibody deals with overlapping bodies here, as iclass can be larger than nr_bodies when bodies overlap,
@@ -1533,22 +1552,23 @@ void MlModel::setFourierTransformMaps(bool update_tau2_spectra, int nr_threads, 
 			// Place each body with its center-of-mass in the center of the box
 			selfTranslate(Irefp, -com_bodies[ibody], DONT_WRAP);
 		}
-		else
+		else if (!use_direct)
 		{
 			Irefp = Iref[iclass];
 		}
+		MultidimArray<RFLOAT> &Isrc = use_direct ? Iref[iclass] : Irefp;
 
 		if(PPrefRank.size() > 1)
 			do_heavy = PPrefRank[iclass];
 
 		if (update_tau2_spectra && iclass < nr_classes * nr_bodies)
 		{
-			PPref[iclass].computeFourierTransformMap(Irefp, tau2_class[iclass], current_size, nr_threads, true, do_heavy, min_ires, fourier_mask, do_gpu);
+			PPref[iclass].computeFourierTransformMap(Isrc, tau2_class[iclass], current_size, nr_threads, true, do_heavy, min_ires, fourier_mask, do_gpu, use_direct);
 		}
 		else
 		{
 			MultidimArray<RFLOAT> dummy;
-			PPref[iclass].computeFourierTransformMap(Irefp, dummy, current_size, nr_threads, true, do_heavy, min_ires, fourier_mask, do_gpu);
+			PPref[iclass].computeFourierTransformMap(Isrc, dummy, current_size, nr_threads, true, do_heavy, min_ires, fourier_mask, do_gpu, use_direct);
 		}
 	}
 

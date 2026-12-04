@@ -33,6 +33,7 @@
 
 #include <sstream>
 #include "src/i49_timer.h"
+#include "src/i49_writer.h"
 #ifdef _CUDA_ENABLED
 #include "src/acc/cuda/i49_recon.h"
 #endif
@@ -1375,6 +1376,8 @@ void MlOptimiser::read(FileName fn_in, int rank, bool do_prevent_preread)
 
 void MlOptimiser::write(bool do_write_sampling, bool do_write_data, bool do_write_optimiser, bool do_write_model, int random_subset)
 {
+    I49_SCOPE("W: MlOptimiser::write (total)");
+    i49w::flush();   // I49-S3: previous iteration's maps are on disk before anything else is written
     if (do_grad && subset_size > 0 && (iter % write_every_grad_iter) != 0 && iter != nr_iter)
         return;
 
@@ -1540,7 +1543,11 @@ void MlOptimiser::write(bool do_write_sampling, bool do_write_data, bool do_writ
     if (do_write_model)
     {
         if (do_split_random_halves && !do_join_random_halves)
+        {
+            i49w::asyncScope() = (iter > -1);   // I49-S3: per-iteration half maps go to the background writer
             mymodel.write(fn_root2 + "_half" + integerToString(random_subset), sampling, do_write_bild);
+            i49w::asyncScope() = false;
+        }
         else
             mymodel.write(fn_root2, sampling, do_write_bild, false);
     }
@@ -3539,6 +3546,7 @@ void MlOptimiser::iterate()
 
     } // end loop iters
 
+    i49w::flush();   // I49-S3: all per-iteration maps on disk before leaving iterate()
     // delete threads etc
     iterateWrapUp();
 

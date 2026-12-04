@@ -9,6 +9,7 @@
 // per call (reports timings and the max abs difference on stderr; the GPU result is used).
 #include "src/multidim_array.h"
 #include "src/complex.h"
+#include <vector>
 
 namespace i49 {
 
@@ -29,6 +30,14 @@ int device();
 bool reconstructGpu(const MultidimArray<Complex> &data, const MultidimArray<RFLOAT> &weight,
                     const MultidimArray<RFLOAT> &tau2, const ReconParams &p,
                     MultidimArray<RFLOAT> &vol_out, double *gpu_ms);
+
+// I49-S3: point-group symmetrisation of the back-projected data/weight arrays on the device, bitwise identical to
+// BackProjector::applyPointGroupSymmetry (same operation order, no FMA contraction). Rs holds 9 doubles per
+// operator (row-major R). Returns false if it cannot serve the call (caller runs the CPU loop).
+// RELION_I49_SYMM=0 keeps the CPU loop.
+bool symmEnabled();
+int symmMode();   // 0 off, 1 on (default), 2 = GPU on copies + host loop, bitwise comparison printed (I49_SYMM_CHECK)
+bool symmetriseGpu(MultidimArray<Complex> &data, MultidimArray<RFLOAT> &weight, const std::vector<double> &Rs, int rmax2);
 
 // Check-mode report: compares the GPU and CPU volumes and prints one I49_CHECK line.
 void reportCheck(const MultidimArray<RFLOAT> &gpu, const MultidimArray<RFLOAT> &cpu,

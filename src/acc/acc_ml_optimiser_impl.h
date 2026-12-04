@@ -3705,6 +3705,11 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 								BACKPROJECTION
 			======================================================*/
 
+#ifdef _CUDA_ENABLED
+			// H7-S1: back-project on the instance's bpStream (single-image particles only: trans_xyz is shared by the
+			// image loop). Each BP waits for its class stream (wavg, eulers upload); the join below then covers wavg only.
+			const bool h7bp = accMLO->bpStream != NULL && sp.nr_images == 1;
+#endif
 			classPos = 0;
 			for (unsigned long iclass = sp.iclass_min; iclass <= sp.iclass_max; iclass++)
 			{
@@ -3740,6 +3745,10 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 					iproj_offset = (op.part_id % 2) * baseMLO->mymodel.nr_classes;
 
 				CTIC(accMLO->timer,"backproject");
+#ifdef _CUDA_ENABLED
+				if (h7bp)
+					accMLO->bpWaitForClass(iclass);
+#endif
 				runBackProjectKernel(
 					accMLO->bundle->backprojectors[iproj + iproj_offset],
 					projKernel,
@@ -3762,7 +3771,11 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 					accMLO->dataIs3D,
 					(baseMLO->do_grad),
 					ctf_premultiplied,
+#ifdef _CUDA_ENABLED
+					h7bp ? accMLO->bpStream : accMLO->classStreams[iclass]);
+#else
 					accMLO->classStreams[iclass]);
+#endif
 
 				CTOC(accMLO->timer,"backproject");
 
@@ -3778,6 +3791,23 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 			} // end loop iclass
 
 			CUSTOM_ALLOCATOR_REGION_NAME("UNSET");
+
+#ifdef _CUDA_ENABLED
+			if (h7bp)
+			{
+				// bpStream also orders after classes whose wavg ran but whose BP was skipped (SOM), then the BP inputs
+				// get their deferred-free events there: they are released only after the back-projections.
+				for (unsigned long k = sp.iclass_min; k <= sp.iclass_max; k++)
+					accMLO->bpWaitForClass(k);
+				Fimgs.markReadyEventOn(accMLO->bpStream);
+				trans_xyz.markReadyEventOn(accMLO->bpStream);
+				sorted_weights.markReadyEventOn(accMLO->bpStream);
+				Minvsigma2s.markReadyEventOn(accMLO->bpStream);
+				ctfs.markReadyEventOn(accMLO->bpStream);
+				for (size_t k = 0; k < eulers.size(); k++)
+					eulers[k].markReadyEventOn(accMLO->bpStream);
+			}
+#endif
 
 	#ifdef _HIP_ENABLED
             // NOTE: We've never seen that this sync is necessary, but it is needed in principle, and

@@ -377,6 +377,16 @@ public:
 	}
 #endif
 
+#ifdef _CUDA_ENABLED
+	// H7-S1: record the deferred-free ready event on stream s, a consumer stream other than the owner stream.
+	// The later free keeps this event (free_device -> deferFree(..., keepRecorded = true)).
+	void markReadyEventOn(cudaStream_t s)
+	{
+		if (accType == accCUDA && alloc != NULL)
+			alloc->markReadyEvent(s);
+	}
+#endif
+
 	void markReadyEvent()
 	{
 #ifdef _CUDA_ENABLED

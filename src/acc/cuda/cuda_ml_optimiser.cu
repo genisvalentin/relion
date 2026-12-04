@@ -254,6 +254,18 @@ void MlOptimiserCuda::resetData()
 	// Q5-4: persistent device-resident reduction scalars
 	HANDLE_ERROR(cudaMalloc((void**)&devScalars, sizeof(DevScalars)));
 
+	// H7-S1: back-projection stream (opt-in)
+	if (bpStreamRequested() && bpStream == NULL)
+	{
+		HANDLE_ERROR(cudaStreamCreate(&bpStream));
+		evBp.resize(nr_classes, NULL);
+		for (int i = 0; i < nr_classes; i++)
+			HANDLE_ERROR(cudaEventCreateWithFlags(&evBp[i], cudaEventDisableTiming));
+		static std::atomic<bool> announced(false);
+		if (!announced.exchange(true))
+			std::fprintf(stderr, "H7-S1: RELION_H7_BPSTREAM=1, back-projection on a per-thread stream\n");
+	}
+
 	transformer1.clear();
 	transformer2.clear();
 
@@ -325,6 +337,10 @@ void MlOptimiserCuda::doThreadExpectationSomeParticles(int thread_id)
 		}
 		CTOC(timer,"oneTask");
 	}
+
+	// H7-S1: this thread's back-projections must be complete before the M-step reads the volumes
+	if (bpStream != NULL)
+		HANDLE_ERROR(cudaStreamSynchronize(bpStream));
 
 //	CTIC(cudaMLO->timer,"interParticle");
 //	exit(0);

@@ -114,6 +114,22 @@ public:
 	// Its small FFTs/copies otherwise queue behind other threads' long scoring kernels (same results,
 	// scheduling only). Equals cudaStreamPerThread when disabled (RELION_PREP_PRIORITY=0).
 	cudaStream_t prepStream;
+	// H7-S1 (RELION_H7_BPSTREAM=1): per-instance stream for the back-projection kernels of storeWeightedSums.
+	// BP of particle n then overlaps the scoring of particle n+1; the end-of-particle join waits for wavg only.
+	// NULL when disabled. evBp: per-class events ordering bpStream after the class streams.
+	cudaStream_t bpStream;
+	std::vector< cudaEvent_t > evBp;
+	static bool bpStreamRequested()
+	{
+		static const bool on = [] { const char *e = std::getenv("RELION_H7_BPSTREAM"); return e != nullptr && e[0] == '1'; }();
+		return on;
+	}
+	// bpStream waits for everything enqueued so far on class stream k
+	void bpWaitForClass(unsigned long k)
+	{
+		HANDLE_ERROR(cudaEventRecord(evBp[k], classStreams[k]));
+		HANDLE_ERROR(cudaStreamWaitEvent(bpStream, evBp[k], 0));
+	}
 	// A2 slice 2b-1: orientation-prior arrays shared by all particles/passes of an iteration (a2_prior_cache.h)
 	A2PriorCache priorCache;
 
@@ -159,7 +175,8 @@ public:
 			evFork(NULL),
 			devScalars(NULL),
 			a2thread(NULL),
-			prepStream(cudaStreamPerThread)
+			prepStream(cudaStreamPerThread),
+			bpStream(NULL)
 	{};
 
 	static bool prepPriorityEnabled()
@@ -200,6 +217,14 @@ public:
 		for (size_t i = 0; i < evJoin.size(); i++)
 			if (evJoin[i] != NULL)
 				HANDLE_ERROR(cudaEventDestroy(evJoin[i]));
+		if (bpStream != NULL)
+		{
+			HANDLE_ERROR(cudaStreamSynchronize(bpStream));
+			HANDLE_ERROR(cudaStreamDestroy(bpStream));
+		}
+		for (size_t i = 0; i < evBp.size(); i++)
+			if (evBp[i] != NULL)
+				HANDLE_ERROR(cudaEventDestroy(evBp[i]));
 		if (devScalars != NULL)
 			HANDLE_ERROR(cudaFree(devScalars));
 		if (a2thread != NULL)

@@ -2026,7 +2026,10 @@ void getAllSquaredDifferencesFine(
 		// the scores and every score is compared bitwise; abort on any difference). RELION_H13_FD3_CHUNK = 16 or 32.
 		static const int fd3_mode = [] { const char *e = std::getenv("RELION_H13_FD3"); return (e && *e) ? atoi(e) : 1; }();
 		static const int fd3_chunk_env = [] { const char *e = std::getenv("RELION_H13_FD3_CHUNK"); return (e && *e) ? atoi(e) : 16; }();
-		const bool use_fd3 = use_fd1 && fd3_mode != 0;
+		// H14-S3: FD3 by default only for global searches (it2 -1.4 s on FIX-BG-L3, local loop +0.2 s with it:
+		// EXP-H13); RELION_H13_FD3=3 groups in local searches too, =2 (check) everywhere.
+		const bool use_fd3 = use_fd1 && fd3_mode != 0 &&
+				(fd3_mode != 1 || baseMLO->mymodel.orientational_prior_mode == NOPRIOR);
 		const int fd3_chunk = use_fd3 ? (fd3_chunk_env > 16 ? 32 : 16) : 0;
 		const size_t n_cls = (size_t)(sp.iclass_max - sp.iclass_min + 1);
 		std::vector< AccPtr<size_t> > fd3_ref_origin(use_fd3 && fd3_mode == 2 ? n_cls : 0, ptrFactory.make<size_t>());

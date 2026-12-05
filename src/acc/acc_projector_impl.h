@@ -3,6 +3,25 @@
 #include <vector>
 #include <cstdlib>
 #include <cstring>
+#include "src/h13_host.h"
+
+#ifdef _CUDA_ENABLED
+// H15-S2a: a 3D model needs only the packed float2 texture when every 3D fetch reads it: K1 (coarse diff2 uses mdlCplx
+// whenever it exists: RELION_D2C_IMPL != 0 and RELION_D2C_TEX2 != 0) and I38-S1 (project3Dmodel uses it unless
+// RELION_I38_TEX2=0). Then the two single-channel arrays (68 MB at box 256, upload + host conversion every E-step)
+// are dead. RELION_H15_PACKEDONLY=0 keeps them.
+static inline bool h15PackedOnly()
+{
+	static const bool on = [] {
+		const char *e = getenv("RELION_D2C_IMPL"), *t = getenv("RELION_D2C_TEX2"), *i = getenv("RELION_I38_TEX2"), *h = getenv("RELION_H15_PACKEDONLY");
+		const bool cplx = !(e && *e && atoi(e) == 0) && !(t && *t && atoi(t) == 0);
+		const bool tex2 = !(i != NULL && i[0] == '0');
+		const bool want = !(h != NULL && h[0] == '0');
+		return cplx && tex2 && want && sizeof(XFLOAT) == 4;
+	}();
+	return on;
+}
+#endif
 
 
 bool AccProjector::setMdlDim(
@@ -42,6 +61,16 @@ bool AccProjector::setMdlDim(
 	#ifdef _CUDA_ENABLED
 		mdlReal = new cudaTextureObject_t();
 		mdlImag = new cudaTextureObject_t();
+		h15packed = (zdim != 0) && h15PackedOnly();
+		if (h15packed)
+		{
+			// H15-S2a: only the packed float2 texture (created in initMdl); the real/imag objects stay 0
+			texArrayReal = new cudaArray_t();
+			texArrayImag = new cudaArray_t();
+			*texArrayReal = 0;
+			*texArrayImag = 0;
+			return true;
+		}
 
 		// create channel to describe data type (bits,bits,bits,bits,type)
 		cudaChannelFormatDesc desc;
@@ -315,6 +344,47 @@ void AccProjector::initMdl(std::complex<XFLOAT> *data)
 #else
 void AccProjector::initMdl(Complex *data)
 {
+#if defined(_CUDA_ENABLED) && !defined(PROJECTOR_NO_TEXTURES)
+	if (h15packed)
+	{
+		// H15-S2a: interleaved floats straight from the double model ((XFLOAT) casts as below), packed texture only
+		cudaExtent volumeSize = make_cudaExtent(mdlX, mdlY, mdlZ);
+		if (texArrayCplx == 0)
+		{
+			cudaChannelFormatDesc desc2 = cudaCreateChannelDesc(32, 32, 0, 0, cudaChannelFormatKindFloat);
+			HANDLE_ERROR(cudaMalloc3DArray(&texArrayCplx, &desc2, volumeSize));
+			struct cudaResourceDesc resDesc;
+			struct cudaTextureDesc  texDesc;
+			memset(&resDesc, 0, sizeof(cudaResourceDesc));
+			memset(&texDesc, 0, sizeof(cudaTextureDesc));
+			resDesc.resType = cudaResourceTypeArray;
+			resDesc.res.array.array = texArrayCplx;
+			texDesc.filterMode       = cudaFilterModeLinear;
+			texDesc.readMode         = cudaReadModeElementType;
+			texDesc.normalizedCoords = false;
+			for(int n=0; n<3; n++)
+				texDesc.addressMode[n]=cudaAddressModeClamp;
+			HANDLE_ERROR(cudaCreateTextureObject(&mdlCplx, &resDesc, &texDesc, NULL));
+		}
+		float *inter = NULL;
+		if (posix_memalign((void **)&inter, MEM_ALIGN, 2 * mdlXYZ * sizeof(float))) CRITICAL(RAMERR);
+		const long n = (long) mdlXYZ;
+		#pragma omp parallel for num_threads(h13HostThreads()) schedule(static) if (n >= (1L << 20))
+		for (long i = 0; i < n; i++)
+		{
+			inter[2*i]   = (XFLOAT) data[i].real;
+			inter[2*i+1] = (XFLOAT) data[i].imag;
+		}
+		cudaMemcpy3DParms cp = {0};
+		cp.extent = volumeSize;
+		cp.kind   = cudaMemcpyHostToDevice;
+		cp.dstArray = texArrayCplx;
+		cp.srcPtr   = make_cudaPitchedPtr(inter, mdlX * 2 * sizeof(float), mdlX, mdlY);
+		HANDLE_ERROR(cudaMemcpy3D(&cp));
+		free(inter);
+		return;
+	}
+#endif
 #if defined(_CUDA_ENABLED) || defined(_HIP_ENABLED)
 	XFLOAT *tmpReal;
 	XFLOAT *tmpImag;
@@ -359,8 +429,11 @@ void AccProjector::clear()
 	{
 #ifndef PROJECTOR_NO_TEXTURES
 		#ifdef _CUDA_ENABLED
-			cudaDestroyTextureObject(*mdlReal);
-			cudaDestroyTextureObject(*mdlImag);
+			if (!h15packed)
+			{
+				cudaDestroyTextureObject(*mdlReal);
+				cudaDestroyTextureObject(*mdlImag);
+			}
 			if (mdlCplx != 0)
 			{
 				cudaDestroyTextureObject(mdlCplx);
@@ -378,8 +451,12 @@ void AccProjector::clear()
 		if(mdlZ!=0) //3D case
 		{
 		#ifdef _CUDA_ENABLED
-			cudaFreeArray(*texArrayReal);
-			cudaFreeArray(*texArrayImag);
+			if (!h15packed)
+			{
+				cudaFreeArray(*texArrayReal);
+				cudaFreeArray(*texArrayImag);
+			}
+			h15packed = false;
 		#elif _HIP_ENABLED
 			hipFreeArray(*texArrayReal);
 			hipFreeArray(*texArrayImag);

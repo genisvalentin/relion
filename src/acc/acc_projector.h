@@ -40,6 +40,9 @@ class AccProjector
 		// RELION_D2C_IMPL != 0 (default on), see initMdl().
 		cudaArray_t texArrayCplx;
 		cudaTextureObject_t mdlCplx;
+		// H15-S2a: 3D model kept only as the packed float2 texture (every 3D fetch uses it: K1 coarse diff2 and
+		// I38-S1 project3Dmodel); the single-channel real/imag arrays are neither allocated nor filled.
+		bool h15packed;
 	#elif _HIP_ENABLED
 		hipArray_t *texArrayReal, *texArrayImag;
 		hipTextureObject_t *mdlReal, *mdlImag;	
@@ -77,6 +80,7 @@ public:
 #ifdef _CUDA_ENABLED
 		texArrayCplx = 0;
 		mdlCplx = 0;
+		h15packed = false;
 #endif
 #else
 		mdlComplex = 0;

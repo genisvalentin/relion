@@ -4,7 +4,7 @@ This page owns priority and rationale, not a duplicate status board. Work packag
 
 Apply [[POL-INTEGRATION]] in review: do not park a proven local speedup solely because end-to-end timing is flat.
 
-**D branch parked (user decision, 2026-11-28).** [[D0]] and [[D5]] are **closed-park**: [[D4]] closed NO-GO on every shortened or deepened global phase and on dropping the local prior (HA/RIB 0.5 crossing), and the D5 FM99 arm is kept **opt-in only** (`RELION_D5_FRAC_M`, `wp/D5-frac` @ `2948ee04`), not merged. Current work is **[[A2]] slice 2b (coarse weight pipeline)**.
+**D branch parked (user decision, 2026-11-28).** [[D0]] and [[D5]] are **closed-park**: [[D4]] closed NO-GO on every shortened or deepened global phase and on dropping the local prior (HA/RIB 0.5 crossing), and the D5 FM99 arm is kept **opt-in only** (`RELION_D5_FRAC_M`, `wp/D5-frac` @ `2948ee04`), not merged. Current work (2026-12-05) is **[[H7]], the local-search particle loop**; see *Round 2 status and decisions* below.
 
 ## Path to 10× — X10 audit (2026-12-04)
 
@@ -107,6 +107,9 @@ Overlap is accounted for in the model: H7 and H8 remove the same host allocation
 | [[I49]] S4 semaphore narrowing, symmetry-seam precompute, recycled writer images | seam removal bitwise (9/9), writer bytes equal outside the MRC time label (42/42); FIX-BG-L3 **−2.9%** (104.95 → 101.95 s, ABBA, strict FSC pass) | **accepted**, default on in `opt/int6` @ `ea7a05a8` ([[EXP-I49-S4]]) |
 | [[H7]]-S3a one sync per image in image preparation (async pinned readbacks) | stage −6.9 thread-s, later stages +26.8; FIX-BG-L3 **+3.5%**; blocking host waits +6.5%, yield ≈ spin | **rejected**, unmerged; partial sync trimming falsified twice (S1, S3a) ([[EXP-H7-S3A]]) |
 | [[I59]]-S1 deferred accuracy estimate (overlapped with the particle loop when the sampling update does not read it) + parallel sigma2 initialisation | both bitwise (13/13 deferred estimates, sigma2 sums); FIX-BG-L3 **−2.0%** (4 pairs, two sessions, ≈ 102.1 → 100.1 s), strict FSC pass | **accepted**, default on in `opt/int6` @ `342ae688` ([[EXP-I59-S1]]) |
+| Local-search anatomy and MPS screen (diagnostic, [[EXP-X10-LOCAL]]) | local it11–20 kernel-busy 40% (56% with copies); per particle 60 launches and 11 D2H copies; fine diff2 median 24 blocks per launch on 22 SMs; MPS −18.3 s wall (local −7.6, global −6.5, it2 −1.4 s) | no GEMM or Tensor-Core lever in local searches (no shared projections); MPS is a bound only (setup) |
+| [[H7]]-S6 cooperative fiber groups (8 particles in flight per worker; same binary, env switch) | local it11–20 42.09/41.92 vs 41.86/41.91 s (ABBA); poses identical; 780 blocking GPU waits in 24,442 particles; host-only stages +16…81% CPU | **no gain**, unmerged; opt-in reference `wp/H7-s6-fibers` @ `4a3b0f4f` ([[EXP-H7-S6]]) |
+| `--j` sweep on the head (user flag, diagnostic) | `--j 8` vs `--j 4`: wall 91.7 vs 101.3 s (−9.5%), local −11.5%, global −13% | not a code change; the loop scales with host CPU per follower |
 
 **What changed.** The prediction above ("the experiment that would most change this recommendation is H7-S1") came true on its pessimistic branch: the loop cap is GPU-side, and the MPS run identifies it as two-context time slicing at every synchronisation point. Deferring one sync moves the wait; only removing most syncs per particle per context can recover the bound. Kernel speed-ups shorten GPU-bound phases (TRPV5 orders 5–6, final; BG it2) but hardly the host-bound loop.
 
@@ -119,6 +122,39 @@ Overlap is accounted for in the model: H7 and H8 remove the same host allocation
 4. [[I22]] graphs after S3.
 
 **Recalibrated projection** (`Experiments/assets/X10/cost_model_r1.py`; factors from [[EXP-X10-WP1]], planning estimate): FIX-BG-L3 full portfolio **127.7 / 101.1 / 85.4 s** (4.7× / 5.9× / 7.0×) vs the 60 s target; [[FIX-TRPV5-50K]] −7% / −25% / −33%. After the portfolio at the moderate estimate, the BG loop it3–20 still holds 53.6 s (53%). **On current evidence, 10× on BG is not reachable with this portfolio;** reaching it would need the loop near its GPU floor (H7-S3/S4 beyond the MPS bound, i.e. fewer and fuller kernels) plus I49 at its optimistic factors, or the parked iteration-count work (user decision).
+
+**Status of the re-ranked order (2026-12-05):**
+
+- Items 0, 2 and 3 are done: [[I49]] S0–S4 took FIX-BG-L3 from 127.6 to 102.0 s, [[I59]] added −2.0%, and [[A9]] went into v9.
+- Item 1 was re-scoped by [[EXP-H7-S6]]; see below.
+- The head is at the recalibrated moderate projection without any H7 gain.
+
+### Round 2 status and decisions (2026-12-05)
+
+**Head:** `opt/int6` @ `342ae688` = v9 + [[I49]] S0–S4 + [[I59]]. FIX-BG-L3 runs in **≈ 100 s, 6.0× vs the 601 s v1 baseline**. 10× needs another −40 s. Where the time goes (base arms of the [[EXP-H7-S6]] session, mean of 2):
+
+| Block | s | % of wall | Limiter (evidence) |
+|---|---|---|---|
+| Local iterations it11–20, E-step | 41.9 | 42 | host work per particle on each follower ([[EXP-H7-S6]]); GPU kernel-busy 40% ([[EXP-X10-LOCAL]]) |
+| Global iterations it3–10, E-step | 25.4 | 25 | host-bound A2 path: `--j 8` −13%, MPS −6.5 s; kernel-busy 31% |
+| it2 (broad posterior), E-step | 13.1 | 13 | GPU (kernel-busy 83%: BP8, fine diff2) |
+| it1 (CC, A9), E-step | 2.2 | 2 | — |
+| Everything else: start-up, M-steps, untimed final iteration (6.8 s span), writes | 18.2 | 18 | serial host work and I/O; remaining [[I49]] slices on rank 1 |
+
+**Decisions.**
+
+1. **Local searches stay in [[H7]].** No GEMM or Tensor-Core work: local orientations are particle-specific, and a fine job is 1 orientation × ≤ 4 translations ([[EXP-X10-LOCAL]]). Turing and Pascal benefit from the same work as Ada.
+2. **Wait removal is closed as a lever for the local loop.** Three designs deferred or hid the per-particle syncs: S1 (deferred syncs), S3a (async readbacks) and S6 (fibers, with almost no blocking left). None shortened the loop. With waits hidden, host work per particle fills the freed time: ≈ 4.6 ms thread CPU per particle-iteration in the base, with workers blocked 29% of the time.
+3. **H7 is redirected to host work per particle.**
+   1. Profile host CPU in the local iterations (nsys process-tree sampling).
+   2. Cut the largest costs: CUDA API calls per particle (batched submission), host image preparation (S2), host significance and job lists (S3).
+   3. Launch fill (fine diff2 median 24 blocks per launch) is a secondary benefit of batching, not its justification.
+4. **Setup levers stay out of scope (user rule):** MPS (−18%), more `--j` threads (−9.5%) and rank/GPU layouts. They bound the code work; they are not results.
+   - Gold-standard refinement needs a leader plus at least one follower per half-set (`ml_optimiser_mpi.cpp:850–853`), and the sequential program refuses split halves (`ml_optimiser.cpp:3444`). On one GPU, two followers therefore always share the device.
+   - One follower per GPU (two GPUs) would remove the two-context penalty that MPS measures. It would not remove the host work per particle. This is an estimate, not measured.
+5. **[[I22]] graphs** stay blocked by H7: they need batched submission first.
+
+**Current order:** (1) H7 host-CPU profile and cuts. The local and global loops hold 67 s of the 100 s, and the idle-GPU ceiling is ≈ −51 s ([[EXP-X10-LOCAL]]). (2) Remaining serial [[I49]] slices on rank 1 (device handoff of the reference, FSC half-map averaging). (3) I22 after H7. 10× still needs the loops close to their GPU floor; no issue on file reaches it alone.
 
 ## Now — sequence set by the user (2026-11-25)
 

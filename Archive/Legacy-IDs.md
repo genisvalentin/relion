@@ -79,6 +79,7 @@ One canonical target per historical ID. Some umbrella IDs have additional succes
 | `H7-S2` | [[H7]] |
 | `H7-S3` | [[H7]] |
 | `H7-S4` | [[H7]] |
+| `H7-S6` | [[H7]] |
 | `H8` | [[H8]] |
 | `H9` | [[H9]] |
 | `I38-S1` | [[I38]] |

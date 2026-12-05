@@ -43,6 +43,8 @@
 #include <stdio.h>
 #include <sstream>
 #include <fstream>
+#include <algorithm>
+#include <cstring>
 #include <sched.h>
 #include <stdlib.h>
 
@@ -487,6 +489,8 @@ void MlOptimiserMpi::initialise()
 	        }
 		}
 		MPI_Barrier(MPI_COMM_WORLD);
+
+		h10SetupTurns();   // H10: all ranks (collective)
 
 		if(do_auto_refine)
 		{
@@ -1056,6 +1060,76 @@ void MlOptimiserMpi::initialiseWorkLoad()
 #ifdef DEBUG_WORKLOAD
 	std::cerr << " node->rank= " << node->rank << " my_first_particle_id= " << my_first_particle_id << " my_last_particle_id= " << my_last_particle_id << std::endl;
 #endif
+}
+
+// H10 GPU turns. Two followers on one GPU time-slice between their CUDA contexts at every point where one runs out
+// of work (about 2,150 switches per second at --j 8, 11% of the GPU timeline, [[EXP-H7-S7]]). With turns, the
+// followers that share a GPU run their particle loops one after another, so the GPU serves one context at a time;
+// each follower can then use the whole host for its loop (--j). Set-up, teardown, M-step and everything else
+// still run concurrently. Results are unchanged: each follower processes the same particles with the same model.
+// RELION_H10_TURNS: 0 off (default), 1 = ascending rank order, 2 = descending rank order.
+static int h10TurnsMode()
+{
+	static const int m = [] { const char *e = getenv("RELION_H10_TURNS"); return (e != NULL && *e) ? atoi(e) : 0; }();
+	return m;
+}
+
+void MlOptimiserMpi::h10SetupTurns()
+{
+	h10TurnPrev = h10TurnNext = -1;
+	const int mode = h10TurnsMode();
+	// identifier of the single GPU a follower uses ("" for the leader and for followers on several GPUs)
+	const int L = 160;
+	char mine[L];
+	memset(mine, 0, L);
+	if (!node->isLeader() && gpuDevices.size() == 1)
+	{
+		char host[MPI_MAX_PROCESSOR_NAME];
+		int len = 0;
+		MPI_Get_processor_name(host, &len);
+		snprintf(mine, L, "Device %d on %.*s", (int) gpuDevices[0], len, host);
+	}
+	std::vector<char> all((size_t) L * node->size);
+	MPI_Allgather(mine, L, MPI_CHAR, all.data(), L, MPI_CHAR, MPI_COMM_WORLD);
+	if (mode <= 0 || node->isLeader() || mine[0] == 0)
+		return;
+	std::vector<int> group;   // ranks on my GPU, ascending
+	for (int r = 1; r < node->size; r++)
+		if (strncmp(&all[(size_t) r * L], mine, L) == 0)
+			group.push_back(r);
+	if (mode == 2)
+		std::reverse(group.begin(), group.end());
+	for (size_t k = 0; k < group.size(); k++)
+		if (group[k] == node->rank)
+		{
+			if (k > 0) h10TurnPrev = group[k - 1];
+			if (k + 1 < group.size()) h10TurnNext = group[k + 1];
+		}
+	if (group.size() > 1)
+		std::cerr << " H10: follower " << node->rank << " GPU turn " << (std::find(group.begin(), group.end(), node->rank) - group.begin()) + 1
+				<< " of " << group.size() << " on " << mine << std::endl;
+}
+
+static const int MPITAG_H10_TURN = 777;
+
+static void h10WaitTurn(int src)
+{
+	int tok = 0;
+	MPI_Request rq;
+	MPI_Irecv(&tok, 1, MPI_INT, src, MPITAG_H10_TURN, MPI_COMM_WORLD, &rq);
+	int done = 0;
+	while (!done)
+	{
+		MPI_Test(&rq, &done, MPI_STATUS_IGNORE);
+		if (!done)
+			usleep(200);   // sleep, do not poll: the other follower's loop needs every CPU
+	}
+}
+
+static void h10PassTurn(int dst)
+{
+	int tok = 1;
+	MPI_Send(&tok, 1, MPI_INT, dst, MPITAG_H10_TURN, MPI_COMM_WORLD);
 }
 
 void MlOptimiserMpi::expectation()
@@ -1675,6 +1749,13 @@ void MlOptimiserMpi::expectation()
 						sleep(1000);
 			}
 
+			// H10: wait for my GPU turn
+			if (h10TurnPrev >= 0)
+			{
+				I49_SCOPE("E: H10 wait for GPU turn");
+				h10WaitTurn(h10TurnPrev);
+			}
+
 			// Followers do the real work (The follower does not need to know to which random_halfset he belongs)
 			// Start off with an empty job request
 			JOB_FIRST = 0;
@@ -1798,6 +1879,10 @@ void MlOptimiserMpi::expectation()
 				}
 			}
 //		TODO: define MPI_COMM_SLAVES!!!!	MPI_Barrier(node->MPI_COMM_SLAVES);
+
+			// H10: my particle loop is done; the next follower on this GPU may start (my teardown overlaps its loop)
+			if (h10TurnNext >= 0)
+				h10PassTurn(h10TurnNext);
 
 #if defined _CUDA_ENABLED || defined _HIP_ENABLED
 			if (do_gpu)

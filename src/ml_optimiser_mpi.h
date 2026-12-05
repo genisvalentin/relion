@@ -30,6 +30,10 @@
 class MlOptimiserMpi: public MlOptimiser
 {
 	std::vector<int> gpuDeviceShares;
+	// H10 GPU turns: followers that use one and the same GPU run their particle loops one after another
+	// (RELION_H10_TURNS). Neighbours in the turn order on this GPU (-1: none).
+	int h10TurnPrev = -1, h10TurnNext = -1;
+	void h10SetupTurns();
 
 public:
 	MpiNode *node;

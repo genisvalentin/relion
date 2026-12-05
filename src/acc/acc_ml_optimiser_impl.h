@@ -1906,9 +1906,14 @@ void getAllSquaredDifferencesFine(
 		const bool use_fd1 = fd1 && accMLO->refIs3D && !accMLO->dataIs3D &&
 				!((baseMLO->iter == 1 && baseMLO->do_firstiter_cc) || baseMLO->do_always_cc);
 		AccPtr<XFLOAT> shifted = ptrFactory.make<XFLOAT>(use_fd1 ? (size_t)translation_num * image_size * 2 : (size_t)0);
+		// H13-S4: shift only the candidate translations (children of significant coarse ones), launched once the fine
+		// pass weights are known (below); RELION_H13_SHIFTLIST=0 shifts all translations here as before.
+		static const bool h13_shiftlist = !(std::getenv("RELION_H13_SHIFTLIST") != nullptr && std::getenv("RELION_H13_SHIFTLIST")[0] == '0');
+		const bool use_shiftlist = use_fd1 && h13_shiftlist && translation_num <= H13_SHIFT_LIST_MAX;
 		if (use_fd1)
-		{
 			shifted.deviceAlloc();
+		if (use_fd1 && !use_shiftlist)
+		{
 			dim3 sgrid((image_size + 127) / 128, translation_num);
 			cuda_kernel_shift_images_2d<<<sgrid, 128, 0, cudaStreamPerThread>>>(
 				&(~Fimg_)[img_re_offset], &(~Fimg_)[img_im_offset],
@@ -2106,6 +2111,32 @@ void getAllSquaredDifferencesFine(
 			}
 		}
 
+#ifdef _CUDA_ENABLED
+		if (use_shiftlist)
+		{
+			// H13-S4: the translations referenced by any fine-pass candidate of this image (all classes)
+			std::vector<char> need(translation_num, 0);
+			for (unsigned long iclass = sp.iclass_min; iclass <= sp.iclass_max; iclass++)
+			{
+				const size_t fp = FPCMasks[iclass].firstPos, nw = FPCMasks[iclass].weightNum;
+				for (size_t w = 0; w < nw; w++)
+					need[FinePassWeights.trans_idx[fp + w]] = 1;
+			}
+			H13ShiftList sl; sl.n = 0;
+			for (unsigned t = 0; t < translation_num; t++)
+				if (need[t]) sl.t[sl.n++] = (unsigned short)t;
+			if (sl.n > 0)
+			{
+				dim3 sgrid((image_size + 127) / 128, sl.n);
+				cuda_kernel_shift_images_2d_list<<<sgrid, 128, 0, cudaStreamPerThread>>>(
+					&(~Fimg_)[img_re_offset], &(~Fimg_)[img_im_offset],
+					&(~trans_xyz)[trans_x_offset], &(~trans_xyz)[trans_y_offset],
+					~shifted, (unsigned)image_size, sl,
+					(int)op.local_Minvsigma2.xdim, (int)op.local_Minvsigma2.ydim, (int)op.local_Minvsigma2.xdim - 1);
+				LAUNCH_HANDLE_ERROR(cudaGetLastError());
+			}
+		}
+#endif
 //		bundleD2.cpToDevice();
 		AllEulers.cpToDevice();
 

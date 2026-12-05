@@ -368,6 +368,44 @@ static __global__ void cuda_kernel_shift_images_2d(
 	g_shifted[o + 1] = shifted_imag;
 }
 
+/*
+ * H13-S4: cuda_kernel_shift_images_2d for a list of translations only (the fine-pass candidates: children of the
+ * significant coarse translations). Row t of g_shifted is computed exactly as in cuda_kernel_shift_images_2d; rows of
+ * translations without candidates are not written and are never read (fine jobs reference candidates only).
+ */
+#define H13_SHIFT_LIST_MAX 256
+struct H13ShiftList { unsigned n; unsigned short t[H13_SHIFT_LIST_MAX]; };
+static __global__ void cuda_kernel_shift_images_2d_list(
+		const XFLOAT * __restrict__ g_imgs_real,
+		const XFLOAT * __restrict__ g_imgs_imag,
+		const XFLOAT * __restrict__ trans_x,
+		const XFLOAT * __restrict__ trans_y,
+		XFLOAT *g_shifted,
+		unsigned image_size,
+		const H13ShiftList list,
+		int imgX, int imgY, int maxR)
+{
+	const unsigned pixel = blockIdx.x * blockDim.x + threadIdx.x;
+	if (pixel >= image_size || blockIdx.y >= list.n)
+		return;
+	const unsigned itrans = list.t[blockIdx.y];
+	int x = pixel % imgX;
+	int y = floorfracf( pixel , imgX);
+	if (y > maxR)
+	{
+		if (y >= imgY - maxR)
+			y = y - imgY;
+		else
+			x = maxR;
+	}
+	XFLOAT shifted_real, shifted_imag;
+	XFLOAT img_real = g_imgs_real[pixel], img_imag = g_imgs_imag[pixel];
+	translatePixel(x, y, trans_x[itrans], trans_y[itrans], img_real, img_imag, shifted_real, shifted_imag);
+	const size_t o = 2 * ((size_t)itrans * image_size + pixel);
+	g_shifted[o] = shifted_real;
+	g_shifted[o + 1] = shifted_imag;
+}
+
 template<int block_sz, int chunk_sz>
 __global__ void cuda_kernel_diff2_fine_pre(
 		XFLOAT *g_eulers,

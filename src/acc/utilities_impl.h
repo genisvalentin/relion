@@ -478,6 +478,57 @@ void normalizeAndTransformImage(	AccPtr<XFLOAT> &img_in,
 
 }
 
+#ifdef _CUDA_ENABLED
+// H7-S3a: normalizeAndTransformImage without the blocking readback. The windowed transform is copied asynchronously
+// into a pinned host buffer on the image's stream; the caller synchronises once per image and converts with
+// h7ConvertFimg (same float->RFLOAT conversion as above). d_Fimg is released at scope exit through deferFree, which
+// records its ready event after the copy on the same stream.
+template <class MlClass>
+void normalizeAndTransformImageAsync(AccPtr<XFLOAT> &img_in,
+									ACCCOMPLEX *h_pinned,
+									MlClass *accMLO,
+									size_t xSize,
+									size_t ySize,
+									size_t zSize)
+{
+			img_in.cpOnAcc(accMLO->transformer1.reals);
+			runCenterFFT(
+					accMLO->transformer1.reals,
+					(int)accMLO->transformer1.xSize,
+					(int)accMLO->transformer1.ySize,
+					(int)accMLO->transformer1.zSize,
+					false
+					);
+			accMLO->transformer1.forward();
+
+			size_t FMultiBsize = ( (int) ceilf(( float)accMLO->transformer1.fouriers.getSize()*2/(float)BLOCK_SIZE));
+			AccUtilities::multiply<XFLOAT>(FMultiBsize, BLOCK_SIZE, accMLO->transformer1.fouriers.getStream(),
+							(XFLOAT*)~accMLO->transformer1.fouriers,
+							(XFLOAT)1/((XFLOAT)(accMLO->transformer1.reals.getSize())),
+							accMLO->transformer1.fouriers.getSize()*2);
+
+			AccPtr<ACCCOMPLEX> d_Fimg = img_in.make<ACCCOMPLEX>(xSize * ySize * zSize);
+			d_Fimg.deviceAlloc();
+			windowFourierTransform2(
+					accMLO->transformer1.fouriers,
+					d_Fimg,
+					accMLO->transformer1.xFSize,accMLO->transformer1.yFSize, accMLO->transformer1.zFSize, //Input dimensions
+					xSize, ySize, zSize  //Output dimensions
+					);
+			HANDLE_ERROR(cudaMemcpyAsync(h_pinned, ~d_Fimg, xSize * ySize * zSize * sizeof(ACCCOMPLEX), cudaMemcpyDeviceToHost, d_Fimg.getStream()));
+}
+
+inline void h7ConvertFimg(const ACCCOMPLEX *h, MultidimArray<Complex > &img_out, size_t xSize, size_t ySize, size_t zSize)
+{
+			img_out.initZeros(zSize, ySize, xSize);
+			for (unsigned long i = 0; i < img_out.nzyxdim; i ++)
+			{
+				img_out.data[i].real = (RFLOAT) h[i].x;
+				img_out.data[i].imag = (RFLOAT) h[i].y;
+			}
+}
+#endif
+
 static void softMaskBackgroundValue(
 	AccDataTypes::Image<XFLOAT> &vol,
 	XFLOAT   radius,

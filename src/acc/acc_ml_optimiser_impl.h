@@ -16,6 +16,9 @@ using deviceStream_t = virtualSYCL*;
 // i.e. the per-thread default stream). With RELION_PREP_PRIORITY=1 they must live on the prep stream like every other
 // op of the stage; otherwise their init/reductions race with the stage's kernels on the prep stream.
 #ifdef _CUDA_ENABLED
+#include "src/acc/cuda/h7_pinned.h"
+#endif
+#ifdef _CUDA_ENABLED
 #define I56_PREP_STREAM(mlo) (((mlo)->prepStream == cudaStreamPerThread) ? (cudaStream_t)0 : (mlo)->prepStream)
 #else
 #define I56_PREP_STREAM(mlo) 0
@@ -368,6 +371,28 @@ void getFourierTransformsAndCtfs(long int part_id,
 		accMLO->transformer1.setSize(img().xdim,img().ydim,img().zdim);
 		Fimg.initZeros(current_size_z, current_size_y, current_size_x);
 
+#ifdef _CUDA_ENABLED
+		// H7-S3a: one stream synchronisation per image instead of three (unmasked transform, masked transform,
+		// power spectrum): the readbacks go asynchronously into pinned staging and are converted after one sync.
+		const bool h7_async = h7::ftAsyncOn() &&
+				!((baseMLO->do_helical_refine) || ((baseMLO->mymodel.ref_dim == 2) && (baseMLO->helical_tube_outer_diameter > 0.)));
+		h7::PinnedSet *h7_ps = nullptr;
+		ACCCOMPLEX *h7_F1 = nullptr, *h7_F2 = nullptr;
+		XFLOAT *h7_spec = nullptr;
+		size_t h7_spec_n = 0;
+		cudaStream_t h7_spec_stream = 0;
+		if (h7_async)
+		{
+			const size_t nF = current_size_x * current_size_y * current_size_z;
+			const size_t bF = h7::align256(nF * sizeof(ACCCOMPLEX));
+			const size_t bS = h7::align256(((size_t)(baseMLO->image_full_size[optics_group]/2+1)+1) * sizeof(XFLOAT));
+			h7_ps = h7::acquire(2 * bF + bS);
+			h7_F1 = (ACCCOMPLEX *) h7_ps->p;
+			h7_F2 = (ACCCOMPLEX *) (h7_ps->p + bF);
+			h7_spec = (XFLOAT *) (h7_ps->p + 2 * bF);
+		}
+#endif
+
 		// ------------------------------------------------------------------------------------------
 #ifdef _HIP_ENABLED
         CTIC(hipMLO->timer,"makeNoiseMask");
@@ -512,6 +537,11 @@ void getFourierTransformsAndCtfs(long int part_id,
             CTIC(cudaMLO->timer,"normalizeAndTransform_recImg");
 #endif
             // The image used to reconstruct is not masked, so we transform and beam-tilt it
+#ifdef _CUDA_ENABLED
+            if (h7_async)
+                AccUtilities::normalizeAndTransformImageAsync<MlClass>(d_rec_img, h7_F1, accMLO, current_size_x, current_size_y, current_size_z);
+            else
+#endif
             AccUtilities::normalizeAndTransformImage<MlClass>(d_rec_img,		// input  acc-side  Array
                                                               Fimg,			// output host-side MultidimArray
                                                               accMLO,
@@ -535,6 +565,11 @@ void getFourierTransformsAndCtfs(long int part_id,
             CTIC(cudaMLO->timer,"normalizeAndTransform_recImg");
 #endif
             // The image used to reconstruct is not masked, so we transform and beam-tilt it
+#ifdef _CUDA_ENABLED
+            if (h7_async)
+                AccUtilities::normalizeAndTransformImageAsync<MlClass>(d_img, h7_F1, accMLO, current_size_x, current_size_y, current_size_z);
+            else
+#endif
             AccUtilities::normalizeAndTransformImage<MlClass>(	 d_img,		// input  acc-side  Array
                                                                  Fimg,		// output host-side MultidimArray
                                                                  accMLO,
@@ -552,12 +587,17 @@ void getFourierTransformsAndCtfs(long int part_id,
 
         // ------------------------------------------------------------------------------------------
 
+#ifdef _CUDA_ENABLED
+        if (!h7_async)   // H7-S3a: done after the single synchronisation below
+#endif
+        {
         CTIC(accMLO->timer,"selfApplyBeamTilt");
         baseMLO->mydata.obsModel.demodulatePhase(optics_group, Fimg);
         baseMLO->mydata.obsModel.divideByMtf(optics_group, Fimg);
         CTOC(accMLO->timer,"selfApplyBeamTilt");
 
         op.Fimg_nomask.at(img_id) = Fimg;
+        }
 
         // ------------------------------------------------------------------------------------------
 
@@ -711,6 +751,11 @@ void getFourierTransformsAndCtfs(long int part_id,
 #else
         CTIC(cudaMLO->timer,"normalizeAndTransform");
 #endif
+#ifdef _CUDA_ENABLED
+        if (h7_async)
+            AccUtilities::normalizeAndTransformImageAsync<MlClass>(d_img, h7_F2, accMLO, current_size_x, current_size_y, current_size_z);
+        else
+#endif
         AccUtilities::normalizeAndTransformImage<MlClass>(	 d_img,		// input
                                                                  Fimg,		// output
                                                                  accMLO,
@@ -780,6 +825,16 @@ void getFourierTransformsAndCtfs(long int part_id,
     LAUNCH_PRIVATE_ERROR(hipGetLastError(),accMLO->errorStatus);
 #endif
 
+#ifdef _CUDA_ENABLED
+			if (h7_async)
+			{
+				HANDLE_ERROR(cudaMemcpyAsync(h7_spec, ~spectrumAndXi2, spectrumAndXi2.getSize() * sizeof(XFLOAT), cudaMemcpyDeviceToHost, spectrumAndXi2.getStream()));
+				h7_spec_n = spectrumAndXi2.getSize();
+				h7_spec_stream = spectrumAndXi2.getStream();
+			}
+			else
+#endif
+			{
 			spectrumAndXi2.cpToHost();
 			spectrumAndXi2.streamSync();
 
@@ -788,12 +843,39 @@ void getFourierTransformsAndCtfs(long int part_id,
 			for (int i = 0; i<(spectrumAndXi2.getSize()-1); i ++)
 				op.power_img.at(img_id).data[i] = spectrumAndXi2[i];
 			op.highres_Xi2_img.at(img_id) = spectrumAndXi2[spectrumAndXi2.getSize()-1];
+			}
 		}
 		else
 		{
 			op.highres_Xi2_img.at(img_id) = 0.;
 		}
 		CTOC(accMLO->timer,"powerClass");
+#ifdef _CUDA_ENABLED
+		if (h7_async)
+		{
+			HANDLE_ERROR(cudaStreamSynchronize(d_img.getStream()));
+			if (h7_spec_n > 0 && h7_spec_stream != d_img.getStream())
+				HANDLE_ERROR(cudaStreamSynchronize(h7_spec_stream));
+			// unmasked transform: the same host steps as the synchronous path
+			AccUtilities::h7ConvertFimg(h7_F1, Fimg, current_size_x, current_size_y, current_size_z);
+			CTIC(accMLO->timer,"selfApplyBeamTilt");
+			baseMLO->mydata.obsModel.demodulatePhase(optics_group, Fimg);
+			baseMLO->mydata.obsModel.divideByMtf(optics_group, Fimg);
+			CTOC(accMLO->timer,"selfApplyBeamTilt");
+			op.Fimg_nomask.at(img_id) = Fimg;
+			// masked transform
+			AccUtilities::h7ConvertFimg(h7_F2, Fimg, current_size_x, current_size_y, current_size_z);
+			if (h7_spec_n > 0)
+			{
+				op.power_img.at(img_id).resize(baseMLO->image_full_size[optics_group]/2 + 1);
+				for (int i = 0; i < (int)(h7_spec_n - 1); i ++)
+					op.power_img.at(img_id).data[i] = h7_spec[i];
+				op.highres_Xi2_img.at(img_id) = h7_spec[h7_spec_n - 1];
+			}
+			h7::release(h7_ps);
+			h7_ps = nullptr;
+		}
+#endif
 
 		delete _fts; _fts = new acc_stage_timer::Scope(acc_stage_timer::FT_CTFC);
 		Fctf.resize(Fimg);

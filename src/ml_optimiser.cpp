@@ -9569,7 +9569,7 @@ void MlOptimiser::i59PrintAccuracySummary()
 bool MlOptimiser::i59SamplingUpdateNeedsAccuracy()
 {
     // Mirrors the gates of updateAngularSampling() (auto-refine branch); any case not mirrored exactly answers true.
-    if (!do_auto_refine || do_grad || do_auto_sampling || !do_split_random_halves) return true;
+    if (!do_auto_refine || do_grad || !do_split_random_halves) return true;   // (auto-refine sets do_auto_sampling)
     if (iter <= 1 || mymodel.nr_classes > 1 || mymodel.nr_bodies > 1 || do_skip_rotate) return true;
     if (getenv("RELION_D0_FORCE_ADVANCE_ITER") != NULL || getenv("RELION_D2_SIGNAL_GATE") != NULL) return true;
     if (grad_suspended_local_searches_iter >= 0) return true;

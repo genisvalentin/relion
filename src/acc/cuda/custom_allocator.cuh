@@ -5,6 +5,25 @@
 #ifdef _CUDA_ENABLED
 #include "src/acc/cuda/cuda_settings.h"
 #include <cuda_runtime.h>
+
+// H7-S7 slice b: record events through the per-thread-default-stream entry point in every translation unit.
+// This header is also compiled by the host compiler (no --default-stream per-thread), and the linked copy of
+// Alloc::markReadyEvent then calls the legacy cudaEventRecord, which takes a context-wide write lock (8 workers at
+// --j 8 wait 0.37 ms per particle on it; the _ptsz entry point takes a read lock). For an explicit stream handle
+// both entry points record on the same stream; a null stream keeps the original call (its meaning differs).
+// RELION_H7_S7_EVPTSZ=0 restores the original calls.
+extern "C" cudaError_t CUDARTAPI cudaEventRecord_ptsz(cudaEvent_t event, cudaStream_t stream);
+inline bool h7s7EvPtsz()
+{
+	static const bool on = !(getenv("RELION_H7_S7_EVPTSZ") != NULL && getenv("RELION_H7_S7_EVPTSZ")[0] == '0');
+	return on;
+}
+inline cudaError_t h7s7EventRecord(cudaEvent_t ev, cudaStream_t stream)
+{
+	if (stream != 0 && h7s7EvPtsz())
+		return cudaEventRecord_ptsz(ev, stream);
+	return cudaEventRecord(ev, stream);
+}
 #endif
 
 #include <signal.h>
@@ -135,7 +154,7 @@ public:
 			// Reuse the event if one is already attached (previously leaked one event per repeat call)
 			if (readyEvent == 0)
 				readyEvent = CudaReadyEventPool::instance().acquire();
-			DEBUG_HANDLE_ERROR(cudaEventRecord(readyEvent, stream));
+			DEBUG_HANDLE_ERROR(h7s7EventRecord(readyEvent, stream));
 		}
 
 		inline

@@ -2488,7 +2488,7 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
                     sigfinalOverThreshold<XFLOAT>(unsorted_ipart, Mcoarse_significant, sig_d, stream);
 
                     SigFinalResult sig;
-                    DEBUG_HANDLE_ERROR(cudaMemcpyAsync(&sig, sig_d, sizeof(SigFinalResult), cudaMemcpyDeviceToHost, stream));
+                    DEBUG_HANDLE_ERROR(h7s7::d2h(&sig, sig_d, sizeof(SigFinalResult), stream));   // H7-S7: pinned staging
                     Mcoarse_significant.cpToHost();
                     DEBUG_HANDLE_ERROR(cudaStreamSynchronize(stream));
 
@@ -2784,7 +2784,7 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
                 sigfinalEnqueue<XFLOAT>(sorted, cumulative_sum, &PassWeights.weights, (double)(1 - baseMLO->adaptive_fraction),
                         0LL, sig_d, stream);
                 SigFinalResult sig;
-                DEBUG_HANDLE_ERROR(cudaMemcpyAsync(&sig, sig_d, sizeof(SigFinalResult), cudaMemcpyDeviceToHost, stream));
+                DEBUG_HANDLE_ERROR(h7s7::d2h(&sig, sig_d, sizeof(SigFinalResult), stream));   // H7-S7: pinned staging
                 DEBUG_HANDLE_ERROR(cudaStreamSynchronize(stream));
                 op.sum_weight = sig.sum_w;
 
@@ -3804,7 +3804,7 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 			wdiff2s.cpToHost();
 			DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
 			// Q5-4: fetch device-resident min_diff2 for the dLL computation below
-			cudaMemcpy(&op.min_diff2, &(accMLO->devScalars->min_diff2), sizeof(double), cudaMemcpyDeviceToHost);
+			DEBUG_HANDLE_ERROR(h7s7::d2h(&op.min_diff2, &(accMLO->devScalars->min_diff2), sizeof(double), cudaStreamPerThread));   // H7-S7
 			}
 	#elif _SYCL_ENABLED
 			if (accMLO->useStream())

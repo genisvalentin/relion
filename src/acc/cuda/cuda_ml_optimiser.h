@@ -173,7 +173,7 @@ public:
 	// Q5-2: make all pending per-thread-stream work visible to every class stream (fork)
 	void forkToClassStreams(unsigned long iclass_min, unsigned long iclass_max)
 	{
-		HANDLE_ERROR(cudaEventRecord(evFork, cudaStreamPerThread));
+		HANDLE_ERROR(h7s7EventRecord(evFork, cudaStreamPerThread));   // H7-S7
 		for (unsigned long k = iclass_min; k <= iclass_max; k++)
 			HANDLE_ERROR(cudaStreamWaitEvent(classStreams[k], evFork, 0));
 	}
@@ -183,7 +183,7 @@ public:
 	{
 		for (unsigned long k = iclass_min; k <= iclass_max; k++)
 		{
-			HANDLE_ERROR(cudaEventRecord(evJoin[k], classStreams[k]));
+			HANDLE_ERROR(h7s7EventRecord(evJoin[k], classStreams[k]));   // H7-S7
 			HANDLE_ERROR(cudaStreamWaitEvent(cudaStreamPerThread, evJoin[k], 0));
 		}
 	}

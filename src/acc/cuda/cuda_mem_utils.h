@@ -15,6 +15,7 @@
 #include <vector>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 #include "src/complex.h"
@@ -57,11 +58,67 @@ void cudaCpyDeviceToHost( T *d_ptr, T *h_ptr, size_t size)
 	DEBUG_HANDLE_ERROR(cudaMemcpy( h_ptr, d_ptr, size * sizeof(T), cudaMemcpyDeviceToHost));
 };
 
+// H7-S7 slice b: device-to-host copies into pageable memory go through a per-thread pinned staging buffer.
+// A D2H cudaMemcpyAsync into pageable memory returns only after the copy (and all earlier work on the stream) has
+// completed, and it stages through the driver's shared pinned pool under a context-wide mutex: at --j 8 the eight
+// workers of a follower wait about 1 ms per particle on that mutex. Here the copy lands in this thread's own pinned
+// buffer, the stream is synchronised and the bytes are copied to the destination: the same data with the same
+// blocking semantics, without the shared staging. Copies above 4 MB keep the direct call.
+// RELION_H7_S7_D2H=0 restores the direct calls.
+namespace h7s7
+{
+static inline bool pinnedD2HOn()
+{
+	static const bool on = !(getenv("RELION_H7_S7_D2H") != NULL && getenv("RELION_H7_S7_D2H")[0] == '0');
+	return on;
+}
+static inline void *d2hStaging(size_t n)
+{
+	static thread_local void *p = NULL;
+	static thread_local size_t cap = 0;
+	if (n > cap)
+	{
+		if (p != NULL)
+			cudaFreeHost(p);
+		size_t c = 4096;
+		while (c < n)
+			c <<= 1;
+		if (cudaHostAlloc(&p, c, cudaHostAllocPortable) != cudaSuccess)
+		{
+			cudaGetLastError();   // clear the sticky-free error state of a failed pinned allocation
+			p = NULL; cap = 0;
+			return NULL;
+		}
+		cap = c;
+	}
+	return p;
+}
+static inline cudaError_t d2h(void *h, const void *d, size_t n, cudaStream_t stream)
+{
+	if (n == 0)
+		return cudaSuccess;
+	if (n <= ((size_t)4 << 20) && pinnedD2HOn())
+	{
+		void *s = d2hStaging(n);
+		if (s != NULL)
+		{
+			cudaError_t e = cudaMemcpyAsync(s, d, n, cudaMemcpyDeviceToHost, stream);
+			if (e == cudaSuccess)
+				e = cudaStreamSynchronize(stream);
+			if (e == cudaSuccess)
+				memcpy(h, s, n);
+			return e;
+		}
+	}
+	return cudaMemcpyAsync(h, d, n, cudaMemcpyDeviceToHost, stream);
+}
+}
+
 template< typename T>
 static inline
 void cudaCpyDeviceToHost( T *d_ptr, T *h_ptr, size_t size, cudaStream_t &stream)
 {
-	DEBUG_HANDLE_ERROR(cudaMemcpyAsync( h_ptr, d_ptr, size * sizeof(T), cudaMemcpyDeviceToHost, stream));
+	DEBUG_HANDLE_ERROR(h7s7::d2h( h_ptr, d_ptr, size * sizeof(T), stream));
 };
 
 template< typename T>

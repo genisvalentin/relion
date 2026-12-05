@@ -103,6 +103,8 @@ public:
 
 	// H7-S10: float Minvsigma2 arrays per optics group and image size for this E-step (h7s10::MinvCache)
 	std::shared_ptr<void> s10minv;
+	// H14-S2: resolution-shell maps per optics group and image size for this E-step (h14::ShellMapCache)
+	std::shared_ptr<void> h14shells;
 
    //Class streams ( for concurrent scheduling of class-specific kernels)
 	std::vector< cudaStream_t > classStreams;

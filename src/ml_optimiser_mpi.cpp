@@ -28,6 +28,7 @@
 #include "src/ml_optimiser.h"
 #ifdef _CUDA_ENABLED
 	#include "src/acc/cuda/cuda_ml_optimiser.h"
+	#include "src/acc/cuda/h14_cache.h"
 #elif _HIP_ENABLED
 	#include "src/acc/hip/hip_ml_optimiser.h"
 #elif _SYCL_ENABLED
@@ -1403,6 +1404,39 @@ void MlOptimiserMpi::expectation()
 	std::vector<size_t> allocationSizes;
 	MPI_Barrier(MPI_COMM_WORLD);
 
+#ifdef _CUDA_ENABLED
+	// H14-S1: device-resident preread particle images (reserved once, before the first pool is sized)
+	if (do_gpu && !node->isLeader() && !h14::imageCache().decided)
+	{
+		std::vector<size_t> sizes(mydata.particles.size(), 0);
+		if (do_preread_images && mymodel.data_dim == 2 && !mydata.is_tomo && gpuDevices.size() == 1 && mymodel.nr_bodies == 1)
+		{
+			// every process prereads all particles; slots only for the ones this follower processes (its half set)
+			long s_first = 0, s_last = (long) mydata.sorted_idx.size() - 1;
+			if (do_split_random_halves)
+			{
+				const long n1 = mydata.numberOfParticles(1);
+				if (node->rank % 2 == 1)
+					s_last = n1 - 1;
+				else
+					s_first = n1;
+			}
+			for (long s = s_first; s <= s_last; s++)
+			{
+				const long p = mydata.sorted_idx[s];
+				if (p >= 0 && (size_t) p < sizes.size() && mydata.numberOfImagesInParticle(p) == 1)
+					sizes[p] = NZYXSIZE(mydata.particles[p].img);
+			}
+		}
+		h14::imageCacheReserve(sizes, gpuDeviceShares.empty() ? 1 : gpuDeviceShares[0], node->rank);
+	}
+	else if (do_gpu && !node->isLeader() && h14::imageCache().active())
+	{
+		h14::ImageCache &hc = h14::imageCache();
+		fprintf(stderr, "H14_IMGCACHE rank=%d before iter %d: previous E-step hits %ld fills %ld uncached %ld\n",
+				node->rank, iter, hc.hits.exchange(0), hc.fills.exchange(0), hc.other.exchange(0));
+	}
+#endif
 	if (do_gpu && ! node->isLeader())
 	{
 		for (int i = 0; i < gpuDevices.size(); i ++)

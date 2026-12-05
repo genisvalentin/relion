@@ -2,6 +2,8 @@
 #include "src/acc/cuda/cuda_kernels/diff2_coarse_tiled.cuh"
 #include "src/acc/cuda/cuda_sigfinal.cuh"
 #include "src/acc/cuda/h7s10.cuh"
+#include "src/acc/cuda/h14_cache.h"
+#include "src/acc/cuda/h14_wdiff.cuh"
 #endif
 #include "src/acc/acc_stage_timer.h"
 #include "src/acc/acc_ctf_cache_job.h"
@@ -127,6 +129,59 @@ static inline void h7s10PassLaunch(MlOptimiser *baseMLO, MlClass *accMLO, Optimi
 		h7s10::checkEqual(~Fimg_, Fimg_.getHostPtr(), 2 * image_size, Fimg_.getStream(), "pass Fimg_", (long) op.part_id);
 		h7s10::checkEqual(~corr_img, corr_img.getHostPtr(), image_size, corr_img.getStream(), "pass corr_img", (long) op.part_id);
 	}
+}
+
+// H14-S1: AccUtilities::TranslateAndNormCorrect (utilities_impl.h) with the input floats taken from the device image
+// cache (src != NULL) instead of converting and uploading img_in; on a first use the uploaded floats are also copied
+// into the cache slot (fill != NULL) before the in-place norm correction. Same kernels, same launch shapes.
+// RELION_H14_IMGCACHE=2: on a hit, upload as before and abort unless the slot holds exactly the uploaded floats.
+static void h14TranslateAndNormCorrect(MultidimArray<RFLOAT > &img_in, const XFLOAT *src, XFLOAT *fill,
+		AccPtr<XFLOAT> &img_out, XFLOAT normcorr, RFLOAT xOff, RFLOAT yOff, RFLOAT zOff, bool DATA3D, long part_id)
+{
+	AccPtr<XFLOAT> temp = img_out.make<XFLOAT>(img_in.nzyxdim);
+	const size_t bytes = (size_t) img_in.nzyxdim * sizeof(XFLOAT);
+	if (src != NULL && h14::imgCacheMode() != 2)
+	{
+		temp.accAlloc();
+		HANDLE_ERROR(cudaMemcpyAsync(~temp, src, bytes, cudaMemcpyDeviceToDevice, temp.getStream()));
+	}
+	else
+	{
+		temp.allAlloc();
+		for (unsigned long i = 0; i < img_in.nzyxdim; i++)
+			temp[i] = (XFLOAT) img_in.data[i];
+		temp.cpToDevice();
+		if (src != NULL)
+		{
+			std::vector<XFLOAT> h(img_in.nzyxdim);
+			HANDLE_ERROR(cudaMemcpyAsync(h.data(), src, bytes, cudaMemcpyDeviceToHost, temp.getStream()));
+			HANDLE_ERROR(cudaStreamSynchronize(temp.getStream()));
+			for (unsigned long i = 0; i < img_in.nzyxdim; i++)
+				if (memcmp(&h[i], &temp[i], sizeof(XFLOAT)) != 0)
+				{
+					fprintf(stderr, "H14_IMGCACHE_CHECK MISMATCH part %ld element %lu cached %.9g uploaded %.9g\n", part_id, i, (double) h[i], (double) temp[i]);
+					abort();
+				}
+			static std::atomic<long> nok(0);
+			const long k = ++nok;
+			if ((k & (k - 1)) == 0)
+				fprintf(stderr, "H14_IMGCACHE_CHECK ok %ld\n", k);
+		}
+		if (fill != NULL)
+			HANDLE_ERROR(cudaMemcpyAsync(fill, ~temp, bytes, cudaMemcpyDeviceToDevice, temp.getStream()));
+	}
+	if (normcorr != 1)
+	{
+		int BSZ = ( (int) ceilf(( float)temp.getSize() /(float)BLOCK_SIZE));
+		CudaKernels::cuda_kernel_multi<XFLOAT><<<BSZ,BLOCK_SIZE,0,temp.getStream()>>>(temp(),normcorr,temp.getSize());
+	}
+	if(temp.getAccPtr()==img_out.getAccPtr())
+		CRITICAL(ERRUNSAFEOBJECTREUSE);
+	int BSZ = ( (int) ceilf(( float)temp.getSize() /(float)BLOCK_SIZE));
+	if (DATA3D)
+		CudaKernels::cuda_kernel_translate3D<XFLOAT><<<BSZ,BLOCK_SIZE,0,temp.getStream()>>>(temp(),img_out(),img_in.zyxdim,img_in.xdim,img_in.ydim,img_in.zdim,xOff,yOff,zOff);
+	else
+		CudaKernels::cuda_kernel_translate2D<XFLOAT><<<BSZ,BLOCK_SIZE,0,temp.getStream()>>>(temp(),img_out(),img_in.zyxdim,img_in.xdim,img_in.ydim,xOff,yOff);
 }
 #endif
 
@@ -372,6 +427,39 @@ void getFourierTransformsAndCtfs(long int part_id,
     }
     sp.current_img = fn_img;
 
+#ifdef _CUDA_ENABLED
+    // H14-S1 (src/acc/cuda/h14_cache.h): this particle's image from the device cache (h14src), or fill its slot (h14fill)
+    const XFLOAT *h14src = NULL;
+    XFLOAT *h14fill = NULL;
+    {
+        h14::ImageCache &hc = h14::imageCache();
+        if (hc.active() && sizeof(XFLOAT) == sizeof(float) && baseMLO->do_preread_images && baseMLO->do_parallel_disc_io &&
+            !op.is_tomo && !accMLO->dataIs3D && sp.nr_images == 1 && !baseMLO->do_helical_refine &&
+            !(baseMLO->has_converged && baseMLO->do_use_reconstruct_images) &&
+            part_id >= 0 && (size_t) part_id < hc.slot.size() && hc.slot[part_id] >= 0 &&
+            (size_t) NZYXSIZE(baseMLO->mydata.particles[part_id].img) == hc.slot_elems)
+        {
+            const int s = hc.slot[part_id];
+            XFLOAT *p = (XFLOAT *) hc.d + (size_t) s * hc.slot_elems;
+            if (hc.fill_iter[s] >= 0 && hc.fill_iter[s] < baseMLO->iter)
+            {
+                h14src = p;   // filled in an earlier E-step (device synchronised since)
+                hc.hits++;
+            }
+            else if (hc.fill_iter[s] < 0)
+            {
+                h14fill = p;
+                hc.fill_iter[s] = baseMLO->iter;
+                hc.fills++;
+            }
+            else
+                hc.other++;
+        }
+        else if (hc.active())
+            hc.other++;
+    }
+#endif
+
     delete _fts; _fts = new acc_stage_timer::Scope(acc_stage_timer::FT_READ);
     CTIC(accMLO->timer,"readData");
     // Get the image and recimg data
@@ -384,6 +472,9 @@ void getFourierTransformsAndCtfs(long int part_id,
 
             img().reshape(baseMLO->mydata.particles[part_id].img);
             CTIC(accMLO->timer,"ParaReadPrereadImages");
+#ifdef _CUDA_ENABLED
+            if (h14src == NULL || h14::imgCacheMode() == 2)   // H14-S1: a cached image needs only the dimensions here
+#endif
             FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(baseMLO->mydata.particles[part_id].img)
             {
                 DIRECT_MULTIDIM_ELEM(img(), n) = (RFLOAT)DIRECT_MULTIDIM_ELEM(baseMLO->mydata.particles[part_id].img, n);
@@ -555,6 +646,13 @@ void getFourierTransformsAndCtfs(long int part_id,
         if (!op.is_tomo)
         {
             XFLOAT normcorr_val = baseMLO->do_norm_correction ? (XFLOAT)(baseMLO->mymodel.avg_norm_correction / normcorr) : 1;
+#ifdef _CUDA_ENABLED
+            if (h14src != NULL || h14fill != NULL)
+                h14TranslateAndNormCorrect(img.data, h14src, h14fill, d_img, normcorr_val,
+                                           XX(my_old_offset), YY(my_old_offset),
+                                           (accMLO->shiftsIs3D) ? ZZ(my_old_offset) : 0., accMLO->dataIs3D, (long) part_id);
+            else
+#endif
             AccUtilities::TranslateAndNormCorrect(	img.data,	// input   	host-side 	MultidimArray
                                                     d_img,		// output  	acc-side  	Array
                                                     normcorr_val,
@@ -3847,6 +3945,15 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 #ifdef _SYCL_ENABLED
 			wdiff2s.setStreamAccType(devAcc);
 #endif
+#ifdef _CUDA_ENABLED
+			// H14-S2 (src/acc/cuda/h14_wdiff.cuh): per-shell sums on the device instead of downloading wdiff2s
+			h14::ShellMap *h14sm = (h14::wdiffMode() != 0) ?
+					h14::shellMap(accMLO->h14shells, optics_group, MULTIDIM_ARRAY(baseMLO->Mresol_fine[optics_group]),
+							(size_t) MULTIDIM_SIZE(baseMLO->Mresol_fine[optics_group]), image_size, ptrFactory) : NULL;
+			if (h14sm != NULL && h14::wdiffMode() != 2)
+				wdiff2s.accAlloc();
+			else
+#endif
 			wdiff2s.allAlloc();
 			wdiff2s.accInit(0);
 
@@ -4159,7 +4266,40 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
     #elif _CUDA_ENABLED
 			accMLO->joinFromClassStreams(sp.iclass_min, sp.iclass_max);
 
-			if (md2_in_wdiff2s)
+			// H14-S2: per-shell sums (active classes' AA, XA, then the summed difference), plus min_diff2 at the end
+			int h14_nact = 0;
+			AccPtr<double> h14res = ptrFactory.make<double>();
+			if (h14sm != NULL)
+			{
+				for (unsigned long exp_iclass = sp.iclass_min; exp_iclass <= sp.iclass_max; exp_iclass++)
+					if (!((baseMLO->mymodel.pdf_class[exp_iclass] == 0.) || (ProjectionData.class_entries[exp_iclass] == 0)))
+						h14_nact++;
+				const int nq = 2 * h14_nact + 1, nsh = h14sm->nshells;
+				h14res.setSize((size_t) nq * nsh + 1);
+				h14res.allAlloc();
+				if (nsh > 0)
+				{
+					dim3 g((nsh + 3) / 4, nq);
+					h14::cuda_kernel_h14_shell_sums<<<g, 128, 0, cudaStreamPerThread>>>(
+							~wdiff2s, image_size, AA_offset, XA_offset, sum_offset, h14_nact,
+							~(*h14sm->perm), ~(*h14sm->start), nsh, (double) sp.nr_images, ~h14res);
+					LAUNCH_PRIVATE_ERROR(cudaGetLastError(), accMLO->errorStatus);
+				}
+				if (md2_in_wdiff2s)
+					DEBUG_HANDLE_ERROR(cudaMemcpyAsync(&(~h14res)[(size_t) nq * nsh], &(accMLO->devScalars->min_diff2), sizeof(double),
+							cudaMemcpyDeviceToDevice, cudaStreamPerThread));
+				DEBUG_HANDLE_ERROR(cudaMemcpyAsync(h14res.getHostPtr(), ~h14res, h14res.getSize() * sizeof(double),
+						cudaMemcpyDeviceToHost, cudaStreamPerThread));
+				if (h14::wdiffMode() == 2)
+					DEBUG_HANDLE_ERROR(cudaMemcpyAsync(wdiff2s.getHostPtr(), ~wdiff2s, wdiff2s.getSize() * sizeof(XFLOAT),
+							cudaMemcpyDeviceToHost, cudaStreamPerThread));
+				DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
+				if (md2_in_wdiff2s)
+					op.min_diff2 = h14res[(size_t) nq * nsh];
+				else
+					DEBUG_HANDLE_ERROR(h7s7::d2h(&op.min_diff2, &(accMLO->devScalars->min_diff2), sizeof(double), cudaStreamPerThread));   // H7-S7
+			}
+			else if (md2_in_wdiff2s)
 			{
 				DEBUG_HANDLE_ERROR(cudaMemcpyAsync(&(~wdiff2s)[wdiff2s_md2], &(accMLO->devScalars->min_diff2), sizeof(double),
 						cudaMemcpyDeviceToDevice, cudaStreamPerThread));
@@ -4187,6 +4327,40 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 			AAXA_pos=0;
 			delete _sws; _sws = new acc_stage_timer::Scope(acc_stage_timer::SW_POST);
 
+#ifdef _CUDA_ENABLED
+			if (h14sm != NULL && h14::wdiffMode() != 2)
+			{
+				// H14-S2: add the device per-shell sums (same masks as the pixel loops below)
+				const int nsh = h14sm->nshells;
+				int q = 0;
+				for (unsigned long exp_iclass = sp.iclass_min; exp_iclass <= sp.iclass_max; exp_iclass++)
+				{
+					if((baseMLO->mymodel.pdf_class[exp_iclass] == 0.) || (ProjectionData.class_entries[exp_iclass] == 0))
+						continue;
+					if (baseMLO->do_scale_correction)
+						for (int ires = 0; ires < nsh; ires++)
+							if (DIRECT_A1D_ELEM(baseMLO->mymodel.data_vs_prior_class[exp_iclass], ires) > 3.)
+							{
+								exp_wsum_scale_correction_AA += h14res[(size_t) q * nsh + ires];
+								exp_wsum_scale_correction_XA += h14res[(size_t) (h14_nact + q) * nsh + ires];
+							}
+					q++;
+				}
+				const double *s = &h14res[(size_t) 2 * h14_nact * nsh];
+				for (int ires = 0; ires < nsh; ires++)
+				{
+					thr_wsum_sigma2_noise.data[ires] += s[ires];
+					exp_wsum_norm_correction += s[ires];
+				}
+			}
+			else
+			{
+			// H14-S2 check mode: host sums per shell next to the original accumulation
+			const bool h14chk = (h14sm != NULL);
+			const int h14nsh = h14chk ? h14sm->nshells : 0;
+			std::vector<double> h14hs(h14chk ? (size_t) (2 * h14_nact + 1) * h14nsh : 0, 0.), h14ha(h14hs.size(), 0.);
+			int h14q = 0;
+#endif
 			for (unsigned long exp_iclass = sp.iclass_min; exp_iclass <= sp.iclass_max; exp_iclass++)
 			{
 				if((baseMLO->mymodel.pdf_class[exp_iclass] == 0.) || (ProjectionData.class_entries[exp_iclass] == 0))
@@ -4200,8 +4374,21 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 						exp_wsum_scale_correction_AA += wdiff2s[AA_offset+AAXA_pos+j];
 						exp_wsum_scale_correction_XA += wdiff2s[XA_offset+AAXA_pos+j];
 					}
+#ifdef _CUDA_ENABLED
+					if (h14chk && ires > -1)
+					{
+						const double a = wdiff2s[AA_offset+AAXA_pos+j], x = wdiff2s[XA_offset+AAXA_pos+j];
+						h14hs[(size_t) h14q * h14nsh + ires] += a;
+						h14ha[(size_t) h14q * h14nsh + ires] += std::fabs(a);
+						h14hs[(size_t) (h14_nact + h14q) * h14nsh + ires] += x;
+						h14ha[(size_t) (h14_nact + h14q) * h14nsh + ires] += std::fabs(x);
+					}
+#endif
 				}
 				AAXA_pos += image_size;
+#ifdef _CUDA_ENABLED
+				h14q++;
+#endif
 			} // end loop iclass
 
 			for (unsigned long j = 0; j < image_size; j++)
@@ -4212,8 +4399,25 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 					// For multiple images, divide by sp.nr_images!
                     thr_wsum_sigma2_noise.data[ires] += (RFLOAT) wdiff2s[sum_offset+j]/(RFLOAT)sp.nr_images;
 					exp_wsum_norm_correction += (RFLOAT) wdiff2s[sum_offset+j]/(RFLOAT)sp.nr_images; //TODO could be gpu-reduced
+#ifdef _CUDA_ENABLED
+					if (h14chk)
+					{
+						const double v = (RFLOAT) wdiff2s[sum_offset+j]/(RFLOAT)sp.nr_images;
+						h14hs[(size_t) 2 * h14_nact * h14nsh + ires] += v;
+						h14ha[(size_t) 2 * h14_nact * h14nsh + ires] += std::fabs(v);
+					}
+#endif
 				}
 			}
+#ifdef _CUDA_ENABLED
+			if (h14chk)
+			{
+				for (size_t k = 0; k < h14hs.size(); k++)
+					h14::checkSum(h14res[k], h14hs[k], h14ha[k], "quantity*shell", (long) op.part_id, (int) k);
+				h14::checkOk();
+			}
+			}
+#endif
 
 		} // end loop img_id
 		CTOC(accMLO->timer,"maximization");

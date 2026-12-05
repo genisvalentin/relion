@@ -52,7 +52,7 @@ Spans are within a few % of the untraced runs, e.g. local it11–20 41.7 s trace
 | single-tile radix sort (2 per particle) | 1 | 256 | 14 µs |
 | `exponentiate_weights_fine` | 1 | 32 | 3 µs |
 
-**The fine pass is tiny:** median 24 jobs, each one orientation × ≤ 7 translations, so ≤ 168 pose pairs per particle. At ~10⁴ pixels that is ~2·10⁷ FLOP, about 2 µs at FP32 peak, against a 93 µs kernel. The kernel is limited by occupancy and projection latency, not arithmetic.
+**The fine pass is tiny:** median 24 jobs, each one orientation × a run of ≤ 4 significant translations, so ≤ 96 pose pairs per particle. The 4 is `D2F_CHUNK_DATA3D`, which `getAllSquaredDifferencesFine` also passes for 3D references; `makeJobsForDiff2Fine` splits runs at it. At ~10⁴ pixels that is ~2·10⁷ FLOP, about 2 µs at FP32 peak, against a 93 µs kernel. The kernel is limited by occupancy and projection latency, not arithmetic.
 
 ## MPS ABBA (host state logged by `runmon`: all arms on AC, CPU median 1.91–2.05 GHz)
 
@@ -73,7 +73,7 @@ Mean deltas (MPS vs off):
 
 1. **No GEMM lever in local searches, batched or not.**
    - A GEMM needs an operand shared across particles. Each local particle scores its own prior window, and windows almost never overlap: on BG the expected number of particles per window orientation is 0.79 / 0.10 / 0.01 at orders 5 / 6 / 7 ([[EXP-X10-PROFILE]] §8).
-   - Per particle, the shapes are matrix-vector sized (fine 24 × ≤ 7 × pixels).
+   - Per particle, the shapes are matrix-vector sized (fine 24 orientations × ≤ 4 translations × pixels).
    - The single-particle expanded form already lost to the direct kernel on a larger, global shape ([[A3-SINGLE]]). TF32 in the fine pass would need FP32 rescoring of nearly every candidate ([[07-Handoff-10x]]).
 2. **What [[H7]] batching targets is latency and fill, not arithmetic.**
    - In local iterations the GPU does kernel work 40% of the time.

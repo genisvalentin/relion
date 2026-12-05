@@ -163,6 +163,28 @@ Overlap is accounted for in the model: H7 and H8 remove the same host allocation
 
 **Current order (updated 2026-12-05 after [[EXP-H7-S7]]):** (0) [[H7]]-S8 (S8-1 lockstep groups, S8-2 batched fine diff2 and weight chain, S8-3 device-resident images), timed at j8. Earlier: [[H7]]-S7 at the j8 operating point. Local iterations stop scaling at j8 with half the CPUs idle, so find the wait first (GPU trace and CPU sampling at j8), then cut it; slice a (exact host cuts, wait policy) is in build. Then (1) H7 host-CPU profile and cuts. The local and global loops hold 67 s of the 100 s, and the idle-GPU ceiling is ≈ −51 s ([[EXP-X10-LOCAL]]). (2) Remaining serial [[I49]] slices on rank 1 (device handoff of the reference, FSC half-map averaging). (3) I22 after H7. 10× still needs the loops close to their GPU floor; no issue on file reaches it alone.
 
+### Round 3 status and decisions (2026-12-05, evening)
+
+**Measured at j8 on FIX-BG-L3** (same-session ABBA, gates pass):
+
+| Item | Result | Decision |
+|---|---|---|
+| [[H7]]-S8 lockstep groups + batched fine diff2 ([[EXP-H7-S8]]) | local **+4.6 s**; batching the fine kernel 0 s; round gate +39 s | **Stop** (S8-1 gate); `wp/H7-s8` unmerged |
+| Per-thread cuFFT plan cache ([[EXP-H7-S8]]) | −0.5 s (2 pairs), exact | Merge, default-on (`RELION_H7_FFTCACHE=0`) |
+| [[H10]] GPU turns, local-search iterations ([[EXP-H10-S1]]) | **−2.3% wall** (89.1 → 87.0 s, 3 pairs), local −5.2% | Merge, default-on for two followers per GPU (`RELION_H10_TURNS=0`) |
+| [[A2]] per-thread workspace admission ([[EXP-H10-S1]]) | removes the cuBLAS fallback above j8 (global 31–40 s → 22 s at j12) | Merge (exact) |
+| `CUDA_DEVICE_MAX_CONNECTIONS` 1/2/4, blocking waits at j8–j16 | all slower | Defaults stay |
+
+**What the round established.**
+
+1. **Batching across particles inside a follower does not raise its throughput** (S8); concurrent worker streams already fill the GPU.
+2. **The two-context penalty at j8 is ≈ 5% of the local loop** (turns remove it). MPS gains more (−13% local) because it also overlaps both followers' work, which only one shared context can do.
+3. **A follower's particle loop is capped by its own host/driver path at ≈ 1,300 particles per second** (j8 = j12 = j16 when it has the GPU alone; ≈ 120 blocking waits per particle at j16). More threads cannot help until the per-particle CUDA calls, copies and allocator traffic shrink.
+
+**Head after the round:** integration candidate **`opt/int7` @ `0f34758f`** = `opt/int6` + [[H7]]-S7 a/b + [[H10]] (turns, plan cache, A2 fix), build `builds/INT7`: FIX-BG-L3 **87.1 s at j8 (6.9×)**, −4.5% vs `opt/int6` in the same session, gates pass ([[EXP-H10-S1]]). 10× still needs ≈ −27 s.
+
+**Current order:** (0) done: `opt/int7` qualified as a combined path. (1) [[H7]] device-resident images (the former S8-3): keep each particle's transforms, CTF and weights on the device from preparation to back-projection; target the large pageable copies, the driver's staging copy (0.55 ms CPU per particle) and the blocking calls per particle. (2) [[I49]] device handoff of the reference (≈ 1.5–2 s of serial set-up per iteration chain). (3) Per-process allocator traffic (thread-local arenas) if the profile still shows it after (1).
+
 ## Now — sequence set by the user (2026-11-25)
 
 1. [[I54]] host `-O3` for nvcc: **merged, −21.4% L3** ([[EXP-I54]]).

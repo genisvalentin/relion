@@ -1069,10 +1069,11 @@ void MlOptimiserMpi::initialiseWorkLoad()
 // followers that share a GPU run their particle loops one after another, so the GPU serves one context at a time;
 // each follower can then use the whole host for its loop (--j). Set-up, teardown, M-step and everything else
 // still run concurrently. Results are unchanged: each follower processes the same particles with the same model.
-// RELION_H10_TURNS: unset = default (3, for turn groups of exactly two followers, the measured case [[EXP-H10-S1]]);
+// RELION_H10_TURNS: unset = default (2, for turn groups of exactly two followers, the measured case [[EXP-H10-S1]]);
 // 0 = off; 1 = ascending rank order and 2 = descending rank order, both in every iteration; 3 = descending order in
-// local-search iterations only (the GPU-bound loop; the host-bound global iterations keep both followers busy at
-// once). Explicit values apply to turn groups of any size.
+// local-search iterations only. H13-S3: the default was 3 while the global iterations were host-bound; with less host
+// work per particle (H7-S7..S10, H8-S2) they time-slice the GPU like the local loop, and turns in every iteration
+// gave FIX-BG-L3 it2 -0.8 s and global it3-10 -0.8 s at --j 8. Explicit values apply to turn groups of any size.
 static bool h10TurnsExplicit()
 {
 	static const bool x = [] { const char *e = getenv("RELION_H10_TURNS"); return e != NULL && *e; }();
@@ -1080,7 +1081,7 @@ static bool h10TurnsExplicit()
 }
 static int h10TurnsMode()
 {
-	static const int m = [] { const char *e = getenv("RELION_H10_TURNS"); return (e != NULL && *e) ? atoi(e) : 3; }();
+	static const int m = [] { const char *e = getenv("RELION_H10_TURNS"); return (e != NULL && *e) ? atoi(e) : 2; }();
 	return m;
 }
 

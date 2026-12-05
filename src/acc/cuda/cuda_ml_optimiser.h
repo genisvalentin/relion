@@ -1,6 +1,7 @@
 #ifndef CUDA_ML_OPTIMISER_H_
 #define CUDA_ML_OPTIMISER_H_
 
+#include <memory>
 #include "src/mpi.h"
 #include "src/ml_optimiser.h"
 #include "src/acc/cuda/cuda_mem_utils.h"
@@ -99,6 +100,9 @@ class MlOptimiserCuda
 public:
 	// transformer as holder for reuse of fftw_plans
 	FourierTransformer transformer;
+
+	// H7-S10: float Minvsigma2 arrays per optics group and image size for this E-step (h7s10::MinvCache)
+	std::shared_ptr<void> s10minv;
 
    //Class streams ( for concurrent scheduling of class-specific kernels)
 	std::vector< cudaStream_t > classStreams;

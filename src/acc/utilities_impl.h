@@ -433,13 +433,16 @@ static void TranslateAndNormCorrect(MultidimArray<RFLOAT > &img_in,
 		CpuKernels::cpu_translate2D<XFLOAT>(temp(),img_out(),img_in.zyxdim,img_in.xdim,img_in.ydim,xOff,yOff);
 #endif
 }
+// H7-S10: when keep != NULL, the windowed device transform is written into *keep (allocated here with keep's size,
+// allocator and stream) and stays on the device for the caller; the host copy img_out is produced as before.
 template <class MlClass>
 void normalizeAndTransformImage(	AccPtr<XFLOAT> &img_in,
 									MultidimArray<Complex > &img_out,
 									MlClass *accMLO,
 									size_t xSize,
 									size_t ySize,
-									size_t zSize)
+									size_t zSize,
+									AccPtr<ACCCOMPLEX> *keep = NULL)
 {
 			img_in.cpOnAcc(accMLO->transformer1.reals);
 			runCenterFFT(
@@ -458,7 +461,8 @@ void normalizeAndTransformImage(	AccPtr<XFLOAT> &img_in,
 							accMLO->transformer1.fouriers.getSize()*2);
 			//LAUNCH_PRIVATE_ERROR(cudaGetLastError(),accMLO->errorStatus);
 
-			AccPtr<ACCCOMPLEX> d_Fimg = img_in.make<ACCCOMPLEX>(xSize * ySize * zSize);
+			AccPtr<ACCCOMPLEX> d_Fimg_local = img_in.make<ACCCOMPLEX>(keep != NULL ? (size_t) 0 : xSize * ySize * zSize);
+			AccPtr<ACCCOMPLEX> &d_Fimg = (keep != NULL) ? *keep : d_Fimg_local;
 			d_Fimg.allAlloc();
 			windowFourierTransform2(
 					accMLO->transformer1.fouriers,

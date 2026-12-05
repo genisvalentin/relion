@@ -1,6 +1,7 @@
 #ifndef ACC_ML_OPTIMISER_H_
 #define ACC_ML_OPTIMISER_H_
 
+#include <memory>
 #include "src/acc/acc_ptr.h"
 
 #ifdef ALTCPU
@@ -156,6 +157,9 @@ public:
 	std::vector<MultidimArray<RFLOAT> > power_img;
 	MultidimArray<XFLOAT> Mweight;
 	Indices max_index;
+	// H7-S10 (CUDA): device-resident copies of this particle's transforms and CTF (h7s10::ParticleData); empty when
+	// the particle uses the host-built uploads
+	std::shared_ptr<void> s10;
 
 	OptimisationParamters (unsigned nr_images, unsigned long part_id, bool is_tomo):
 		metadata_offset(0),

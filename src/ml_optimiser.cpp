@@ -2116,8 +2116,10 @@ void MlOptimiser::initialiseGeneral(int rank)
         bool do_preread = (do_preread_images) ? (do_parallel_disc_io || rank == 0) : false;
         bool is_helical_segment = (do_helical_refine) || ((mymodel.ref_dim == 2) && (helical_tube_outer_diameter > 0.));
         int myverb = (rank==0) ? 1 : 0;
+        { I49_SCOPE("I: mydata.read (incl. preread)");
         remove_offset_priors_again = mydata.read(fn_data, fn_tomo, fn_motion, true, false,
                     do_preread, is_helical_segment, offset_range_x > 0., myverb); // true means ignore original particle name
+        }
 
         // Without this check, the program crashes later.
         if (mydata.numberOfParticles() == 0)
@@ -2128,6 +2130,7 @@ void MlOptimiser::initialiseGeneral(int rank)
 
         // Read in the reference(s) and initialise mymodel
         int refdim = (fn_ref == "denovo") ? 3 : 2;
+        I49_SCOPE("I: mymodel.initialiseFromImages");
         mymodel.initialiseFromImages(
                 fn_ref, is_3d_model, mydata,
                 do_average_unaligned, do_generate_seeds,refs_are_ctf_corrected,
@@ -2394,9 +2397,11 @@ void MlOptimiser::initialiseGeneral(int rank)
         sampling.offset_range *= mymodel.pixel_size;
         sampling.offset_step *= mymodel.pixel_size;
     }
+    { I49_SCOPE("I: sampling.initialise");
     sampling.initialise(mymodel.ref_dim, (mymodel.data_dim == 3 || mydata.is_tomo), do_gpu || do_sycl || do_cpu, (verb>0),
             do_local_searches_helical, (do_helical_refine) && (!ignore_helical_symmetry),
             helical_rise_initial, helical_twist_initial);
+    }
 
     // Now that sampling is initialised, also modify sigma2_rot for the helical refinement
     if ((do_auto_refine || do_auto_sampling) && do_helical_refine && !ignore_helical_symmetry && iter == 0 && sampling.healpix_order >= autosampling_hporder_local_searches)
@@ -2467,7 +2472,7 @@ void MlOptimiser::initialiseGeneral(int rank)
         mymodel.initialisePdfDirection(sampling.NrDirections());
 
     // Initialise the wsum_model according to the mymodel
-    wsum_model.initialise(mymodel, sampling.symmetryGroup(), asymmetric_padding, skip_gridding, grad_pseudo_halfsets);
+    { I49_SCOPE("I: wsum_model.initialise"); wsum_model.initialise(mymodel, sampling.symmetryGroup(), asymmetric_padding, skip_gridding, grad_pseudo_halfsets); }
 
     // Initialise sums of hidden variable changes
     // In later iterations, this will be done in updateOverallChangesInHiddenVariables
@@ -2534,7 +2539,7 @@ void MlOptimiser::initialiseGeneral(int rank)
     }
 
     // Check mask angpix, boxsize and [0,1] compliance right away.
-    if (fn_mask != "None") checkMask(fn_mask, 1, rank);
+    if (fn_mask != "None") { I49_SCOPE("I: checkMask"); checkMask(fn_mask, 1, rank); }
     if (fn_mask2 != "None") checkMask(fn_mask2, 2, rank);
 
     // Write out unmasked 2D class averages

@@ -821,20 +821,22 @@ will still yield good performance and possibly a more stable execution. \n" << s
 	fftw_plan_with_nthreads(nr_threads);
 #endif
 
-	MlOptimiser::initialiseGeneral(node->rank);
+	{ I49_SCOPE("I: initialiseGeneral"); MlOptimiser::initialiseGeneral(node->rank); }
 
-	initialiseWorkLoad();
+	{ I49_SCOPE("I: initialiseWorkLoad"); initialiseWorkLoad(); }
 
 	// Only the first follower calculates the sigma2_noise spectra (and if fn_ref == None, later sets initial guesses for Iref)
-	if (node->rank == 1) MlOptimiser::initialiseSigma2Noise();
+	if (node->rank == 1) { I49_SCOPE("I: initialiseSigma2Noise"); MlOptimiser::initialiseSigma2Noise(); }
 
-        MlOptimiser::initialiseReferences();
+        { I49_SCOPE("I: initialiseReferences"); MlOptimiser::initialiseReferences(); }
 
 	// Now the first follower broadcasts resulting sigma2_noise to everyone else
+	{ I49_SCOPE("I: Bcast sigma2_noise (waits for rank 1)");
 	for (int i = 0; i < mymodel.sigma2_noise.size(); i++)
 	{
 		node->relion_MPI_Bcast(MULTIDIM_ARRAY(mymodel.sigma2_noise[i]),
 							   MULTIDIM_SIZE(mymodel.sigma2_noise[i]), MY_MPI_DOUBLE, 1, MPI_COMM_WORLD);
+	}
 	}
 
 	// Also broadcast Iref if that was set in initialiseSigma2Noise
@@ -853,6 +855,7 @@ will still yield good performance and possibly a more stable execution. \n" << s
 
 	// Only leader writes out initial mymodel (do not gather metadata yet)
 	int my_nr_subsets = (do_split_random_halves) ? 2 : 1;
+	I49_SCOPE("I: initial write");
 	if (node->isLeader())
 	{
 		MlOptimiser::write(DONT_WRITE_SAMPLING, DO_WRITE_DATA, DONT_WRITE_OPTIMISER, DONT_WRITE_MODEL, node->rank);

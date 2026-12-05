@@ -3795,7 +3795,7 @@ void MlOptimiser::expectation()
             size_t free, total, allocationSize;
             HANDLE_ERROR(accGPUMemGetInfo( &free, &total ));
 
-            size_t required_free = requested_free_gpu_memory + GPU_THREAD_MEMORY_OVERHEAD_MB*1000*1000*threadcountOnDevice[i];
+            size_t required_free = requested_free_gpu_memory + gpuThreadMemoryReserveBytes(threadcountOnDevice[i]);   // H8-S3
 
             if (free < required_free)
             {

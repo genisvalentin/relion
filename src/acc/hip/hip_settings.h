@@ -154,5 +154,7 @@ static void LaunchHandleError( hipError_t err, const char *file, int line )
 
 //The approximate minimum amount of memory each process occupies on a device (in MBs)
 #define GPU_THREAD_MEMORY_OVERHEAD_MB 200
+// H8-S3 interface (shared pool set-up code); the HIP build keeps the upstream per-thread reservation
+inline size_t gpuThreadMemoryReserveBytes(size_t threads) { return (size_t) GPU_THREAD_MEMORY_OVERHEAD_MB * 1000 * 1000 * threads; }
 
 #endif /* HIP_SETTINGS_H_ */

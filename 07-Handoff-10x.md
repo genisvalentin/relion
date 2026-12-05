@@ -8,6 +8,8 @@
 
 ## Where we are
 
+- **Update 2026-12-05 (night):** integration candidate **`opt/int8` @ `b292aa22`** (build `testbed/builds/INT8`) = `opt/int7` + [[H8]]-S2 (per-thread stream-ordered allocator cache, `RELION_H8_TCACHE=0` opts out). FIX-BG-L3 **78.8 s at `--j 8` (7.6×)**, −11.3% vs `opt/int7` ([[EXP-H8-S2]]). The `--j` scaling limiter was the allocator mutex; the remaining limits above j8 are the per-thread GPU reservation (A2 matrix admission) and the CPU quota. Builds kept: `A9` (head v9), `INT8` (candidate), `A2`, `baseline-bench`.
+
 - **Update 2026-12-05 (evening):** integration candidate **`opt/int7` @ `0f34758f`** (build `testbed/builds/INT7`) = `opt/int6` + [[H7]]-S7 slices a/b + [[H10]] GPU turns in local-search iterations + per-thread cuFFT plan cache + [[A2]] workspace admission fix. FIX-BG-L3 **87.1 s at `--j 8` (6.9×)**, −4.5% vs `opt/int6` ([[EXP-H10-S1]]). [[H7]]-S8 lockstep groups stopped ([[EXP-H7-S8]]). Next: device-resident particle images ([[02-Roadmap]] round 3). Builds kept: `A9` (head v9), `INT7` (candidate), `A2`, `baseline-bench`.
 
 - Head `opt/int5` @ `3aa22d60` = `relion-opt-v9` (head build `testbed/builds/A9`; worktree `src/wt/INT5`) = v8 + [[A9]] (CC first iteration through the A2 GEMMs). FIX-TRPV5-50K full run 1514.6 s (v7 1702 s), gates pass. v8 = `opt/int4` @ `d297a0b1` (build `INT4` removed, rebuild from the tag). See [[06-Releases]]. [[A8]] closed (rescoring stays, [[EXP-A8-RESCORE]]). TRPV5 replay trunk with it000/it001 checkpoints: `runs/A8/trpv5/trunk`.

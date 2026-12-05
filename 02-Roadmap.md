@@ -163,6 +163,16 @@ Overlap is accounted for in the model: H7 and H8 remove the same host allocation
 
 **Current order (updated 2026-12-05 after [[EXP-H7-S7]]):** (0) [[H7]]-S8 (S8-1 lockstep groups, S8-2 batched fine diff2 and weight chain, S8-3 device-resident images), timed at j8. Earlier: [[H7]]-S7 at the j8 operating point. Local iterations stop scaling at j8 with half the CPUs idle, so find the wait first (GPU trace and CPU sampling at j8), then cut it; slice a (exact host cuts, wait policy) is in build. Then (1) H7 host-CPU profile and cuts. The local and global loops hold 67 s of the 100 s, and the idle-GPU ceiling is ≈ −51 s ([[EXP-X10-LOCAL]]). (2) Remaining serial [[I49]] slices on rank 1 (device handoff of the reference, FSC half-map averaging). (3) I22 after H7. 10× still needs the loops close to their GPU floor; no issue on file reaches it alone.
 
+### Round 4 (2026-12-05, night): the allocator mutex, and what limits `--j`
+
+- **[[H8]]-S2 per-thread stream-ordered allocator cache** ([[EXP-H8-S2]]): FIX-BG-L3 at j8 **88.8 → 78.8 s (−11.3%)**, local −13.2%, global −17.6%, gates pass. Integration candidate **`opt/int8` @ `b292aa22`** (build `builds/INT8`) = `opt/int7` + H8-S2: **7.6×**.
+- **Why `--j` > 8 did not scale.**
+  - The allocator mutex: 485 thread-s of waiting at j16. This is fixed.
+  - The GPU reservation: 200 MB per worker outside the pool, so A2 loses its projection matrix at j12/j16. Next slice: H8-S3.
+  - The container CPU quota: 16 CPUs on 6 P-cores (12 HT) plus E-cores, with the leader spinning in `MPI_Recv`.
+  - With the cache, j12 is already faster than j8 in local iterations (29.7 vs 30.5 s).
+- **Next for local searches ([[H7]]):** the stages are now CPU-bound per thread (wall ≈ CPU including spin-waits). In order: the weight-conversion chain (2.4 ms per particle-iteration, ≈ 9 syncs and ≈ 14 cub calls), image preparation (1.4 ms: H2D, 2 FFT round trips) and the wavg+BP wait (0.77 ms).
+
 ### Round 3 status and decisions (2026-12-05, evening)
 
 **Measured at j8 on FIX-BG-L3** (same-session ABBA, gates pass):

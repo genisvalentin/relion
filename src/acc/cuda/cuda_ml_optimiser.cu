@@ -38,6 +38,41 @@
 #endif
 
 #include "src/acc/utilities.h"
+
+// H7-S8 diagnostic (RELION_H7_GPUPAD_US=N, default 0 = off): after every local-search particle, enqueue a kernel that
+// occupies every SM for about N us on the per-thread stream (no host wait). Measures how much the particle loop's
+// wall grows per microsecond of added exclusive GPU time, i.e. whether GPU time per particle is the critical path.
+namespace h7pad {
+__device__ __forceinline__ unsigned long long gtimer()
+{
+	unsigned long long t;
+	asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+	return t;
+}
+__global__ void spinKernel(unsigned long long ns)
+{
+	const unsigned long long t0 = gtimer();
+	while (gtimer() - t0 < ns) { }
+}
+inline int padUs()
+{
+	static const int v = [] { const char *e = getenv("RELION_H7_GPUPAD_US"); return e ? atoi(e) : 0; }();
+	return v;
+}
+inline void pad(int device)
+{
+	static thread_local int grid = 0;
+	if (grid == 0)
+	{
+		int sms = 0, thr = 0;
+		HANDLE_ERROR(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
+		HANDLE_ERROR(cudaDeviceGetAttribute(&thr, cudaDevAttrMaxThreadsPerMultiProcessor, device));
+		grid = sms * (thr / 256);
+	}
+	spinKernel<<<grid, 256, 0, cudaStreamPerThread>>>((unsigned long long) padUs() * 1000ull);
+	LAUNCH_HANDLE_ERROR(cudaGetLastError());
+}
+}
 #include "src/acc/utilities_impl.h"
 
 #include "src/acc/acc_ml_optimiser.h"
@@ -321,6 +356,8 @@ void MlOptimiserCuda::doThreadExpectationSomeParticles(int thread_id)
 
 			AccPtrFactory ptrFactory(allocator, cudaStreamPerThread);
             accDoExpectationOneParticle<MlOptimiserCuda>(this, baseMLO->exp_my_first_part_id + ipart, thread_id, ptrFactory);
+			if (h7pad::padUs() > 0 && baseMLO->mymodel.orientational_prior_mode == PRIOR_ROTTILT_PSI)
+				h7pad::pad(device_id);   // H7-S8 diagnostic
 
 		}
 		CTOC(timer,"oneTask");

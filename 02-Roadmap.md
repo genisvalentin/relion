@@ -163,6 +163,13 @@ Overlap is accounted for in the model: H7 and H8 remove the same host allocation
 
 **Current order (updated 2026-12-05 after [[EXP-H7-S7]]):** (0) [[H7]]-S8 (S8-1 lockstep groups, S8-2 batched fine diff2 and weight chain, S8-3 device-resident images), timed at j8. Earlier: [[H7]]-S7 at the j8 operating point. Local iterations stop scaling at j8 with half the CPUs idle, so find the wait first (GPU trace and CPU sampling at j8), then cut it; slice a (exact host cuts, wait policy) is in build. Then (1) H7 host-CPU profile and cuts. The local and global loops hold 67 s of the 100 s, and the idle-GPU ceiling is ≈ −51 s ([[EXP-X10-LOCAL]]). (2) Remaining serial [[I49]] slices on rank 1 (device handoff of the reference, FSC half-map averaging). (3) I22 after H7. 10× still needs the loops close to their GPU floor; no issue on file reaches it alone.
 
+### Round 6 (2026-12-05, night): launch policy, candidate-only shifts, PCIe bytes
+
+- **[[H13]] launch policy, FD3, GPU turns and candidate-only shifts** ([[EXP-H13]]): FIX-BG-L3 **75.0 -> 68.3 s at `--j 8` (-9.0%)**, `--j 12` not faster. FD3 grouped fine diff2 -1.4 s in it2, GPU turns in every iteration -1.1 s, candidate-only shifts -2.2 s; the parallel host loops are neutral.
+- **[[H13]] H14-S1 and H14-S2 device-resident images and device shell sums** ([[EXP-H14]]): **68.5 -> 66.3 s at `--j 8` (-3.2%)**; image cache -1.5 s, device wdiff2 sums -0.4 s. L2 parity and the L3 bitwise checks pass.
+- **Integration candidate `opt/int11` @ `442e4d98`** = `opt/int10` `52845764` + [[H13]] H13-S1..S4, H14-S1, H14-S2: FIX-BG-L3 **74.6 -> 66.1-66.4 s at `--j 8` (9.07x)**, j12 67.3 s, j16 70.4 s.
+- **Remaining:** about 16 s is outside the particle loop, and the global iterations slow down above `--j 8` (j12 +1.2 s, j16 +4.1 s in it3-10) while the local loop is flat.
+
 ### Round 5 (2026-12-05, late night): `--j` unlocked, then copy bytes
 
 - **[[H8]]-S3 + [[H11]]-S1** ([[EXP-H8-S3]]): the per-thread device reservation drops from 200 to 32 MB (1 GB floor per process) and the leader sleeps between job requests. `--j 16` on FIX-BG-L3 **94.4 -> 80.2 s** (A2 batched again), j12 79.6 s, j8 unchanged. Integration candidate **`opt/int9` @ `4c5b31a9`**.

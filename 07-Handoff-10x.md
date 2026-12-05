@@ -8,6 +8,8 @@
 
 ## Where we are
 
+- **Update 2026-12-05 (night, round 6):** integration candidate **`opt/int11` @ `442e4d98`** (worktree `src/wt/H14` on `wp/H14`, stacked on `wp/H13`; A/B build `testbed/builds/H14a` @ `84125f47`) = `opt/int10` + [[H13]] work packages H13-S1..S4, H14-S1, H14-S2. FIX-BG-L3 **66.1-66.4 s at --j 8 (9.07x)**, j12 67.3 s, j16 70.4 s ([[EXP-H13]], [[EXP-H14]]).
+
 - **Update 2026-12-05 (late night):** integration candidate **`opt/int10` @ `52845764`** (build `testbed/builds/H7S10`, worktree `src/wt/H7S10` on `wp/H7-s10`) = `opt/int9` (`4c5b31a9`: [[H8]]-S3 32 MB per-thread device reservation, [[H11]]-S1 sleeping leader) + [[H7]]-S10 (device-resident particle transforms and CTF, `RELION_H7_S10=0` opts out, `=2` bitwise check). FIX-BG-L3 **74.6 s at `--j 8`, 74.4 s at `--j 12` (8.08x)** ([[EXP-H7-S10]], [[EXP-H8-S3]]). Builds kept: `A9` (head v9), `H7S10` (candidate), `A2`, `baseline-bench`.
 
 - **Update 2026-12-05 (night):** integration candidate **`opt/int8` @ `b292aa22`** (build `testbed/builds/INT8`) = `opt/int7` + [[H8]]-S2 (per-thread stream-ordered allocator cache, `RELION_H8_TCACHE=0` opts out). FIX-BG-L3 **78.8 s at `--j 8` (7.6×)**, −11.3% vs `opt/int7` ([[EXP-H8-S2]]). The `--j` scaling limiter was the allocator mutex; the remaining limits above j8 are the per-thread GPU reservation (A2 matrix admission) and the CPU quota. Builds kept: `A9` (head v9), `INT8` (candidate), `A2`, `baseline-bench`.

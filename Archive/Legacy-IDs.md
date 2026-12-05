@@ -206,3 +206,10 @@ One canonical target per historical ID. Some umbrella IDs have additional succes
 | `A3-SINGLE` | [[A3-SINGLE]] |
 | `I51` | [[I51]] |
 | `A2-HYBRID` | [[A2-HYBRID]] |
+| `H13` | [[H13]] |
+| `H13-S1` | [[H13]] |
+| `H13-S2` | [[H13]] |
+| `H13-S3` | [[H13]] |
+| `H13-S4` | [[H13]] |
+| `H14-S1` | [[H13]] |
+| `H14-S2` | [[H13]] |

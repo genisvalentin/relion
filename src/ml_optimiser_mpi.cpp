@@ -1067,12 +1067,18 @@ void MlOptimiserMpi::initialiseWorkLoad()
 // followers that share a GPU run their particle loops one after another, so the GPU serves one context at a time;
 // each follower can then use the whole host for its loop (--j). Set-up, teardown, M-step and everything else
 // still run concurrently. Results are unchanged: each follower processes the same particles with the same model.
-// RELION_H10_TURNS: 0 off (default), 1 = ascending rank order, 2 = descending rank order, both in every iteration;
-// 3 = descending order in local-search iterations only (the GPU-bound loop; the host-bound global iterations keep
-// both followers busy at once).
+// RELION_H10_TURNS: unset = default (3, for turn groups of exactly two followers, the measured case [[EXP-H10-S1]]);
+// 0 = off; 1 = ascending rank order and 2 = descending rank order, both in every iteration; 3 = descending order in
+// local-search iterations only (the GPU-bound loop; the host-bound global iterations keep both followers busy at
+// once). Explicit values apply to turn groups of any size.
+static bool h10TurnsExplicit()
+{
+	static const bool x = [] { const char *e = getenv("RELION_H10_TURNS"); return e != NULL && *e; }();
+	return x;
+}
 static int h10TurnsMode()
 {
-	static const int m = [] { const char *e = getenv("RELION_H10_TURNS"); return (e != NULL && *e) ? atoi(e) : 0; }();
+	static const int m = [] { const char *e = getenv("RELION_H10_TURNS"); return (e != NULL && *e) ? atoi(e) : 3; }();
 	return m;
 }
 
@@ -1099,6 +1105,8 @@ void MlOptimiserMpi::h10SetupTurns()
 	for (int r = 1; r < node->size; r++)
 		if (strncmp(&all[(size_t) r * L], mine, L) == 0)
 			group.push_back(r);
+	if (!h10TurnsExplicit() && group.size() != 2)
+		return;   // default: only the measured layout (two followers on one GPU)
 	if (mode >= 2)
 		std::reverse(group.begin(), group.end());
 	for (size_t k = 0; k < group.size(); k++)

@@ -4354,6 +4354,11 @@ baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_E);
 		CTOC(timer,"storeWeightedSums");
 
         FinePassWeights.dual_free_all();
+#ifdef _CUDA_ENABLED
+		if (h7s9EmptyPad() > 0 && baseMLO->mymodel.orientational_prior_mode != NOPRIOR)
+			for (int k = 0; k < h7s9EmptyPad(); k++)
+				cuda_kernel_h7s9_empty<<<1, 32, 0, cudaStreamPerThread>>>();
+#endif
     }
 
 	CTOC(timer,"oneParticle");

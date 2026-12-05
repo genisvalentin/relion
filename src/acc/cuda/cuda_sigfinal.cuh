@@ -124,6 +124,15 @@ static inline bool scalarBatchEnabled()
 	return on;
 }
 
+// H7-S9 diagnostic (RELION_H7_EMPTYPAD=K): K empty single-warp kernels queued on the worker's stream after every
+// local-search particle. Measures what one more tiny launch per particle costs the loop (GPU front end vs SMs).
+__global__ void cuda_kernel_h7s9_empty() {}
+inline int h7s9EmptyPad()
+{
+	static const int k = (std::getenv("RELION_H7_EMPTYPAD") != NULL) ? std::atoi(std::getenv("RELION_H7_EMPTYPAD")) : 0;
+	return k;
+}
+
 // Same arithmetic as cuda_kernel_update_min_diff2_byval, with the maximum read from device memory.
 __global__ void cuda_kernel_update_min_diff2_ptr(const XFLOAT *wmax, double *min_diff2)
 {

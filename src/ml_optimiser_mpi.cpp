@@ -366,6 +366,24 @@ void MlOptimiserMpi::initialise()
 					gpuDeviceShares.push_back(1);
 				}
 				HANDLE_ERROR(accGPUSetDevice(deviceAffinity));
+#ifdef _CUDA_ENABLED
+				{
+					// H7 diagnostic: host wait policy of this process's primary context (RELION_H7_SCHED=spin|yield|block|auto;
+					// unset = CUDA default, i.e. auto = spin with one context per process)
+					const char *e = getenv("RELION_H7_SCHED");
+					if (e != NULL)
+					{
+						unsigned int f = cudaDeviceScheduleAuto;
+						if (!strcmp(e, "block")) f = cudaDeviceScheduleBlockingSync;
+						else if (!strcmp(e, "yield")) f = cudaDeviceScheduleYield;
+						else if (!strcmp(e, "spin")) f = cudaDeviceScheduleSpin;
+						cudaError_t r = cudaSetDeviceFlags(f);
+						unsigned int got = 0;
+						cudaGetDeviceFlags(&got);
+						fprintf(stderr, "H7_SCHED rank=%d dev=%d request=%s rc=%d flags=0x%x\n", node->rank, deviceAffinity, e, (int)r, got);
+					}
+				}
+#endif
 				gpuOptimiserDeviceMap.push_back(bundleId);
 			}
 		}
@@ -796,20 +814,23 @@ will still yield good performance and possibly a more stable execution. \n" << s
 	fftw_plan_with_nthreads(nr_threads);
 #endif
 
-	MlOptimiser::initialiseGeneral(node->rank);
+	{ I49_SCOPE("init: initialiseGeneral"); MlOptimiser::initialiseGeneral(node->rank); }
 
-	initialiseWorkLoad();
+	{ I49_SCOPE("init: initialiseWorkLoad"); initialiseWorkLoad(); }
 
 	// Only the first follower calculates the sigma2_noise spectra (and if fn_ref == None, later sets initial guesses for Iref)
-	if (node->rank == 1) MlOptimiser::initialiseSigma2Noise();
+	if (node->rank == 1) { I49_SCOPE("init: initialiseSigma2Noise"); MlOptimiser::initialiseSigma2Noise(); }
 
-        MlOptimiser::initialiseReferences();
+        { I49_SCOPE("init: initialiseReferences"); MlOptimiser::initialiseReferences(); }
 
 	// Now the first follower broadcasts resulting sigma2_noise to everyone else
+	{
+	I49_SCOPE("init: Bcast sigma2_noise (incl. wait)");
 	for (int i = 0; i < mymodel.sigma2_noise.size(); i++)
 	{
 		node->relion_MPI_Bcast(MULTIDIM_ARRAY(mymodel.sigma2_noise[i]),
 							   MULTIDIM_SIZE(mymodel.sigma2_noise[i]), MY_MPI_DOUBLE, 1, MPI_COMM_WORLD);
+	}
 	}
 
 	// Also broadcast Iref if that was set in initialiseSigma2Noise
@@ -828,6 +849,7 @@ will still yield good performance and possibly a more stable execution. \n" << s
 
 	// Only leader writes out initial mymodel (do not gather metadata yet)
 	int my_nr_subsets = (do_split_random_halves) ? 2 : 1;
+	I49_SCOPE("init: initial write");
 	if (node->isLeader())
 	{
 		MlOptimiser::write(DONT_WRITE_SAMPLING, DO_WRITE_DATA, DONT_WRITE_OPTIMISER, DONT_WRITE_MODEL, node->rank);

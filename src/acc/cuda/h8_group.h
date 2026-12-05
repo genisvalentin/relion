@@ -35,7 +35,7 @@ struct Fiber
 struct Stats
 {
 	std::atomic<unsigned long long> groups{0}, jobs{0}, waves{0}, particles{0}, rounds{0}, parks{0}, d2h{0},
-		syncs{0}, resumes{0}, collectives{0}, collMembers{0}, h2dStaged{0}, h2dBytes{0}, gates{0}, gateRescues{0};
+		syncs{0}, resumes{0}, collectives{0}, collMembers{0}, h2dStaged{0}, h2dBytes{0}, gates{0}, gateRescues{0}, gateUngates{0};
 };
 Stats &stats();
 

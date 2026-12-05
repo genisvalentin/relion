@@ -5,6 +5,17 @@
 #ifdef _CUDA_ENABLED
 #include "src/acc/cuda/cuda_settings.h"
 #include <cuda_runtime.h>
+#include <atomic>
+
+// H7-S8 (h8_lockstep.cu): release every armed lockstep gate before a blocking wait; census of allocator waits.
+namespace h8 {
+void ungateAll();
+inline std::atomic<unsigned long long> &allocWaits()
+{
+	static std::atomic<unsigned long long> c{0};
+	return c;
+}
+}
 
 // H7-S7 slice b: record events through the per-thread-default-stream entry point in every translation unit.
 // This header is also compiled by the host compiler (no --default-stream per-thread), and the linked copy of
@@ -654,6 +665,8 @@ public:
 				size_t spaceDiff = _getTotalFreeSpace();
 	#endif
 				//Try to recover before throwing error
+				h8::allocWaits()++;   // H7-S8 census: the blocking recovery path below
+				h8::ungateAll();      // the deferred frees may wait on any thread's gated stream
 				for (int i = 0; i <= ALLOC_RETRY; i ++)
 				{
 					if (_syncReadyEvents() && _freeReadyAllocs())

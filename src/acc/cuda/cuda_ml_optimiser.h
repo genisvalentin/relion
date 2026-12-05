@@ -166,7 +166,10 @@ public:
 			a2thread(NULL),
 			h8group(NULL),
 			prepStream(cudaStreamPerThread)
-	{};
+	{
+		transformer1.cachePlans = true;   // H7-S8: per-thread cuFFT plan cache (RELION_H7_FFTCACHE=0 disables)
+		transformer2.cachePlans = true;
+	};
 
 	static bool prepPriorityEnabled()
 	{

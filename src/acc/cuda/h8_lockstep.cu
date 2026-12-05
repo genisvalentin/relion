@@ -1,5 +1,6 @@
 // H7-S8 lockstep particle groups (testbed). See h8_lockstep.h and h8_group.h.
 #include "src/acc/cuda/h8_group.h"
+#include "src/acc/cuda/custom_allocator.cuh"
 #include <sys/mman.h>
 #include <unistd.h>
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <chrono>
+#include <map>
 #include <mutex>
 #include <thread>
 #include <cuda.h>
@@ -143,6 +145,61 @@ void unregisterGate(Group::Gate *g)
 }
 }
 
+// Release every armed gate of the process: called before calls that may wait for the device (plan creation, the
+// allocator's out-of-memory recovery), whose waits may depend on any thread's gated stream.
+void ungateAll()
+{
+	std::lock_guard<std::mutex> l(g_gm);
+	for (Group::Gate *g : g_gates)
+		if (g->armed.load())
+		{
+			*g->h = g->target;
+			__sync_synchronize();
+			g->armed = false;
+			stats().gateUngates++;
+		}
+}
+
+// ---- process-wide pools: pinned host buffers and fiber stacks outlive groups (one group per worker per iteration)
+// ---- so that cudaHostAlloc/cudaFreeHost (which synchronises the device) and mmap/munmap run once per run.
+namespace {
+std::mutex g_pool_m;
+std::multimap<size_t, void *> g_pinned;   // capacity -> buffer (cudaHostAllocPortable)
+std::multimap<size_t, void *> g_mapped;   // capacity -> buffer (cudaHostAllocMapped | Portable)
+std::vector<std::pair<void *, size_t> > g_stacks;
+}
+
+static void *pinnedGet(size_t &cap, bool mapped)
+{
+	{
+		std::lock_guard<std::mutex> l(g_pool_m);
+		std::multimap<size_t, void *> &m = mapped ? g_mapped : g_pinned;
+		auto it = m.lower_bound(cap);
+		if (it != m.end())
+		{
+			cap = it->first;
+			void *p = it->second;
+			m.erase(it);
+			return p;
+		}
+	}
+	void *p = nullptr;
+	if (cudaHostAlloc(&p, cap, mapped ? (cudaHostAllocMapped | cudaHostAllocPortable) : cudaHostAllocPortable) != cudaSuccess)
+	{
+		cudaGetLastError();
+		return nullptr;
+	}
+	return p;
+}
+
+static void pinnedPut(void *p, size_t cap, bool mapped)
+{
+	if (p == nullptr)
+		return;
+	std::lock_guard<std::mutex> l(g_pool_m);
+	(mapped ? g_mapped : g_pinned).emplace(cap, p);
+}
+
 void Group::arm()
 {
 	if (!gateOn || gate.armed.load())
@@ -197,7 +254,7 @@ struct StatsPrinter
 		const double p = std::max(1.0, (double) g_stats.particles);
 		std::fprintf(stderr, "H8_STATS B=%d groups=%llu jobs=%llu waves=%llu particles=%llu rounds=%llu (%.2f/particle) "
 				"parks=%llu (%.2f/particle) d2h=%llu syncs=%llu (%.2f/particle) resumes=%llu collectives=%llu "
-				"(%.2f members each, %.2f/particle) h2d_staged=%llu (%.1f MB/particle) gates=%llu rescues=%llu\n",
+				"(%.2f members each, %.2f/particle) h2d_staged=%llu (%.1f MB/particle) gates=%llu rescues=%llu ungates=%llu alloc_waits=%llu\n",
 				groupSize(), (unsigned long long) g_stats.groups, (unsigned long long) g_stats.jobs,
 				(unsigned long long) g_stats.waves, (unsigned long long) g_stats.particles,
 				(unsigned long long) g_stats.rounds, g_stats.rounds / p, (unsigned long long) g_stats.parks,
@@ -205,7 +262,8 @@ struct StatsPrinter
 				g_stats.syncs / p, (unsigned long long) g_stats.resumes, (unsigned long long) g_stats.collectives,
 				(double) g_stats.collMembers / std::max(1.0, (double) g_stats.collectives), g_stats.collectives / p,
 				(unsigned long long) g_stats.h2dStaged, g_stats.h2dBytes / p / 1e6, (unsigned long long) g_stats.gates,
-				(unsigned long long) g_stats.gateRescues);
+				(unsigned long long) g_stats.gateRescues, (unsigned long long) g_stats.gateUngates,
+				(unsigned long long) allocWaits().load());
 	}
 };
 static StatsPrinter g_printer;   // defined after g_stats in this file: destroyed before it
@@ -222,15 +280,13 @@ cudaError_t d2hDeferred(Fiber *f, void *h, const void *d, size_t n, cudaStream_t
 		return cudaSuccess;
 	if (n > f->slotCap)
 	{
-		if (f->slot != nullptr)
-			H8_CK(cudaFreeHost(f->slot));
+		pinnedPut(f->slot, f->slotCap, false);   // idle: its last copy completed in an earlier round
 		size_t c = 4096;
 		while (c < n)
 			c <<= 1;
-		if (cudaHostAlloc(&f->slot, c, cudaHostAllocPortable) != cudaSuccess)
+		f->slot = pinnedGet(c, false);
+		if (f->slot == nullptr)
 		{
-			cudaGetLastError();
-			f->slot = nullptr;
 			f->slotCap = 0;
 			// no pinned slot: plain copy (blocks this thread until the stream drains; same result)
 			return cudaMemcpyAsync(h, d, n, cudaMemcpyDeviceToHost, s);
@@ -258,11 +314,9 @@ void *h2dStage(Fiber *f, size_t n)
 	{
 		Fiber::Chunk c;
 		c.cap = std::max(a, (size_t) 4 << 20);
-		if (cudaHostAlloc((void **) &c.p, c.cap, cudaHostAllocPortable) != cudaSuccess)
-		{
-			cudaGetLastError();
+		c.p = (char *) pinnedGet(c.cap, false);
+		if (c.p == nullptr)
 			return nullptr;   // caller falls back to the pageable copy
-		}
 		f->h2d.push_back(c);
 		f->h2dOff = 0;
 	}
@@ -316,9 +370,9 @@ Group::Group(const std::vector<void *> &states, FreeState fs) :
 	stats().groups++;
 	if (gateMode() > 0 && waitValue32() != nullptr)
 	{
-		unsigned *h = nullptr;
-		if (cudaHostAlloc((void **) &h, 64, cudaHostAllocMapped | cudaHostAllocPortable) == cudaSuccess &&
-				cudaHostGetDevicePointer(&gate.d, h, 0) == cudaSuccess)
+		size_t cap = 64;
+		unsigned *h = (unsigned *) pinnedGet(cap, true);
+		if (h != nullptr && cudaHostGetDevicePointer(&gate.d, h, 0) == cudaSuccess)
 		{
 			*h = 0;
 			gate.h = h;
@@ -336,13 +390,27 @@ Group::Group(const std::vector<void *> &states, FreeState fs) :
 		x.id = i;
 		x.userState = states[i];
 		x.stackBytes = stackBytes();
-		x.stack = mmap(nullptr, x.stackBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0);
-		if (x.stack == MAP_FAILED)
+		x.stack = nullptr;
 		{
-			std::perror("H8 fiber stack mmap");
-			std::abort();
+			std::lock_guard<std::mutex> l(g_pool_m);
+			for (size_t k = 0; k < g_stacks.size(); k++)
+				if (g_stacks[k].second == x.stackBytes)
+				{
+					x.stack = g_stacks[k].first;
+					g_stacks.erase(g_stacks.begin() + k);
+					break;
+				}
 		}
-		mprotect(x.stack, page, PROT_NONE);   // guard page at the low end
+		if (x.stack == nullptr)
+		{
+			x.stack = mmap(nullptr, x.stackBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0);
+			if (x.stack == MAP_FAILED)
+			{
+				std::perror("H8 fiber stack mmap");
+				std::abort();
+			}
+			mprotect(x.stack, page, PROT_NONE);   // guard page at the low end
+		}
 		if (getcontext(&x.ctx) != 0)
 		{
 			std::perror("H8 getcontext");
@@ -362,7 +430,7 @@ Group::~Group()
 	if (gate.h != nullptr)
 	{
 		unregisterGate(&gate);
-		cudaFreeHost((void *) gate.h);
+		pinnedPut((void *) gate.h, 64, true);
 	}
 	// Every fiber is suspended at the end of its entry loop (DONE): no live objects on its stack.
 	for (int i = 0; i < n; i++)
@@ -371,13 +439,17 @@ Group::~Group()
 		for (Fiber::Fls &e : x.fls)
 			e.del(e.p);
 		x.fls.clear();
-		if (x.slot != nullptr)
-			cudaFreeHost(x.slot);
+		// run() ends with every queued copy completed: the buffers are idle
+		pinnedPut(x.slot, x.slotCap, false);
+		x.slot = nullptr;
 		for (Fiber::Chunk &c : x.h2d)
-			cudaFreeHost(c.p);
+			pinnedPut(c.p, c.cap, false);
 		x.h2d.clear();
 		if (x.stack != nullptr)
-			munmap(x.stack, x.stackBytes);
+		{
+			std::lock_guard<std::mutex> l(g_pool_m);
+			g_stacks.emplace_back(x.stack, x.stackBytes);
+		}
 		if (i > 0 && freeState != nullptr && x.userState != nullptr)
 			freeState(x.userState);
 	}
@@ -468,67 +540,83 @@ void Group::run(Next next, Body b, void *ctx)
 	bodyCtx = ctx;
 	stats().jobs++;
 	std::exception_ptr first;
-	for (;;)
+	bool more = true;
+	// a fiber that finishes a particle starts the next one at once (no wave barrier)
+	auto refill = [&](Fiber &x) -> bool {
+		long t = -1;
+		if (!more || !next(ctx, &t))
+		{
+			more = false;
+			return false;
+		}
+		x.task = t;
+		x.state = Fiber::READY;
+		stats().particles++;
+		return true;
+	};
+	int active = 0;
+	for (int i = 0; i < n; i++)
+		active += refill(f[i]) ? 1 : 0;
+	if (active > 0)
+		stats().waves++;
+	while (active > 0)
 	{
-		int active = 0;
+		arm();   // gate the round (no-op if armed or off)
 		for (int i = 0; i < n; i++)
 		{
-			long t = -1;
-			if (!next(ctx, &t))
-				break;
-			f[i].task = t;
-			f[i].state = Fiber::READY;
-			active++;
-		}
-		if (active == 0)
-			break;
-		stats().waves++;
-		stats().particles += active;
-		while (active > 0)
-		{
-			int parked = 0;
-			arm();   // gate the round (no-op if armed or off)
-			for (int i = 0; i < n; i++)
+			Fiber &x = f[i];
+			while (x.state == Fiber::READY)
 			{
-				Fiber &x = f[i];
-				if (x.state != Fiber::READY)
-					continue;
 				tl_fiber = &x;
 				stats().resumes++;
 				swapcontext(&sched, &x.ctx);
 				tl_fiber = nullptr;
 				if (x.state == Fiber::DONE)
 				{
-					active--;
 					if (x.exc && !first)
 						first = x.exc;
 					x.exc = nullptr;
+					x.state = Fiber::IDLE;
+					if (!refill(x))
+						active--;
 				}
-				else if (x.state == Fiber::PARKED)
-					parked++;
-			}
-			// Collectives first (no synchronisation needed): the released fibers run on in the next pass. Parked
-			// fibers wait until no fiber can continue, so one synchronisation serves them all.
-			if (flushCollectives() > 0)
-				continue;
-			parked = 0;
-			for (int i = 0; i < n; i++)
-				parked += (f[i].state == Fiber::PARKED);
-			if (parked > 0)
-			{
-				syncRound();
-				stats().rounds++;
-				for (int i = 0; i < n; i++)
-					if (f[i].state == Fiber::PARKED)
-						f[i].state = Fiber::READY;
 			}
 		}
-		release();   // nothing may stay gated outside a wave
+		// Collectives first (no synchronisation needed): the released fibers run on in the next pass. Parked
+		// fibers wait until no fiber can continue, so one synchronisation serves them all.
+		if (flushCollectives() > 0)
+			continue;
+		int parked = 0;
 		for (int i = 0; i < n; i++)
-			f[i].state = Fiber::IDLE;
-		if (first)
-			std::rethrow_exception(first);
+			parked += (f[i].state == Fiber::PARKED);
+		if (parked > 0)
+		{
+			syncRound();
+			stats().rounds++;
+			for (int i = 0; i < n; i++)
+				if (f[i].state == Fiber::PARKED)
+					f[i].state = Fiber::READY;
+		}
 	}
+	release();   // nothing may stay gated outside a job
+	// Staged host-to-device copies may still be queued: complete them, so that the staging buffers are idle when the
+	// group returns them to the pool (the destructor may run on another thread).
+	bool staged = false;
+	for (int i = 0; i < n; i++)
+		staged = staged || f[i].h2dChunk > 0 || f[i].h2dOff > 0;
+	if (staged)
+	{
+		H8_CK(cudaStreamSynchronize(cudaStreamPerThread));
+		for (int i = 0; i < n; i++)
+		{
+			f[i].h2dChunk = 0;
+			f[i].h2dOff = 0;
+		}
+	}
+	for (int i = 0; i < n; i++)
+		f[i].state = Fiber::IDLE;
+	if (first)
+		std::rethrow_exception(first);
 }
 
 } // namespace h8

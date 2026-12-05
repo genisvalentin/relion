@@ -1109,7 +1109,10 @@ public:
 	{
 #ifdef _CUDA_ENABLED
 		if (accType == accCUDA)
+		{
+			h7::park(stream);   // H7-S6
 			DEBUG_HANDLE_ERROR(cudaStreamSynchronize(stream));
+		}
 #elif _HIP_ENABLED
 		if (accType == accHIP)
 			DEBUG_HANDLE_ERROR(hipStreamSynchronize(stream));

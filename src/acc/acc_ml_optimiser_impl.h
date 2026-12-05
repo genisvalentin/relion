@@ -1094,9 +1094,11 @@ inline void getFourierTransformsAndCtfsStaged(long int part_id,
 #ifdef _CUDA_ENABLED
 	if (accMLO->prepStream != cudaStreamPerThread)
 	{
+		h7::park(cudaStreamPerThread);   // H7-S6
 		HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
 		AccPtrFactory prepFactory(accMLO->allocator, accMLO->prepStream);
 		getFourierTransformsAndCtfs<MlClass>(part_id, op, sp, baseMLO, accMLO, prepFactory, ibody);
+		h7::park(accMLO->prepStream);   // H7-S6
 		HANDLE_ERROR(cudaStreamSynchronize(accMLO->prepStream));
 		return;
 	}
@@ -2488,6 +2490,7 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
                     sigfinalOverThreshold<XFLOAT>(unsorted_ipart, Mcoarse_significant, sig_d, stream);
 
                     SigFinalResult sig;
+                    h7::park(stream);   // H7-S6: D2H into a stack variable blocks until the stream drains
                     DEBUG_HANDLE_ERROR(cudaMemcpyAsync(&sig, sig_d, sizeof(SigFinalResult), cudaMemcpyDeviceToHost, stream));
                     Mcoarse_significant.cpToHost();
                     DEBUG_HANDLE_ERROR(cudaStreamSynchronize(stream));
@@ -2784,6 +2787,7 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
                 sigfinalEnqueue<XFLOAT>(sorted, cumulative_sum, &PassWeights.weights, (double)(1 - baseMLO->adaptive_fraction),
                         0LL, sig_d, stream);
                 SigFinalResult sig;
+                h7::park(stream);   // H7-S6: D2H into a stack variable blocks until the stream drains
                 DEBUG_HANDLE_ERROR(cudaMemcpyAsync(&sig, sig_d, sizeof(SigFinalResult), cudaMemcpyDeviceToHost, stream));
                 DEBUG_HANDLE_ERROR(cudaStreamSynchronize(stream));
                 op.sum_weight = sig.sum_w;
@@ -3804,6 +3808,7 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 			wdiff2s.cpToHost();
 			DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
 			// Q5-4: fetch device-resident min_diff2 for the dLL computation below
+			h7::park(cudaStreamPerThread);   // H7-S6
 			cudaMemcpy(&op.min_diff2, &(accMLO->devScalars->min_diff2), sizeof(double), cudaMemcpyDeviceToHost);
 			}
 	#elif _SYCL_ENABLED

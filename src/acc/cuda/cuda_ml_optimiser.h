@@ -116,6 +116,10 @@ public:
 	cudaStream_t prepStream;
 	// A2 slice 2b-1: orientation-prior arrays shared by all particles/passes of an iteration (a2_prior_cache.h)
 	A2PriorCache priorCache;
+	// H7-S6 (RELION_H7_FIBERS=B): fiber group led by this worker instance (h7::Group); NULL until a fiber job ran
+	void *h7group;
+	void h7RunJob(int thread_id);
+	bool h7Wanted() const;
 
 	CudaFFT transformer1;
 	CudaFFT transformer2;
@@ -159,6 +163,7 @@ public:
 			evFork(NULL),
 			devScalars(NULL),
 			a2thread(NULL),
+			h7group(NULL),
 			prepStream(cudaStreamPerThread)
 	{};
 
@@ -189,9 +194,11 @@ public:
 	}
 
 	void doThreadExpectationSomeParticles(int thread_id);
+	void h7ReleaseGroup();
 
 	~MlOptimiserCuda()
 	{
+		h7ReleaseGroup();
 		for (int i = 0; i < classStreams.size(); i++)
 			if (classStreams[i] != NULL)
 				HANDLE_ERROR(cudaStreamDestroy(classStreams[i]));

@@ -6,6 +6,7 @@
 #include <curand.h>
 #include "src/acc/cuda/cuda_settings.h"
 #include "src/acc/cuda/custom_allocator.cuh"
+#include "src/acc/cuda/h7_fiber.h"
 #endif
 
 
@@ -54,6 +55,7 @@ template< typename T>
 static inline
 void cudaCpyDeviceToHost( T *d_ptr, T *h_ptr, size_t size)
 {
+	h7::park(cudaStreamPerThread);   // H7-S6: a D2H copy into pageable memory blocks until the stream drains
 	DEBUG_HANDLE_ERROR(cudaMemcpy( h_ptr, d_ptr, size * sizeof(T), cudaMemcpyDeviceToHost));
 };
 
@@ -61,6 +63,7 @@ template< typename T>
 static inline
 void cudaCpyDeviceToHost( T *d_ptr, T *h_ptr, size_t size, cudaStream_t &stream)
 {
+	h7::park(stream);   // H7-S6: a D2H copy into pageable memory blocks until the stream drains
 	DEBUG_HANDLE_ERROR(cudaMemcpyAsync( h_ptr, d_ptr, size * sizeof(T), cudaMemcpyDeviceToHost, stream));
 };
 

@@ -294,6 +294,17 @@ void MlOptimiserCuda::doThreadExpectationSomeParticles(int thread_id)
 	//put mweight allocation here
 	size_t first_ipart = 0, last_ipart = 0;
 
+	// H7-S6: cooperative fiber group (several particles in flight per worker, parked at every blocking point)
+	if (h7Wanted())
+	{
+		h7RunJob(thread_id);
+#ifdef TIMING
+		if (thread_id == 0)
+			baseMLO->timer.toc(baseMLO->TIMING_ESP_THR);
+#endif
+		return;
+	}
+
 	while (baseMLO->exp_ipart_ThreadTaskDistributor->getTasks(first_ipart, last_ipart))
 	{
 		CTIC(timer,"oneTask");
@@ -336,3 +347,72 @@ void MlOptimiserCuda::doThreadExpectationSomeParticles(int thread_id)
 #endif
 }
 
+
+
+// ---------------------------------------------------------------------------------------------------------------
+// H7-S6 cooperative fiber groups (vault Issues/H7.md "H7-S6"; runtime in h7_fiber.{h,cu})
+
+bool MlOptimiserCuda::h7Wanted() const
+{
+	if (h7::fibersPerWorker() < 2)
+		return false;
+	// Local-search iterations only; global iterations keep the A2 block path.
+	const MlOptimiser *b = baseMLO;
+	return b->mymodel.orientational_prior_mode == PRIOR_ROTTILT_PSI && b->mymodel.nr_bodies == 1 &&
+			!b->mydata.is_tomo && !b->do_skip_align && !b->do_skip_rotate;
+}
+
+void MlOptimiserCuda::h7ReleaseGroup()
+{
+	if (h7group != NULL)
+	{
+		delete (h7::Group *) h7group;   // joins the pool fibers; each deletes its own instance on its own thread
+		h7group = NULL;
+	}
+}
+
+static std::mutex h7_exception_mutex;
+
+void MlOptimiserCuda::h7RunJob(int thread_id)
+{
+	MlOptimiser *mlo = baseMLO;
+	if (h7group == NULL)
+	{
+		MlDeviceBundle *bun = bundle;
+		static std::atomic<bool> announced(false);
+		if (!announced.exchange(true))
+			std::fprintf(stderr, "H7-S6: RELION_H7_FIBERS=%d, %d fibers per worker in local-search iterations\n",
+					h7::fibersPerWorker(), h7::fibersPerWorker());
+		h7group = new h7::Group(h7::fibersPerWorker(), device_id,
+				[mlo, bun](int fid) -> void * {
+					MlOptimiserCuda *o = new MlOptimiserCuda(mlo, bun, "h7fiber");
+					o->resetData();
+					return (void *) o;
+				},
+				[](void *st) { delete (MlOptimiserCuda *) st; });
+	}
+	const int nthr = mlo->nr_threads;
+	const h7::Group::Body body = [mlo, thread_id, nthr](void *st, int fid) {
+		MlOptimiserCuda *o = (MlOptimiserCuda *) st;
+		// thread_id only selects the thread that feeds RELION's TIMING tables: keep it for the leader fiber
+		const int tid = (fid == 0) ? thread_id : thread_id + nthr * fid;
+		try
+		{
+			size_t first = 0, last = 0;
+			while (mlo->exp_ipart_ThreadTaskDistributor->getTasks(first, last))
+				for (size_t ipart = first; ipart <= last; ipart++)
+				{
+					AccPtrFactory ptrFactory(o->allocator, cudaStreamPerThread);
+					accDoExpectationOneParticle<MlOptimiserCuda>(o, mlo->exp_my_first_part_id + ipart, tid, ptrFactory);
+					h7::stats().particles++;
+				}
+		}
+		catch (RelionError XE)
+		{
+			std::lock_guard<std::mutex> g(h7_exception_mutex);
+			if (mlo->threadException == NULL)
+				mlo->threadException = new RelionError(XE.msg, XE.file, XE.line);
+		}
+	};
+	((h7::Group *) h7group)->runJob(this, body);
+}

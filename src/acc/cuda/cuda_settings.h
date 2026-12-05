@@ -155,10 +155,12 @@ static void LaunchHandleError( cudaError_t err, const char *file, int line )
 // 8 GB card for two followers at --j 8 and 6.4 GB at --j 16, where the pools shrank to 0.7 GB and the A2 projection
 // matrices were never admitted. Measured on FIX-BG-L3 (RELION_H8_MEMPROBE=1): the worker threads allocate about
 // 8 MB each outside the pool during an iteration (128 MB for 2 x 8 threads, 260 MB for 2 x 16). Default 32 MB per
-// thread with a floor of 256 MB per process; RELION_GPU_THREAD_OVERHEAD_MB overrides the per-thread amount
-// (200 restores the upstream reservation; no floor is applied then).
+// thread with a floor of 1 GB per process: the floor leaves room for other users of the device that grow after the
+// pool is set up (a 256 MB floor made an nsys-traced run fail to create CUDA events once CUPTI's device buffers had
+// grown). RELION_GPU_THREAD_OVERHEAD_MB overrides the per-thread amount (200 restores the upstream reservation; no
+// floor is applied then).
 #define GPU_THREAD_MEMORY_OVERHEAD_MB_DEFAULT 32
-#define GPU_PROCESS_MEMORY_RESERVE_MIN_MB 256
+#define GPU_PROCESS_MEMORY_RESERVE_MIN_MB 1024
 inline size_t gpuThreadMemoryOverheadMB()
 {
 	static const size_t v = [] {

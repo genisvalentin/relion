@@ -133,8 +133,10 @@ public:
 			std::vector<cudaEvent_t> &v = freeEvents[dev];
 			if (!v.empty()) { cudaEvent_t e = v.back(); v.pop_back(); return e; }
 		}
-		cudaEvent_t e;
-		DEBUG_HANDLE_ERROR(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
+		cudaEvent_t e = 0;
+		// H8-S3: checked in every build. An unchecked failure returned an uninitialised handle, and the next
+		// cudaEventRecord segfaulted inside libcuda (seen when CUPTI's device buffers had used up the reserve).
+		HANDLE_ERROR(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
 		return e;
 	}
 	void release(cudaEvent_t e)

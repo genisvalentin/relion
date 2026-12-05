@@ -523,7 +523,8 @@ public:
 	void initialise(MlModel &_model, FileName fn_sym = "c1", bool asymmetric_padding = false, bool _skip_gridding = false, bool _pseudo_halfsets = false);
 
 	// Initialize all weighted sums to zero (with resizing the BPrefs to current_size)
-	void initZeros();
+	// testbed I59: skip_bp_zero sizes the BPref data/weight arrays without zeroing them (the caller overwrites every element)
+	void initZeros(bool skip_bp_zero = false);
 
 	// Return the current pack size
 	unsigned long long getPackSize();

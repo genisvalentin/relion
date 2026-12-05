@@ -1204,6 +1204,21 @@ public:
 	void calculateExpectedAngularErrors(long int my_first_part_id, long int my_last_part_id,
 			bool reuse_nominal = false);
 
+	// testbed I59: the same estimate on caller-provided metadata rows (exp_metadata layout) and CTF names. quiet: no
+	// progress bar or console output (the deferred caller prints i59PrintAccuracySummary() after joining).
+	void i59CalculateExpectedAngularErrors(long int my_first_part_id, long int my_last_part_id, bool reuse_nominal,
+			const MultidimArray<RFLOAT> &meta, const std::string &fn_ctf, bool quiet);
+	void i59PrintAccuracySummary();
+	// testbed I59: false only when updateAngularSampling() in this iteration provably reads neither acc_rot/acc_trans
+	// nor mymodel.acc_rot/acc_trans (auto-refine, one class and body, no D0/D2 diagnostics, a step-down gate closed)
+	bool i59SamplingUpdateNeedsAccuracy();
+	// testbed I59: a deferred accuracy estimate is outstanding; updateAngularSampling() refuses to read stale accuracies
+	bool i59_acc_pending = false;
+	// testbed I59: expectationSetup() sized but did not zero the wsum_model BPref data/weight; the GPU teardown assigns
+	bool i59_bp_lazy_pending = false;
+	// testbed I59: parallel per-image part of calculateSumOfPowerSpectraAndAverageImage(); false = not applicable
+	bool i59SumOfPowerSpectraParallel(MultidimArray<RFLOAT> &Mavg, bool myverb, int barstep);
+
 	// Adjust angular sampling based on the expected angular accuracies for auto-refine procedure
 	void updateAngularSampling(bool verb = true);
 

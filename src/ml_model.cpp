@@ -1811,7 +1811,7 @@ void MlWsumModel::initialise(MlModel &_model, FileName fn_sym, bool asymmetric_p
 
 }
 
-void MlWsumModel::initZeros()
+void MlWsumModel::initZeros(bool skip_bp_zero)
 {
 
 	LL = 0.;
@@ -1826,7 +1826,10 @@ void MlWsumModel::initZeros()
 
 	for (int iclass = 0; iclass < nr_classes * nr_bodies; iclass++)
 	{
-		BPref[iclass].initZeros(current_size);
+		if (skip_bp_zero && !pseudo_halfsets)
+			BPref[iclass].initialiseDataAndWeight(current_size);
+		else
+			BPref[iclass].initZeros(current_size);
 		if (pseudo_halfsets)
 			BPref[iclass + nr_classes].initZeros(current_size);
 

@@ -1142,7 +1142,22 @@ void MlOptimiserMpi::expectation()
        (do_auto_refine || !do_grad || iter % 10 == 0 || iter == nr_iter || iter <= 1))
 	{
 		I49_SCOPE("E: calculateExpectedAngularErrors");
-		calculateExpectedAngularErrors(0, n_trials_acc - 1);
+		// testbed I59: overlap the estimate with the particle loop when this iteration's sampling update does not read it.
+		// RELION_I59_ACCASYNC=0: always synchronous; =2: deferred plus a synchronous reference, compared bitwise at the join
+		static const int i59_accasync = [] { const char *e = getenv("RELION_I59_ACCASYNC"); return e ? atoi(e) : 1; }();
+		int i59_defer = 0;
+		if (i59_accasync > 0)
+		{
+			if (node->rank == 1) i59_defer = i59SamplingUpdateNeedsAccuracy() ? 0 : 1;
+			node->relion_MPI_Bcast(&i59_defer, 1, MPI_INT, 1, MPI_COMM_WORLD);
+		}
+		if (i59_defer)
+		{
+			i59_acc_check = (i59_accasync == 2) ? 1 : 0;
+			i59StartDeferredAngularErrors(0, n_trials_acc - 1);
+		}
+		else
+			calculateExpectedAngularErrors(0, n_trials_acc - 1);
 	}
 
 #ifdef TIMING
@@ -1769,6 +1784,12 @@ void MlOptimiserMpi::expectation()
 #if defined _CUDA_ENABLED || defined _HIP_ENABLED
 			if (do_gpu)
 			{
+				// testbed I59: lazy BP zeroing requires the first bundle to cover every BPref array; otherwise zero them now
+				if (i59_bp_lazy_pending && (accDataBundles.size() == 0 || ((MlDeviceBundle*)accDataBundles[0])->backprojectors.size() != wsum_model.BPref.size()))
+				{
+					for (int j = 0; j < wsum_model.BPref.size(); j++) { wsum_model.BPref[j].data.initZeros(); wsum_model.BPref[j].weight.initZeros(); }
+					i59_bp_lazy_pending = false;
+				}
 				for (int i = 0; i < accDataBundles.size(); i ++)
 				{
 #ifdef TIMING
@@ -1790,6 +1811,14 @@ void MlOptimiserMpi::expectation()
 
 						b->backprojectors[j].getMdlData(reals, imags, weights);
 
+						if (i == 0 && i59_bp_lazy_pending)
+							for (unsigned long n = 0; n < s; n++)
+							{
+								wsum_model.BPref[j].data.data[n].real = 0. + (RFLOAT) reals[n];
+								wsum_model.BPref[j].data.data[n].imag = 0. + (RFLOAT) imags[n];
+								wsum_model.BPref[j].weight.data[n] = 0. + (RFLOAT) weights[n];
+							}
+						else
 						for (unsigned long n = 0; n < s; n++)
 						{
 							wsum_model.BPref[j].data.data[n].real += (RFLOAT) reals[n];
@@ -1813,6 +1842,7 @@ void MlOptimiserMpi::expectation()
 #ifdef TIMING
 		timer.tic(TIMING_EXP_8);
 #endif
+				i59_bp_lazy_pending = false;
 				I49_SCOPE("E: teardown delete optimisers + bundles");
 				for (int i = 0; i < gpuOptimisers.size(); i ++)
 					delete (MlOptimiserAccGPU*) gpuOptimisers[i];
@@ -1979,6 +2009,9 @@ void MlOptimiserMpi::expectation()
 	node->barrierWait();
 	timer.toc(TIMING_MPIWAIT);
 #endif
+
+	// testbed I59: join a deferred accuracy estimate and broadcast it (before the projectors are released below)
+	i59FinishDeferredAngularErrors();
 
 	// Wait until expected angular errors have been calculated
 	MPI_Barrier(MPI_COMM_WORLD);
@@ -3741,6 +3774,99 @@ void MlOptimiserMpi::calculateExpectedAngularErrors(long int my_first_part_id, l
 	// Also Bcast full per-body/class vectors, e.g. for synching body fixing logic during multibody refinement
 	node->relion_MPI_Bcast(&mymodel.acc_rot[0], mymodel.acc_rot.size(), MY_MPI_DOUBLE, first_follower, MPI_COMM_WORLD);
 	node->relion_MPI_Bcast(&mymodel.acc_trans[0], mymodel.acc_trans.size(), MY_MPI_DOUBLE, first_follower, MPI_COMM_WORLD);
+}
+
+void MlOptimiserMpi::i59StartDeferredAngularErrors(long int my_first_part_id, long int my_last_part_id)
+{
+	MPI_Status status;
+	int first_follower = 1;
+	int my_nr_images, length_fn_ctf;
+
+	if (node->isLeader())
+	{
+		// Leader sends metadata (but not imagedata) for the first particles to first_follower (as calculateExpectedAngularErrors)
+		MlOptimiser::getMetaAndImageDataSubset(my_first_part_id, my_last_part_id, false);
+		my_nr_images = YSIZE(exp_metadata);
+		node->relion_MPI_Send(&my_nr_images, 1, MPI_INT, first_follower, MPITAG_JOB_REQUEST, MPI_COMM_WORLD);
+		node->relion_MPI_Send(MULTIDIM_ARRAY(exp_metadata), MULTIDIM_SIZE(exp_metadata), MY_MPI_DOUBLE, first_follower, MPITAG_METADATA, MPI_COMM_WORLD);
+		length_fn_ctf = exp_fn_ctf.length() + 1; // +1 to include \0 at the end of the string
+		node->relion_MPI_Send(&length_fn_ctf, 1, MPI_INT, first_follower, MPITAG_JOB_REQUEST, MPI_COMM_WORLD);
+		if (length_fn_ctf > 1)
+			node->relion_MPI_Send((void*)exp_fn_ctf.c_str(), length_fn_ctf, MPI_CHAR, first_follower, MPITAG_METADATA, MPI_COMM_WORLD);
+	}
+	else if (node->rank == first_follower)
+	{
+		node->relion_MPI_Recv(&my_nr_images, 1, MPI_INT, 0, MPITAG_JOB_REQUEST, MPI_COMM_WORLD, status);
+		exp_metadata.resize(my_nr_images, METADATA_LINE_LENGTH_BEFORE_BODIES + (mymodel.nr_bodies) * METADATA_NR_BODY_PARAMS);
+		node->relion_MPI_Recv(MULTIDIM_ARRAY(exp_metadata), MULTIDIM_SIZE(exp_metadata), MY_MPI_DOUBLE, 0, MPITAG_METADATA, MPI_COMM_WORLD, status);
+		node->relion_MPI_Recv(&length_fn_ctf, 1, MPI_INT, 0, MPITAG_JOB_REQUEST, MPI_COMM_WORLD, status);
+		if (length_fn_ctf > 1)
+		{
+			char* rec_buf2;
+			rec_buf2 = (char *) malloc(length_fn_ctf);
+			node->relion_MPI_Recv(rec_buf2, length_fn_ctf, MPI_CHAR, 0, MPITAG_METADATA, MPI_COMM_WORLD, status);
+			exp_fn_ctf = rec_buf2;
+			free(rec_buf2);
+		}
+		const char *reuse = getenv("RELION_T1_ACCURACY_REUSE");
+		const bool reuse_nominal = !reuse || strcmp(reuse, "0") != 0;
+		if (i59_acc_check)
+		{
+			// reference: the synchronous estimate, kept for the bitwise comparison at the join
+			MlOptimiser::calculateExpectedAngularErrors(my_first_part_id, my_last_part_id, reuse_nominal);
+			i59_chk_acc_rot = acc_rot; i59_chk_acc_trans = acc_trans;
+			i59_chk_model_rot = mymodel.acc_rot; i59_chk_model_trans = mymodel.acc_trans;
+			i59_chk_orient = mymodel.orientability_contrib;
+		}
+		// exp_metadata and exp_fn_ctf are reused by the particle loop: the thread works on private copies
+		i59_acc_meta = exp_metadata;
+		i59_acc_fn_ctf = exp_fn_ctf;
+		i59_acc_error = nullptr;
+		i59_acc_thread = std::thread([this, my_first_part_id, my_last_part_id, reuse_nominal]()
+		{
+			try
+			{
+				i59CalculateExpectedAngularErrors(my_first_part_id, my_last_part_id, reuse_nominal, i59_acc_meta, i59_acc_fn_ctf, true);
+			}
+			catch (...)
+			{
+				i59_acc_error = std::current_exception();
+			}
+		});
+	}
+	i59_acc_pending = true;
+}
+
+void MlOptimiserMpi::i59FinishDeferredAngularErrors()
+{
+	if (!i59_acc_pending)
+		return;
+	if (node->rank == 1)
+	{
+		I49_SCOPE("E: deferred angular errors (join)");
+		if (i59_acc_thread.joinable())
+			i59_acc_thread.join();
+		if (i59_acc_error)
+			std::rethrow_exception(i59_acc_error);
+		std::cout << " Estimating accuracies in the orientational assignment ... (overlapped with the particle loop)" << std::endl;
+		i59PrintAccuracySummary();
+		if (i59_acc_check)
+		{
+			bool same = memcmp(&i59_chk_acc_rot, &acc_rot, sizeof(RFLOAT)) == 0 && memcmp(&i59_chk_acc_trans, &acc_trans, sizeof(RFLOAT)) == 0 &&
+			            i59_chk_model_rot == mymodel.acc_rot && i59_chk_model_trans == mymodel.acc_trans &&
+			            i59_chk_orient.size() == mymodel.orientability_contrib.size();
+			for (int i = 0; same && i < i59_chk_orient.size(); i++)
+				same = i59_chk_orient[i].sameShape(mymodel.orientability_contrib[i]) &&
+				       memcmp(MULTIDIM_ARRAY(i59_chk_orient[i]), MULTIDIM_ARRAY(mymodel.orientability_contrib[i]), sizeof(RFLOAT) * NZYXSIZE(i59_chk_orient[i])) == 0;
+			std::cerr << "I59_ACC_CHECK iter=" << iter << " bitwise_identical=" << (same ? 1 : 0) << " acc_rot=" << acc_rot << " acc_trans=" << acc_trans << std::endl;
+		}
+	}
+	i59_acc_pending = false;
+	// The reconstructing follower Bcast acc_rottilt, acc_psi, acc_trans to all other nodes (as calculateExpectedAngularErrors)
+	node->relion_MPI_Bcast(&acc_rot, 1, MY_MPI_DOUBLE, 1, MPI_COMM_WORLD);
+	node->relion_MPI_Bcast(&acc_trans, 1, MY_MPI_DOUBLE, 1, MPI_COMM_WORLD);
+	node->relion_MPI_Bcast(&mymodel.acc_rot[0], mymodel.acc_rot.size(), MY_MPI_DOUBLE, 1, MPI_COMM_WORLD);
+	node->relion_MPI_Bcast(&mymodel.acc_trans[0], mymodel.acc_trans.size(), MY_MPI_DOUBLE, 1, MPI_COMM_WORLD);
 }
 
 void MlOptimiserMpi::updateAngularSamplingGrad(long int my_first_part_id, long int my_last_part_id, bool myverb)

@@ -2842,8 +2842,33 @@ void MlOptimiser::calculateSumOfPowerSpectraAndAverageImage(MultidimArray<RFLOAT
     }
     wsum_model.initZeros();
 
+    // testbed I59: parallel per-image work, sums accumulated in particle order (bitwise identical). RELION_I59_SIGMAPAR:
+    // 0 = serial loop, 1 = parallel (default), 2 = both, compare bitwise and keep the serial result
+    static const int i59_sigmapar = [] { const char *e = getenv("RELION_I59_SIGMAPAR"); return e ? atoi(e) : 1; }();
+    bool i59_done = false;
+    MultidimArray<RFLOAT> i59_Mavg_chk;
+    std::vector<MultidimArray<RFLOAT> > i59_sig_chk;
+    std::vector<RFLOAT> i59_sumw_chk;
+    if (i59_sigmapar >= 1 && i59SumOfPowerSpectraParallel(Mavg, (i59_sigmapar == 2) ? false : myverb, barstep))
+    {
+        if (i59_sigmapar == 1)
+            i59_done = true;
+        else
+        {
+            i59_Mavg_chk = Mavg;
+            i59_sig_chk = wsum_model.sigma2_noise;
+            i59_sumw_chk = wsum_model.sumw_group;
+            Mavg.initZeros();
+            for (int og = 0; og < mymodel.nr_optics_groups; og++)
+            {
+                wsum_model.sigma2_noise[og].initZeros();
+                wsum_model.sumw_group[og] = 0.;
+            }
+        }
+    }
+
     bool is_done_all_optics_groups = false;
-    for (long int part_id_sorted = 0; part_id_sorted < mydata.numberOfParticles(); part_id_sorted++)
+    for (long int part_id_sorted = 0; !i59_done && part_id_sorted < mydata.numberOfParticles(); part_id_sorted++)
     {
 
         long int part_id = mydata.sorted_idx[part_id_sorted];
@@ -3129,6 +3154,18 @@ void MlOptimiser::calculateSumOfPowerSpectraAndAverageImage(MultidimArray<RFLOAT
     // This is something that needs to be done manually, as among multiple threads only one of them may actually do this
     transformer.cleanup();
 
+    if (XSIZE(i59_Mavg_chk) > 0)
+    {
+        bool same = i59_Mavg_chk.sameShape(Mavg) && memcmp(MULTIDIM_ARRAY(i59_Mavg_chk), MULTIDIM_ARRAY(Mavg), sizeof(RFLOAT) * NZYXSIZE(Mavg)) == 0;
+        for (int og = 0; og < mymodel.nr_optics_groups; og++)
+        {
+            same = same && i59_sig_chk[og].sameShape(wsum_model.sigma2_noise[og]) &&
+                   memcmp(MULTIDIM_ARRAY(i59_sig_chk[og]), MULTIDIM_ARRAY(wsum_model.sigma2_noise[og]), sizeof(RFLOAT) * NZYXSIZE(wsum_model.sigma2_noise[og])) == 0;
+            same = same && (memcmp(&i59_sumw_chk[og], &wsum_model.sumw_group[og], sizeof(RFLOAT)) == 0);
+        }
+        std::cerr << "I59_SIGMAPAR_CHECK bitwise_identical=" << (same ? 1 : 0) << std::endl;
+    }
+
     if (myverb > 0)
         progress_bar(total_nr_particles_todo);
 
@@ -3136,6 +3173,112 @@ void MlOptimiser::calculateSumOfPowerSpectraAndAverageImage(MultidimArray<RFLOAT
     std::cerr<<"MlOptimiser::calculateSumOfPowerSpectraAndAverageImage Leaving"<<std::endl;
 #endif
 
+}
+
+bool MlOptimiser::i59SumOfPowerSpectraParallel(MultidimArray<RFLOAT> &Mavg, bool myverb, int barstep)
+{
+    // Covers 2D single-image particles with pre-read images, a reference, no helical priors and no norm check.
+    // The per-image work (copy of the pre-read image, soft mask, rescale/window, FFT, radial power spectrum) runs in
+    // parallel in chunks; the sums are accumulated afterwards in the serial loop's particle order.
+    if (nr_threads < 2 || fn_ref == "None" || mydata.is_tomo || mymodel.data_dim != 2 || mydata.is_3D) return false;
+    if (!(do_preread_images && do_parallel_disc_io)) return false;
+    if (!dont_raise_norm_error && verb > 0) return false;
+    if (do_helical_refine || (mymodel.ref_dim == 2 && helical_tube_outer_diameter > 0.)) return false;
+
+    // Selection exactly as the serial loop: first minimum_nr_particles_sigma2_noise per optics group, stop when all are full
+    std::vector<long> sel;
+    {
+        std::vector<long> done(mymodel.nr_optics_groups, 0);
+        for (long ps = 0; ps < mydata.numberOfParticles(); ps++)
+        {
+            const long pid = mydata.sorted_idx[ps];
+            const long og = mydata.getOpticsGroup(pid);
+            if (done[og] >= minimum_nr_particles_sigma2_noise) continue;
+            if (mydata.numberOfImagesInParticle(pid) != 1 || NZYXSIZE(mydata.particles[pid].img) == 0) return false;
+            sel.push_back(ps);
+            done[og]++;
+            if (done[og] >= minimum_nr_particles_sigma2_noise)
+            {
+                bool all = true;
+                for (int i = 0; i < done.size(); i++) if (done[i] < minimum_nr_particles_sigma2_noise) all = false;
+                if (all) break;
+            }
+        }
+    }
+
+    const long nsel = sel.size();
+    const int nthr = nr_threads;
+    const long chunk = XMIPP_MAX(32, 8 * nthr);
+    std::vector<MultidimArray<RFLOAT> > imgs(chunk), specs(chunk);
+    std::vector<FourierTransformer> transformers(nthr);
+    const int spectral_size = (mymodel.ori_size / 2) + 1;
+    long nr_particles_done = 0;
+    bool aborted = false;
+    for (long c0 = 0; c0 < nsel && !aborted; c0 += chunk)
+    {
+        const long c1 = XMIPP_MIN(nsel, c0 + chunk);
+        #pragma omp parallel for num_threads(nthr) schedule(dynamic, 1)
+        for (long q = c0; q < c1; q++)
+        {
+            const int tid = omp_get_thread_num();
+            const long part_id = mydata.sorted_idx[sel[q]];
+            const long optics_group = mydata.getOpticsGroup(part_id);
+            Image<RFLOAT> img;
+            img().reshape(mydata.particles[part_id].img);
+            FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(mydata.particles[part_id].img)
+            {
+                DIRECT_MULTIDIM_ELEM(img(), n) = (RFLOAT)DIRECT_MULTIDIM_ELEM(mydata.particles[part_id].img, n);
+            }
+            RFLOAT my_pixel_size = mydata.getOpticsPixelSize(optics_group);
+            if (do_zero_mask)
+                softMaskOutsideMap(img(), particle_diameter / (2. * my_pixel_size), width_mask_edge);
+            if (fabs(my_pixel_size - mymodel.pixel_size) > 0.0001)
+            {
+                int rescalesize = ROUND(XSIZE(img()) * (my_pixel_size/ mymodel.pixel_size));
+                rescalesize += rescalesize%2; //make even in case it is not already
+                resizeMap(img(), rescalesize);
+            }
+            img().setXmippOrigin();
+            if (fabs(XSIZE(img()) - mymodel.ori_size) > 0)
+            {
+                img().window(FIRST_XMIPP_INDEX(mymodel.ori_size), FIRST_XMIPP_INDEX(mymodel.ori_size),
+                             LAST_XMIPP_INDEX(mymodel.ori_size), LAST_XMIPP_INDEX(mymodel.ori_size));
+            }
+            MultidimArray<RFLOAT> ind_spectrum, count;
+            ind_spectrum.initZeros(spectral_size);
+            count.initZeros(spectral_size);
+            MultidimArray<Complex > Faux;
+            transformers[tid].FourierTransform(img(), Faux, false);
+            FOR_ALL_ELEMENTS_IN_FFTW_TRANSFORM(Faux)
+            {
+                long int idx = ROUND(sqrt(kp*kp + ip*ip + jp*jp));
+                if (idx < spectral_size)
+                {
+                    ind_spectrum(idx) += norm(dAkij(Faux, k, i, j));
+                    count(idx) += 1.;
+                }
+            }
+            ind_spectrum /= count;
+            imgs[q - c0] = img();
+            specs[q - c0] = ind_spectrum;
+        }
+        for (long q = c0; q < c1; q++)
+        {
+            const long part_id = mydata.sorted_idx[sel[q]];
+            const long optics_group = mydata.getOpticsGroup(part_id);
+            Mavg += imgs[q - c0];
+            wsum_model.sigma2_noise[optics_group] += specs[q - c0];
+            wsum_model.sumw_group[optics_group] += 1.;
+            nr_particles_done++;
+            if (myverb > 0 && nr_particles_done % barstep == 0)
+            {
+                progress_bar(nr_particles_done);
+                if (pipeline_control_check_abort_job()) { aborted = true; break; }
+            }
+        }
+    }
+    for (int t = 0; t < nthr; t++) transformers[t].cleanup();
+    return true;
 }
 
 void MlOptimiser::setSigmaNoiseEstimatesAndSetAverageImage(MultidimArray<RFLOAT> &Mavg)
@@ -3846,6 +3989,12 @@ void MlOptimiser::expectation()
 #if defined _CUDA_ENABLED || defined _HIP_ENABLED
     if (do_gpu)
     {
+        // testbed I59: lazy BP zeroing requires the first bundle to cover every BPref array; otherwise zero them now
+        if (i59_bp_lazy_pending && (accDataBundles.size() == 0 || ((MlDeviceBundle*)accDataBundles[0])->backprojectors.size() != wsum_model.BPref.size()))
+        {
+            for (int j = 0; j < wsum_model.BPref.size(); j++) { wsum_model.BPref[j].data.initZeros(); wsum_model.BPref[j].weight.initZeros(); }
+            i59_bp_lazy_pending = false;
+        }
         for (int i = 0; i < accDataBundles.size(); i ++)
         {
             MlDeviceBundle* b = ((MlDeviceBundle*)accDataBundles[i]);
@@ -3863,6 +4012,14 @@ void MlOptimiser::expectation()
 
                 b->backprojectors[j].getMdlData(reals, imags, weights);
 
+                if (i == 0 && i59_bp_lazy_pending)
+                    for (unsigned long n = 0; n < s; n++)
+                    {
+                        wsum_model.BPref[j].data.data[n].real = 0. + (RFLOAT) reals[n];
+                        wsum_model.BPref[j].data.data[n].imag = 0. + (RFLOAT) imags[n];
+                        wsum_model.BPref[j].weight.data[n] = 0. + (RFLOAT) weights[n];
+                    }
+                else
                 for (unsigned long n = 0; n < s; n++)
                 {
                     wsum_model.BPref[j].data.data[n].real += (RFLOAT) reals[n];
@@ -3880,6 +4037,7 @@ void MlOptimiser::expectation()
             for (int j = 0; j < b->coarseProjectionPlans.size(); j++)
                 b->coarseProjectionPlans[j].clear();
         }
+        i59_bp_lazy_pending = false;
 
         for (int i = 0; i < gpuOptimisers.size(); i ++)
             delete (MlOptimiserAccGPU*) gpuOptimisers[i];
@@ -4042,7 +4200,15 @@ void MlOptimiser::expectationSetup()
     { I49_SCOPE("E: setFourierTransformMaps"); mymodel.setFourierTransformMaps(!fix_tau, nr_threads, strict_lowres_exp, my_fourier_mask); }
 
     // Initialise all weighted sums to zero
-    { I49_SCOPE("E: wsum_model.initZeros"); wsum_model.initZeros(); }
+    {
+        I49_SCOPE("E: wsum_model.initZeros");
+        // testbed I59: on the GPU path the teardown writes every BPref data/weight element (the first device bundle assigns
+        // 0.0 + value, bitwise what adding into zeros gives), so only size them here. RELION_I59_LAZYBP=0 zeroes them.
+        static const bool i59_lazy_on = [] { const char *e = getenv("RELION_I59_LAZYBP"); return !(e != NULL && e[0] == '0'); }();
+        const bool lazy = i59_lazy_on && do_gpu && !wsum_model.pseudo_halfsets;
+        wsum_model.initZeros(lazy);
+        i59_bp_lazy_pending = lazy;
+    }
 }
 
 void MlOptimiser::expectationSetupCheckMemory(int myverb)
@@ -9384,6 +9550,44 @@ void MlOptimiser::updateOverallChangesInHiddenVariables()
 void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long int my_last_part_id,
                                                 bool reuse_nominal)
 {
+    i59CalculateExpectedAngularErrors(my_first_part_id, my_last_part_id, reuse_nominal, exp_metadata, exp_fn_ctf, false);
+}
+
+void MlOptimiser::i59PrintAccuracySummary()
+{
+    std::cout << " Auto-refine: Estimated accuracy angles= " << acc_rot<< " degrees; offsets= " << acc_trans << " Angstroms" << std::endl;
+    // Warn for inflated resolution estimates
+    if (acc_rot > 10. && do_auto_refine)
+    {
+        std::cout << " Auto-refine: WARNING: Iter = " << iter << " The angular accuracy is worse than 10 degrees, so basically you cannot align your particles (yet)!" << std::endl;
+        std::cout << " Auto-refine: WARNING: You probably need not worry if the accuracy improves during the next few iterations." << std::endl;
+        std::cout << " Auto-refine: WARNING: However, if the problem persists it may lead to spurious FSC curves, so be wary of inflated resolution estimates..." << std::endl;
+        std::cout << " Auto-refine: WARNING: Sometimes it is better to tune resolution yourself by adjusting T in a 3D-classification with a single class." << std::endl;
+    }
+}
+
+bool MlOptimiser::i59SamplingUpdateNeedsAccuracy()
+{
+    // Mirrors the gates of updateAngularSampling() (auto-refine branch); any case not mirrored exactly answers true.
+    if (!do_auto_refine || do_grad || do_auto_sampling || !do_split_random_halves) return true;
+    if (iter <= 1 || mymodel.nr_classes > 1 || mymodel.nr_bodies > 1 || do_skip_rotate) return true;
+    if (getenv("RELION_D0_FORCE_ADVANCE_ITER") != NULL || getenv("RELION_D2_SIGNAL_GATE") != NULL) return true;
+    if (grad_suspended_local_searches_iter >= 0) return true;
+    RFLOAT old_rottilt_step = sampling.getAngularSampling(adaptive_oversampling);
+    int nr_ang_steps = CEIL(PI * particle_diameter * mymodel.current_resolution);
+    RFLOAT myresol_angstep = 360. / nr_ang_steps;
+    bool do_proceed_resolution = (auto_resolution_based_angles &&
+                                  myresol_angstep < old_rottilt_step &&
+                                  sampling.healpix_order + 1 != autosampling_hporder_local_searches);
+    do_proceed_resolution = (do_proceed_resolution || nr_iter_wo_resol_gain >= MAX_NR_ITER_WO_RESOL_GAIN);
+    const bool d1_ignore_hidden = (auto_subset_frac > 0. && sampling.healpix_order < autosampling_hporder_local_searches - 1);
+    const bool do_proceed_hidden_variables = (auto_ignore_angle_changes || d1_ignore_hidden || nr_iter_wo_large_hidden_variable_changes >= MAX_NR_ITER_WO_LARGE_HIDDEN_VARIABLE_CHANGES);
+    return do_proceed_resolution && do_proceed_hidden_variables;
+}
+
+void MlOptimiser::i59CalculateExpectedAngularErrors(long int my_first_part_id, long int my_last_part_id, bool reuse_nominal,
+                                                   const MultidimArray<RFLOAT> &meta, const std::string &fn_ctf, bool quiet)
+{
 
      // Separate angular error estimate for each of the classes
     acc_rot = acc_trans = 999.; // later XMIPP_MIN will be taken to find the best class...
@@ -9392,9 +9596,9 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
     // exp(-4.60517) = 0.01
     RFLOAT pvalue = 4.60517;
 
-    std::cout << " Estimating accuracies in the orientational assignment ... " << std::endl;
+    if (!quiet) std::cout << " Estimating accuracies in the orientational assignment ... " << std::endl;
     int nr_particles = (my_last_part_id - my_first_part_id + 1);
-    init_progress_bar( nr_particles * mymodel.nr_classes * mymodel.nr_bodies);
+    if (!quiet) init_progress_bar( nr_particles * mymodel.nr_classes * mymodel.nr_bodies);
     for (int iclass = 0; iclass < mymodel.nr_classes * mymodel.nr_bodies; iclass++)
     {
 
@@ -9483,7 +9687,7 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
                         FileName fn_ctf;
                         if (!mydata.getImageNameOnScratch(part_id, fn_ctf, true))
                         {
-                            std::istringstream split(exp_fn_ctf);
+                            std::istringstream split(fn_ctf);
                             // Get the right line in the exp_fn_img string
                             for (int i = 0; i <= metadata_offset; i++)
                                 getline(split, fn_ctf);
@@ -9517,7 +9721,7 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
                     {
                         Fctf.resize(current_image_size, current_image_size / 2 + 1);
 
-                        // Get parameters that change per-particle from the exp_metadata
+                        // Get parameters that change per-particle from the metadata rows (meta)
                         CTF ctf;
 
                         if (mydata.is_tomo)
@@ -9533,12 +9737,12 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
                         else
                             ctf.setValuesByGroup(
                                     &mydata.obsModel, optics_group,
-                                    DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_CTF_DEFOCUS_U),
-                                    DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_CTF_DEFOCUS_V),
-                                    DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_CTF_DEFOCUS_ANGLE),
-                                    DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_CTF_BFACTOR),
-                                    DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_CTF_KFACTOR),
-                                    DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_CTF_PHASE_SHIFT),
+                                    DIRECT_A2D_ELEM(meta, metadata_offset, METADATA_CTF_DEFOCUS_U),
+                                    DIRECT_A2D_ELEM(meta, metadata_offset, METADATA_CTF_DEFOCUS_V),
+                                    DIRECT_A2D_ELEM(meta, metadata_offset, METADATA_CTF_DEFOCUS_ANGLE),
+                                    DIRECT_A2D_ELEM(meta, metadata_offset, METADATA_CTF_BFACTOR),
+                                    DIRECT_A2D_ELEM(meta, metadata_offset, METADATA_CTF_KFACTOR),
+                                    DIRECT_A2D_ELEM(meta, metadata_offset, METADATA_CTF_PHASE_SHIFT),
                                     -1.);
 
                         ctf.getFftwImage(Fctf, image_full_size[optics_group], image_full_size[optics_group],my_pixel_size,
@@ -9616,9 +9820,9 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
                     MultidimArray<Complex > F1, F2;
                     Matrix2D<RFLOAT> A1, A2;
 
-                    RFLOAT rot1 = DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_ROT);
-                    RFLOAT tilt1 = DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_TILT);
-                    RFLOAT psi1 = DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_PSI);
+                    RFLOAT rot1 = DIRECT_A2D_ELEM(meta, metadata_offset, METADATA_ROT);
+                    RFLOAT tilt1 = DIRECT_A2D_ELEM(meta, metadata_offset, METADATA_TILT);
+                    RFLOAT psi1 = DIRECT_A2D_ELEM(meta, metadata_offset, METADATA_PSI);
                     RFLOAT xoff1 = 0.;
                     RFLOAT yoff1 = 0.;
                     RFLOAT zoff1 = 0.;
@@ -9790,7 +9994,7 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
             acc_trans_class += acc_trans_p[h1_ip];
             mymodel.orientability_contrib[iclass] += orient_p[h1_ip];
         }
-        progress_bar(nr_particles*(iclass+1));
+        if (!quiet) progress_bar(nr_particles*(iclass+1));
 
         mymodel.acc_rot[iclass]   = acc_rot_class / (RFLOAT)nr_particles;
         mymodel.acc_trans[iclass] = acc_trans_class / (RFLOAT)nr_particles;
@@ -9814,20 +10018,9 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
         //		<< 8 * PI * PI * mymodel.pixel_size * mymodel.pixel_size * acc_trans_class * acc_trans_class << std::endl;
 
     } // end loop iclass
-    progress_bar(nr_particles * mymodel.nr_classes * mymodel.nr_bodies);
+    if (!quiet) progress_bar(nr_particles * mymodel.nr_classes * mymodel.nr_bodies);
 
-
-
-    std::cout << " Auto-refine: Estimated accuracy angles= " << acc_rot<< " degrees; offsets= " << acc_trans << " Angstroms" << std::endl;
-    // Warn for inflated resolution estimates
-    if (acc_rot > 10. && do_auto_refine)
-    {
-        std::cout << " Auto-refine: WARNING: Iter = " << iter << " The angular accuracy is worse than 10 degrees, so basically you cannot align your particles (yet)!" << std::endl;
-        std::cout << " Auto-refine: WARNING: You probably need not worry if the accuracy improves during the next few iterations." << std::endl;
-        std::cout << " Auto-refine: WARNING: However, if the problem persists it may lead to spurious FSC curves, so be wary of inflated resolution estimates..." << std::endl;
-        std::cout << " Auto-refine: WARNING: Sometimes it is better to tune resolution yourself by adjusting T in a 3D-classification with a single class." << std::endl;
-    }
-
+    if (!quiet) i59PrintAccuracySummary();
 }
 
 void MlOptimiser::updateAngularSampling(bool myverb)
@@ -9835,6 +10028,7 @@ void MlOptimiser::updateAngularSampling(bool myverb)
 
     if ( mymodel.nr_classes > 1 && allow_coarser_samplings)
     {
+        if (i59_acc_pending) REPORT_ERROR("BUG (testbed I59): the accuracy estimate was deferred, but updateAngularSampling needs it");
 
         // A. Coarser rotational sampling
         // Stay a bit on the safe side: 80% of estimated accuracy
@@ -9994,6 +10188,7 @@ void MlOptimiser::updateAngularSampling(bool myverb)
         // If it is already below, nothing will change and eventually nr_iter_wo_resol_gain or nr_iter_wo_large_hidden_variable_changes will go above MAX_NR_ITER_WO_RESOL_GAIN
         if (do_proceed_resolution && do_proceed_hidden_variables || grad_suspended_local_searches_iter >= 0)
         {
+            if (i59_acc_pending) REPORT_ERROR("BUG (testbed I59): the accuracy estimate was deferred, but updateAngularSampling needs it");
 
             bool all_bodies_are_done = false;
             // For multi-body refinement: switch off those bodies that don't have high enough angular accuracy

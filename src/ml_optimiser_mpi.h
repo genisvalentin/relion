@@ -20,6 +20,8 @@
 
 #ifndef ML_OPTIMISER_MPI_H_
 #define ML_OPTIMISER_MPI_H_
+#include <thread>
+#include <exception>
 #include "src/mpi.h"
 #include "src/ml_optimiser.h"
 
@@ -134,6 +136,21 @@ public:
      * MPI aware verison of MlOptimiser::calculateExpectedAngularErrors
      */
 	void calculateExpectedAngularErrors(long int my_first_part_id, long int my_last_part_id);
+
+	/** testbed I59: deferred accuracy estimate. Same metadata transfer as calculateExpectedAngularErrors(); the first
+	 *  follower computes it on a background thread while the particle loop runs (only when the sampling update of this
+	 *  iteration provably does not read it); i59FinishDeferredAngularErrors() joins and broadcasts as before.
+	 */
+	void i59StartDeferredAngularErrors(long int my_first_part_id, long int my_last_part_id);
+	void i59FinishDeferredAngularErrors();
+	std::thread i59_acc_thread;
+	std::exception_ptr i59_acc_error;
+	MultidimArray<RFLOAT> i59_acc_meta;
+	std::string i59_acc_fn_ctf;
+	int i59_acc_check = 0;
+	RFLOAT i59_chk_acc_rot = 0., i59_chk_acc_trans = 0.;
+	std::vector<RFLOAT> i59_chk_model_rot, i59_chk_model_trans;
+	std::vector<MultidimArray<RFLOAT> > i59_chk_orient;
 
     /** Do the real work
      * Expectation is split in image subsets over all nodes, each reconstruction is done on a separate node

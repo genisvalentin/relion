@@ -1144,6 +1144,32 @@ static void h10WaitTurn(int src)
 	}
 }
 
+// H11-S1: the leader waits for job requests without spinning. A blocking MPI_Recv busy-polls one CPU for the whole
+// E-step (Open MPI's default progress loop), and that CPU counts against the container quota the followers' worker
+// threads need at high --j (FIX-BG-L3: about 5 job requests per follower and iteration, so polling every ~100 us
+// costs nothing measurable). RELION_H11_LEADER_SLEEP=0 restores the blocking receive.
+static bool h11LeaderSleep()
+{
+	static const bool on = !(getenv("RELION_H11_LEADER_SLEEP") != NULL && getenv("RELION_H11_LEADER_SLEEP")[0] == '0');
+	return on;
+}
+static void h11SleepyRecv(void *buf, int count, MPI_Datatype type, int source, int tag, MPI_Status &status)
+{
+	MPI_Request rq;
+	int rc = MPI_Irecv(buf, count, type, source, tag, MPI_COMM_WORLD, &rq);
+	if (rc != MPI_SUCCESS)
+		REPORT_ERROR("H11: MPI_Irecv failed");
+	int done = 0;
+	for (int k = 0; ; k++)
+	{
+		MPI_Test(&rq, &done, &status);
+		if (done)
+			break;
+		if (k >= 32)
+			usleep(100);
+	}
+}
+
 static void h10PassTurn(int dst)
 {
 	int tok = 1;
@@ -1633,7 +1659,10 @@ void MlOptimiserMpi::expectation()
 				icheck++;
 
 				// Receive a job request from a follower
-				node->relion_MPI_Recv(MULTIDIM_ARRAY(first_last_nr_images), MULTIDIM_SIZE(first_last_nr_images), MPI_LONG, MPI_ANY_SOURCE, MPITAG_JOB_REQUEST, MPI_COMM_WORLD, status);
+				if (h11LeaderSleep())
+					h11SleepyRecv(MULTIDIM_ARRAY(first_last_nr_images), (int) MULTIDIM_SIZE(first_last_nr_images), MPI_LONG, MPI_ANY_SOURCE, MPITAG_JOB_REQUEST, status);
+				else
+					node->relion_MPI_Recv(MULTIDIM_ARRAY(first_last_nr_images), MULTIDIM_SIZE(first_last_nr_images), MPI_LONG, MPI_ANY_SOURCE, MPITAG_JOB_REQUEST, MPI_COMM_WORLD, status);
 				// Which follower sent this request?
 				int this_follower = status.MPI_SOURCE;
 

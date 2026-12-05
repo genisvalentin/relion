@@ -38,8 +38,43 @@ inline void park(cudaStream_t s)
 
 inline Fiber *current() { return tl_fiber; }
 
+// Stream synchronisation. In a fiber: the group's shared round, after which all work queued so far on the worker's
+// stream (and on s) has completed; the real call is not made, because a new round may already have gated the
+// stream (RELION_H7_GATE). Otherwise: cudaStreamSynchronize.
+inline cudaError_t streamSync(cudaStream_t s)
+{
+	Fiber *f = tl_fiber;
+	if (f != nullptr)
+	{
+		parkSlow(f, s);
+		return cudaSuccess;
+	}
+	return cudaStreamSynchronize(s);
+}
+
 // Fiber mode only: device-to-host copy of n bytes with blocking semantics, shared round trip.
 cudaError_t d2hDeferred(Fiber *f, void *h, const void *d, size_t n, cudaStream_t s);
+
+// Fiber mode only: a pinned staging buffer of n bytes for a host-to-device copy on the worker's per-thread stream,
+// valid until the next group synchronisation (when every copy queued before it has completed).
+void *h2dStage(Fiber *f, size_t n);
+
+// Host-to-device copy: in a fiber, through the fiber's pinned staging arena (asynchronous, never waits for the
+// driver's pageable staging); otherwise a plain cudaMemcpyAsync.
+inline cudaError_t h2dAsync(void *d, const void *h, size_t n, cudaStream_t s)
+{
+	Fiber *f = tl_fiber;
+	if (f != nullptr && n > 0 && (s == 0 || s == cudaStreamPerThread))
+	{
+		void *p = h2dStage(f, n);
+		if (p != nullptr)
+		{
+			__builtin_memcpy(p, h, n);
+			return cudaMemcpyAsync(d, p, n, cudaMemcpyHostToDevice, s);
+		}
+	}
+	return cudaMemcpyAsync(d, h, n, cudaMemcpyHostToDevice, s);
+}
 
 // Fiber-local instance of a thread_local object that lives across park points (one per fiber, keyed by the
 // thread_local object's address; destroyed with the group). Outside a fiber: the thread_local object itself.

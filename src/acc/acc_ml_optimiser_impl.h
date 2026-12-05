@@ -20,10 +20,12 @@ using deviceStream_t = virtualSYCL*;
 // H7-S8: thread_local scratch that lives across a blocking point is per fiber in a lockstep group
 #define H8_LOCAL(x) h8::local(x)
 #define H8_PARK(s) h8::park(s)
+#define H8_SYNC(s) h8::streamSync(s)
 #else
 #define I56_PREP_STREAM(mlo) 0
 #define H8_LOCAL(x) (x)
 #define H8_PARK(s)
+#define H8_SYNC(s) cudaStreamSynchronize(s)
 #endif
 // ----------------------------------------------------------------------------
 // -------------------- getFourierTransformsAndCtfs ---------------------------
@@ -1099,12 +1101,10 @@ inline void getFourierTransformsAndCtfsStaged(long int part_id,
 #ifdef _CUDA_ENABLED
 	if (accMLO->prepStream != cudaStreamPerThread)
 	{
-		H8_PARK(cudaStreamPerThread);   // H7-S8
-		HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
+		HANDLE_ERROR(H8_SYNC(cudaStreamPerThread));   // H7-S8
 		AccPtrFactory prepFactory(accMLO->allocator, accMLO->prepStream);
 		getFourierTransformsAndCtfs<MlClass>(part_id, op, sp, baseMLO, accMLO, prepFactory, ibody);
-		H8_PARK(accMLO->prepStream);   // H7-S8
-		HANDLE_ERROR(cudaStreamSynchronize(accMLO->prepStream));
+		HANDLE_ERROR(H8_SYNC(accMLO->prepStream));   // H7-S8
 		return;
 	}
 #endif
@@ -2226,7 +2226,7 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
 #ifdef _HIP_ENABLED
         DEBUG_HANDLE_ERROR(hipStreamSynchronize(hipStreamPerThread));
 #else
-        DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
+        DEBUG_HANDLE_ERROR(H8_SYNC(cudaStreamPerThread));   // H7-S8
 #endif
 
         // This gives the non-reproducible results with oversampling==0 and do_firstiter_cc....
@@ -2239,10 +2239,10 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
         DEBUG_HANDLE_ERROR(cudaMemsetAsync(~(PassWeights.weights), 0.f, PassWeights.weights.getSize()*sizeof(XFLOAT),0));
 
         XFLOAT unity=1;
-        DEBUG_HANDLE_ERROR(cudaMemcpyAsync( &(PassWeights.weights(min_pair.first) ), &unity, sizeof(XFLOAT), cudaMemcpyHostToDevice, 0));
+        DEBUG_HANDLE_ERROR(h8::h2dAsync( &(PassWeights.weights(min_pair.first) ), &unity, sizeof(XFLOAT), 0));   // H7-S8
 
         PassWeights.weights.cpToHost();
-        DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
+        DEBUG_HANDLE_ERROR(H8_SYNC(cudaStreamPerThread));   // H7-S8
 #elif _HIP_ENABLED
         DEBUG_HANDLE_ERROR(hipMemsetAsync(~(PassWeights.weights), 0.f, PassWeights.weights.getSize()*sizeof(XFLOAT),0));
 
@@ -2497,7 +2497,7 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
                     SigFinalResult sig;
                     DEBUG_HANDLE_ERROR(h7s7::d2h(&sig, sig_d, sizeof(SigFinalResult), stream));   // H7-S7: pinned staging
                     Mcoarse_significant.cpToHost();
-                    DEBUG_HANDLE_ERROR(cudaStreamSynchronize(stream));
+                    DEBUG_HANDLE_ERROR(H8_SYNC(stream));   // H7-S8
 
                     op.sum_weight = sig.sum_w;
                     long int my_nr_significant_coarse_samples = (long int) sig.nsig;
@@ -2590,7 +2590,7 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
 #elif _CUDA_ENABLED
                 arrayOverThreshold<XFLOAT>(unsorted_ipart, Mcoarse_significant, significant_weight);
                 Mcoarse_significant.cpToHost();
-                DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
+                DEBUG_HANDLE_ERROR(H8_SYNC(cudaStreamPerThread));   // H7-S8
 #elif defined(_SYCL_ENABLED) && defined(USE_ONEDPL)
 				unsorted_ipart.cpToHost();
 				unsorted_ipart.streamSync();
@@ -2759,8 +2759,7 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
 #ifdef _HIP_ENABLED
             DEBUG_HANDLE_ERROR(hipStreamSynchronize(hipStreamPerThread));
 #elif _CUDA_ENABLED
-            H8_PARK(cudaStreamPerThread);   // H7-S8
-            DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
+            DEBUG_HANDLE_ERROR(H8_SYNC(cudaStreamPerThread));   // H7-S8
 #elif defined(_SYCL_ENABLED) && defined(USE_ONEDPL)
 			devAcc->waitAll();
 #endif
@@ -2793,7 +2792,7 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
                         0LL, sig_d, stream);
                 SigFinalResult sig;
                 DEBUG_HANDLE_ERROR(h7s7::d2h(&sig, sig_d, sizeof(SigFinalResult), stream));   // H7-S7: pinned staging
-                DEBUG_HANDLE_ERROR(cudaStreamSynchronize(stream));
+                DEBUG_HANDLE_ERROR(H8_SYNC(stream));   // H7-S8
                 op.sum_weight = sig.sum_w;
 
                 if (op.sum_weight==0)
@@ -3162,8 +3161,7 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 #ifdef _HIP_ENABLED
     DEBUG_HANDLE_ERROR(hipStreamSynchronize(hipStreamPerThread));
 #else
-    H8_PARK(cudaStreamPerThread);   // H7-S8
-    DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
+    DEBUG_HANDLE_ERROR(H8_SYNC(cudaStreamPerThread));   // H7-S8
 #endif
     int iorient = 0;
     partial_pos=0;
@@ -3808,13 +3806,13 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 				DEBUG_HANDLE_ERROR(cudaMemcpyAsync(&(~wdiff2s)[wdiff2s_md2], &(accMLO->devScalars->min_diff2), sizeof(double),
 						cudaMemcpyDeviceToDevice, cudaStreamPerThread));
 				wdiff2s.cpToHost();
-				DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
+				DEBUG_HANDLE_ERROR(H8_SYNC(cudaStreamPerThread));   // H7-S8
 				std::memcpy(&op.min_diff2, &wdiff2s[wdiff2s_md2], sizeof(double));
 			}
 			else
 			{
 			wdiff2s.cpToHost();
-			DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
+			DEBUG_HANDLE_ERROR(H8_SYNC(cudaStreamPerThread));   // H7-S8
 			// Q5-4: fetch device-resident min_diff2 for the dLL computation below
 			DEBUG_HANDLE_ERROR(h7s7::d2h(&op.min_diff2, &(accMLO->devScalars->min_diff2), sizeof(double), cudaStreamPerThread));   // H7-S7
 			}

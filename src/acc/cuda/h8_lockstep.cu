@@ -7,6 +7,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <chrono>
+#include <mutex>
+#include <thread>
+#include <cuda.h>
 
 #define H8_CK(x) do { cudaError_t h8_e_ = (x); if (h8_e_ != cudaSuccess) { \
 	std::fprintf(stderr, "H8 CUDA error %s at %s:%d\n", cudaGetErrorString(h8_e_), __FILE__, __LINE__); std::abort(); } } while (0)
@@ -32,6 +36,109 @@ int collectivesOn()
 	return c;
 }
 
+// ---- gate: cuStreamWaitValue32 through the runtime's driver entry point (no link dependency on libcuda) ----
+typedef CUresult (*WaitValue32Fn)(CUstream, CUdeviceptr, cuuint32_t, unsigned int);
+static WaitValue32Fn waitValue32()
+{
+	static WaitValue32Fn fn = [] {
+		void *p = nullptr;
+		cudaDriverEntryPointQueryResult q;
+		if (cudaGetDriverEntryPoint("cuStreamWaitValue32", &p, cudaEnableDefault, &q) != cudaSuccess ||
+				q != cudaDriverEntryPointSuccess)
+		{
+			cudaGetLastError();
+			return (WaitValue32Fn) nullptr;
+		}
+		return (WaitValue32Fn) p;
+	}();
+	return fn;
+}
+
+static int gateMode()
+{
+	static const int g = [] {
+		const char *e = std::getenv("RELION_H7_GATE");
+		return (e != nullptr && *e) ? std::atoi(e) : 0;
+	}();
+	return g;
+}
+
+static long long nowNs()
+{
+	return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Watchdog: a gate armed for longer than RELION_H7_GATE_MS (default 50 ms) is released and counted. A round takes
+// about a millisecond, so this only fires when a fiber blocks inside a round on a call that is not a park point
+// (it would otherwise wait for the gated stream forever); the run stays correct and the count names the problem.
+namespace {
+std::mutex g_gm;
+std::vector<Group::Gate *> g_gates;
+void watchdogMain()
+{
+	const char *e = std::getenv("RELION_H7_GATE_MS");
+	const long long lim = (long long) ((e != nullptr && *e) ? std::atof(e) : 50.0) * 1000000LL;
+	for (;;)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		std::lock_guard<std::mutex> l(g_gm);
+		const long long t = nowNs();
+		for (Group::Gate *g : g_gates)
+			if (g->armed.load() && t - g->armedAt.load() > lim)
+			{
+				*g->h = g->target;
+				__sync_synchronize();
+				g->armed = false;
+				stats().gateRescues++;
+				std::fprintf(stderr, "H8 GATE WATCHDOG: released a gate armed for %.1f ms (blocking call inside a round)\n",
+						(t - g->armedAt.load()) / 1e6);
+			}
+	}
+}
+void registerGate(Group::Gate *g)
+{
+	static std::once_flag once;
+	std::call_once(once, [] { std::thread(watchdogMain).detach(); });
+	std::lock_guard<std::mutex> l(g_gm);
+	g_gates.push_back(g);
+}
+void unregisterGate(Group::Gate *g)
+{
+	std::lock_guard<std::mutex> l(g_gm);
+	g_gates.erase(std::remove(g_gates.begin(), g_gates.end(), g), g_gates.end());
+}
+}
+
+void Group::arm()
+{
+	if (!gateOn || gate.armed.load())
+		return;
+	gate.target++;
+	gate.armedAt = nowNs();
+	gate.armed = true;
+	CUresult r = waitValue32()((CUstream) cudaStreamPerThread, (CUdeviceptr) gate.d, gate.target, CU_STREAM_WAIT_VALUE_GEQ);
+	if (r != CUDA_SUCCESS)
+	{
+		std::fprintf(stderr, "H8: cuStreamWaitValue32 failed (%d); gating off\n", (int) r);
+		gate.armed = false;
+		gateOn = false;
+		return;
+	}
+	stats().gates++;
+}
+
+void Group::release()
+{
+	if (!gate.armed.load())
+		return;
+	{
+		std::lock_guard<std::mutex> l(g_gm);   // no race with the watchdog
+		*gate.h = gate.target;
+		__sync_synchronize();
+		gate.armed = false;
+	}
+}
+
 static size_t stackBytes()
 {
 	static const size_t s = [] {
@@ -55,13 +162,15 @@ struct StatsPrinter
 		const double p = std::max(1.0, (double) g_stats.particles);
 		std::fprintf(stderr, "H8_STATS B=%d groups=%llu jobs=%llu waves=%llu particles=%llu rounds=%llu (%.2f/particle) "
 				"parks=%llu (%.2f/particle) d2h=%llu syncs=%llu (%.2f/particle) resumes=%llu collectives=%llu "
-				"(%.2f members each, %.2f/particle)\n",
+				"(%.2f members each, %.2f/particle) h2d_staged=%llu (%.1f MB/particle) gates=%llu rescues=%llu\n",
 				groupSize(), (unsigned long long) g_stats.groups, (unsigned long long) g_stats.jobs,
 				(unsigned long long) g_stats.waves, (unsigned long long) g_stats.particles,
 				(unsigned long long) g_stats.rounds, g_stats.rounds / p, (unsigned long long) g_stats.parks,
 				g_stats.parks / p, (unsigned long long) g_stats.d2h, (unsigned long long) g_stats.syncs,
 				g_stats.syncs / p, (unsigned long long) g_stats.resumes, (unsigned long long) g_stats.collectives,
-				(double) g_stats.collMembers / std::max(1.0, (double) g_stats.collectives), g_stats.collectives / p);
+				(double) g_stats.collMembers / std::max(1.0, (double) g_stats.collectives), g_stats.collectives / p,
+				(unsigned long long) g_stats.h2dStaged, g_stats.h2dBytes / p / 1e6, (unsigned long long) g_stats.gates,
+				(unsigned long long) g_stats.gateRescues);
 	}
 };
 static StatsPrinter g_printer;   // defined after g_stats in this file: destroyed before it
@@ -100,6 +209,33 @@ cudaError_t d2hDeferred(Fiber *f, void *h, const void *d, size_t n, cudaStream_t
 	f->group->park(f, s);
 	std::memcpy(h, f->slot, n);
 	return cudaSuccess;
+}
+
+void *h2dStage(Fiber *f, size_t n)
+{
+	const size_t a = (n + 255) & ~(size_t) 255;
+	while (f->h2dChunk < f->h2d.size() && f->h2dOff + a > f->h2d[f->h2dChunk].cap)
+	{
+		f->h2dChunk++;
+		f->h2dOff = 0;
+	}
+	if (f->h2dChunk == f->h2d.size())
+	{
+		Fiber::Chunk c;
+		c.cap = std::max(a, (size_t) 4 << 20);
+		if (cudaHostAlloc((void **) &c.p, c.cap, cudaHostAllocPortable) != cudaSuccess)
+		{
+			cudaGetLastError();
+			return nullptr;   // caller falls back to the pageable copy
+		}
+		f->h2d.push_back(c);
+		f->h2dOff = 0;
+	}
+	void *p = f->h2d[f->h2dChunk].p + f->h2dOff;
+	f->h2dOff += a;
+	stats().h2dStaged++;
+	stats().h2dBytes += n;
+	return p;
 }
 
 bool collectiveSlow(Fiber *f, const Site *site, const void *args)
@@ -143,6 +279,20 @@ Group::Group(const std::vector<void *> &states, FreeState fs) :
 	n((int) states.size()), f(new Fiber[states.size()]), freeState(fs)
 {
 	stats().groups++;
+	if (gateMode() > 0 && waitValue32() != nullptr)
+	{
+		unsigned *h = nullptr;
+		if (cudaHostAlloc((void **) &h, 64, cudaHostAllocMapped | cudaHostAllocPortable) == cudaSuccess &&
+				cudaHostGetDevicePointer(&gate.d, h, 0) == cudaSuccess)
+		{
+			*h = 0;
+			gate.h = h;
+			gateOn = true;
+			registerGate(&gate);
+		}
+		else
+			cudaGetLastError();
+	}
 	const size_t page = (size_t) sysconf(_SC_PAGESIZE);
 	for (int i = 0; i < n; i++)
 	{
@@ -173,6 +323,12 @@ Group::Group(const std::vector<void *> &states, FreeState fs) :
 
 Group::~Group()
 {
+	release();
+	if (gate.h != nullptr)
+	{
+		unregisterGate(&gate);
+		cudaFreeHost((void *) gate.h);
+	}
 	// Every fiber is suspended at the end of its entry loop (DONE): no live objects on its stack.
 	for (int i = 0; i < n; i++)
 	{
@@ -182,6 +338,9 @@ Group::~Group()
 		x.fls.clear();
 		if (x.slot != nullptr)
 			cudaFreeHost(x.slot);
+		for (Fiber::Chunk &c : x.h2d)
+			cudaFreeHost(c.p);
+		x.h2d.clear();
 		if (x.stack != nullptr)
 			munmap(x.stack, x.stackBytes);
 		if (i > 0 && freeState != nullptr && x.userState != nullptr)
@@ -243,6 +402,7 @@ int Group::flushCollectives()
 // fibers submit), each once.
 void Group::syncRound()
 {
+	release();
 	roundStreams.clear();
 	roundStreams.push_back(cudaStreamPerThread);
 	for (int i = 0; i < n; i++)
@@ -258,6 +418,12 @@ void Group::syncRound()
 	{
 		H8_CK(cudaStreamSynchronize(s));
 		stats().syncs++;
+	}
+	// every copy queued on the per-thread stream so far has completed: the staging arenas can be reused
+	for (int i = 0; i < n; i++)
+	{
+		f[i].h2dChunk = 0;
+		f[i].h2dOff = 0;
 	}
 }
 
@@ -286,6 +452,7 @@ void Group::run(Next next, Body b, void *ctx)
 		while (active > 0)
 		{
 			int parked = 0;
+			arm();   // gate the round (no-op if armed or off)
 			for (int i = 0; i < n; i++)
 			{
 				Fiber &x = f[i];
@@ -321,6 +488,7 @@ void Group::run(Next next, Body b, void *ctx)
 						f[i].state = Fiber::READY;
 			}
 		}
+		release();   // nothing may stay gated outside a wave
 		for (int i = 0; i < n; i++)
 			f[i].state = Fiber::IDLE;
 		if (first)

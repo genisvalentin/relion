@@ -1,5 +1,6 @@
 #ifndef CUDA_SHORTCUTS_CUH_
 #define CUDA_SHORTCUTS_CUH_
+#include "src/acc/cuda/h8_lockstep.h"
 
 namespace CudaShortcuts
 {
@@ -29,7 +30,7 @@ template< typename T>
 static inline
 void cpyHostToDevice( T *h_ptr, T *d_ptr, size_t size, cudaStream_t stream)
 {
-	DEBUG_HANDLE_ERROR(cudaMemcpyAsync( d_ptr, h_ptr, size * sizeof(T), cudaMemcpyHostToDevice, stream));
+	DEBUG_HANDLE_ERROR(h8::h2dAsync( d_ptr, h_ptr, size * sizeof(T), stream));   // H7-S8: pinned staging in a fiber
 };
 
 template< typename T>
@@ -69,3 +70,4 @@ void memInit( T *ptr, T value, size_t size, cudaStream_t &stream)
 
 }
 #endif //CUDA_SHORTCUTS_CUH_
+

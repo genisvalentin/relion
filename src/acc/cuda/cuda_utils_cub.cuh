@@ -355,7 +355,7 @@ if (in.getAllocator() == NULL)
 	DEBUG_HANDLE_ERROR(cub::DeviceSelect::If(alloc->getPtr(), temp_storage_size, ~in, ~out, ~num_selected_out, in.getSize(), select_op, stream));
 
 	num_selected_out.cpToHost();
-	DEBUG_HANDLE_ERROR(cudaStreamSynchronize(stream));
+	DEBUG_HANDLE_ERROR(h8::streamSync(stream));   // H7-S8
 
 	in.getAllocator()->free(alloc);
 	return num_selected_out[0];

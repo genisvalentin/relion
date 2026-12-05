@@ -23,6 +23,9 @@ struct Fiber
 	cudaStream_t parkStream = 0;
 	void *slot = nullptr;       // pinned slot for the deferred device-to-host copy
 	size_t slotCap = 0;
+	struct Chunk { char *p; size_t cap; };
+	std::vector<Chunk> h2d;    // pinned host-to-device staging arena, reset at every group synchronisation
+	size_t h2dChunk = 0, h2dOff = 0;
 	struct Fls { const void *key; void *p; void (*del)(void *); };
 	std::vector<Fls> fls;
 	std::exception_ptr exc;
@@ -31,7 +34,7 @@ struct Fiber
 struct Stats
 {
 	std::atomic<unsigned long long> groups{0}, jobs{0}, waves{0}, particles{0}, rounds{0}, parks{0}, d2h{0},
-		syncs{0}, resumes{0}, collectives{0}, collMembers{0};
+		syncs{0}, resumes{0}, collectives{0}, collMembers{0}, h2dStaged{0}, h2dBytes{0}, gates{0}, gateRescues{0};
 };
 Stats &stats();
 
@@ -59,8 +62,23 @@ public:
 	// fiber entry (internal)
 	static void entry(unsigned lo, unsigned hi);
 
+	// H7-S8 gate (RELION_H7_GATE=1): the worker's stream waits on a host-written flag while the fibers of a round
+	// queue their work, so the GPU receives each round as one burst instead of a trickle of small submissions.
+	struct Gate
+	{
+		volatile unsigned *h = nullptr;   // mapped pinned flag
+		void *d = nullptr;                // its device address
+		unsigned target = 0;              // value the armed wait needs
+		std::atomic<bool> armed{false};
+		std::atomic<long long> armedAt{0};  // steady-clock ns
+	};
+
 private:
 	void syncRound();
+	void arm();
+	void release();
+	Gate gate;
+	bool gateOn = false;
 	int flushCollectives();   // launches every pending collective; returns the number of fibers released
 
 	struct Pending { const Site *site; std::vector<char> args; std::vector<int> fibers; };

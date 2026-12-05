@@ -49,7 +49,7 @@ template< typename T>
 static inline
 void cudaCpyHostToDevice( T *h_ptr, T *d_ptr, size_t size, cudaStream_t &stream)
 {
-	DEBUG_HANDLE_ERROR(cudaMemcpyAsync( d_ptr, h_ptr, size * sizeof(T), cudaMemcpyHostToDevice, stream));
+	DEBUG_HANDLE_ERROR(h8::h2dAsync( d_ptr, h_ptr, size * sizeof(T), stream));   // H7-S8: pinned staging in a fiber
 };
 
 template< typename T>

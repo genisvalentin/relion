@@ -38,6 +38,7 @@
 #endif
 
 #include "src/acc/utilities.h"
+#include "src/acc/cuda/h8_group.h"
 
 // H7-S8 diagnostic (RELION_H7_GPUPAD_US=N, default 0 = off): after every local-search particle, enqueue a kernel that
 // occupies every SM for about N us on the per-thread stream (no host wait). Measures how much the particle loop's
@@ -329,6 +330,17 @@ void MlOptimiserCuda::doThreadExpectationSomeParticles(int thread_id)
 	//put mweight allocation here
 	size_t first_ipart = 0, last_ipart = 0;
 
+	// H7-S8: lockstep fiber group (B particles per worker share every host-device round trip)
+	if (h8Wanted())
+	{
+		h8RunJob(thread_id);
+#ifdef TIMING
+		if (thread_id == 0)
+			baseMLO->timer.toc(baseMLO->TIMING_ESP_THR);
+#endif
+		return;
+	}
+
 	while (baseMLO->exp_ipart_ThreadTaskDistributor->getTasks(first_ipart, last_ipart))
 	{
 		CTIC(timer,"oneTask");
@@ -373,3 +385,93 @@ void MlOptimiserCuda::doThreadExpectationSomeParticles(int thread_id)
 #endif
 }
 
+
+
+// ---------------------------------------------------------------------------------------------------------------
+// H7-S8 lockstep fiber groups (vault Issues/H7.md "H7-S8"; runtime in h8_group.h / h8_lockstep.cu)
+
+bool MlOptimiserCuda::h8Wanted() const
+{
+	if (h8::groupSize() < 2)
+		return false;
+	// Local-search iterations only; global iterations keep the A2 block path.
+	const MlOptimiser *b = baseMLO;
+	return b->mymodel.orientational_prior_mode == PRIOR_ROTTILT_PSI && b->mymodel.nr_bodies == 1 &&
+			!b->mydata.is_tomo && !b->do_skip_align && !b->do_skip_rotate;
+}
+
+void MlOptimiserCuda::h8ReleaseGroup()
+{
+	if (h8group != NULL)
+	{
+		delete (h8::Group *) h8group;   // deletes the other fibers' instances
+		h8group = NULL;
+	}
+}
+
+namespace {
+struct H8Job
+{
+	MlOptimiser *mlo;
+	int thread_id, nthr;
+	size_t first, last, next;
+	bool have;
+};
+
+bool h8Next(void *c, long *task)
+{
+	H8Job *j = (H8Job *) c;
+	if (!j->have || j->next > j->last)
+	{
+		size_t first = 0, last = 0;
+		if (!j->mlo->exp_ipart_ThreadTaskDistributor->getTasks(first, last))
+		{
+			j->have = false;
+			return false;
+		}
+		j->first = first;
+		j->last = last;
+		j->next = first;
+		j->have = true;
+	}
+	*task = (long) j->next++;
+	return true;
+}
+
+void h8Body(void *c, void *state, int fid, long task)
+{
+	H8Job *j = (H8Job *) c;
+	MlOptimiserCuda *o = (MlOptimiserCuda *) state;
+	// thread_id only selects the thread that feeds RELION's TIMING tables: keep it for fiber 0
+	const int tid = (fid == 0) ? j->thread_id : j->thread_id + j->nthr * fid;
+	AccPtrFactory ptrFactory(o->allocator, cudaStreamPerThread);
+	accDoExpectationOneParticle<MlOptimiserCuda>(o, j->mlo->exp_my_first_part_id + task, tid, ptrFactory);
+}
+
+void h8FreeState(void *s)
+{
+	delete (MlOptimiserCuda *) s;
+}
+}
+
+void MlOptimiserCuda::h8RunJob(int thread_id)
+{
+	const int B = h8::groupSize();
+	if (h8group == NULL)
+	{
+		static std::atomic<bool> announced(false);
+		if (!announced.exchange(true))
+			std::fprintf(stderr, "H7-S8: RELION_H7_LOCKSTEP=%d, lockstep groups of %d particles per worker in local-search iterations\n", B, B);
+		std::vector<void *> states(B);
+		states[0] = (void *) this;
+		for (int i = 1; i < B; i++)
+		{
+			MlOptimiserCuda *o = new MlOptimiserCuda(baseMLO, bundle, "h8fiber");
+			o->resetData();
+			states[i] = (void *) o;
+		}
+		h8group = new h8::Group(states, &h8FreeState);
+	}
+	H8Job job{baseMLO, thread_id, baseMLO->nr_threads, 0, 0, 0, false};
+	((h8::Group *) h8group)->run(&h8Next, &h8Body, &job);
+}

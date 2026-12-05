@@ -6,6 +6,7 @@
 #include <curand.h>
 #include "src/acc/cuda/cuda_settings.h"
 #include "src/acc/cuda/custom_allocator.cuh"
+#include "src/acc/cuda/h8_lockstep.h"
 #endif
 
 
@@ -55,6 +56,11 @@ template< typename T>
 static inline
 void cudaCpyDeviceToHost( T *d_ptr, T *h_ptr, size_t size)
 {
+	if (h8::Fiber *f = h8::current())   // H7-S8: shared round trip in a lockstep group
+	{
+		DEBUG_HANDLE_ERROR(h8::d2hDeferred(f, h_ptr, d_ptr, size * sizeof(T), cudaStreamPerThread));
+		return;
+	}
 	DEBUG_HANDLE_ERROR(cudaMemcpy( h_ptr, d_ptr, size * sizeof(T), cudaMemcpyDeviceToHost));
 };
 
@@ -97,6 +103,8 @@ static inline cudaError_t d2h(void *h, const void *d, size_t n, cudaStream_t str
 {
 	if (n == 0)
 		return cudaSuccess;
+	if (h8::Fiber *f = h8::current())   // H7-S8: deferred into the fiber's pinned slot, one sync for the group
+		return h8::d2hDeferred(f, h, d, n, stream);
 	if (n <= ((size_t)4 << 20) && pinnedD2HOn())
 	{
 		void *s = d2hStaging(n);

@@ -17,8 +17,13 @@ using deviceStream_t = virtualSYCL*;
 // op of the stage; otherwise their init/reductions race with the stage's kernels on the prep stream.
 #ifdef _CUDA_ENABLED
 #define I56_PREP_STREAM(mlo) (((mlo)->prepStream == cudaStreamPerThread) ? (cudaStream_t)0 : (mlo)->prepStream)
+// H7-S8: thread_local scratch that lives across a blocking point is per fiber in a lockstep group
+#define H8_LOCAL(x) h8::local(x)
+#define H8_PARK(s) h8::park(s)
 #else
 #define I56_PREP_STREAM(mlo) 0
+#define H8_LOCAL(x) (x)
+#define H8_PARK(s)
 #endif
 // ----------------------------------------------------------------------------
 // -------------------- getFourierTransformsAndCtfs ---------------------------
@@ -1094,9 +1099,11 @@ inline void getFourierTransformsAndCtfsStaged(long int part_id,
 #ifdef _CUDA_ENABLED
 	if (accMLO->prepStream != cudaStreamPerThread)
 	{
+		H8_PARK(cudaStreamPerThread);   // H7-S8
 		HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
 		AccPtrFactory prepFactory(accMLO->allocator, accMLO->prepStream);
 		getFourierTransformsAndCtfs<MlClass>(part_id, op, sp, baseMLO, accMLO, prepFactory, ibody);
+		H8_PARK(accMLO->prepStream);   // H7-S8
 		HANDLE_ERROR(cudaStreamSynchronize(accMLO->prepStream));
 		return;
 	}
@@ -2752,6 +2759,7 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
 #ifdef _HIP_ENABLED
             DEBUG_HANDLE_ERROR(hipStreamSynchronize(hipStreamPerThread));
 #elif _CUDA_ENABLED
+            H8_PARK(cudaStreamPerThread);   // H7-S8
             DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
 #elif defined(_SYCL_ENABLED) && defined(USE_ONEDPL)
 			devAcc->waitAll();
@@ -2925,9 +2933,12 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 	// scratch row per class/body plus the list of touched directions; the critical section adds only touched entries.
 	// Untouched entries would add +0.0 to non-negative sums, so the result is bitwise identical.
 	static const bool bb3_sparse = !(std::getenv("RELION_BB3_SPARSE") != nullptr && std::getenv("RELION_BB3_SPARSE")[0] == '0');
-	thread_local std::vector<std::vector<RFLOAT> > bb3_val;
-	thread_local std::vector<std::vector<unsigned char> > bb3_mark;
-	thread_local std::vector<std::vector<long> > bb3_touched;
+	thread_local std::vector<std::vector<RFLOAT> > bb3_val_tl;
+	thread_local std::vector<std::vector<unsigned char> > bb3_mark_tl;
+	thread_local std::vector<std::vector<long> > bb3_touched_tl;
+	std::vector<std::vector<RFLOAT> > &bb3_val = H8_LOCAL(bb3_val_tl);              // H7-S8: per fiber
+	std::vector<std::vector<unsigned char> > &bb3_mark = H8_LOCAL(bb3_mark_tl);
+	std::vector<std::vector<long> > &bb3_touched = H8_LOCAL(bb3_touched_tl);
 	const size_t bb3_rows = (size_t)baseMLO->mymodel.nr_classes * baseMLO->mymodel.nr_bodies;
 	const size_t bb3_ndir = baseMLO->sampling.NrDirections();
 	if (bb3_sparse)
@@ -3151,6 +3162,7 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 #ifdef _HIP_ENABLED
     DEBUG_HANDLE_ERROR(hipStreamSynchronize(hipStreamPerThread));
 #else
+    H8_PARK(cudaStreamPerThread);   // H7-S8
     DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
 #endif
     int iorient = 0;
@@ -3918,7 +3930,8 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
         // (memcmp), so the result is bitwise identical. RELION_BB2_DLL_CACHE=0 = original per-particle loop.
         static const bool bb2_on = !(std::getenv("RELION_BB2_DLL_CACHE") != nullptr && std::getenv("RELION_BB2_DLL_CACHE")[0] == '0');
         struct BB2Key { int og = -1; int nimg = -1; RFLOAT remap = 0.; std::vector<int> mres; std::vector<RFLOAT> sig; RFLOAT val = 0.; };
-        thread_local BB2Key bb2;
+        thread_local BB2Key bb2_tl;
+        BB2Key &bb2 = H8_LOCAL(bb2_tl);   // H7-S8: per fiber
         const MultidimArray<int> &bb2_mres = baseMLO->Mresol_fine[optics_group];
         const MultidimArray<RFLOAT> &bb2_sig = baseMLO->mymodel.sigma2_noise[optics_group];
         const bool bb2_hit = bb2_on && bb2.og == optics_group && bb2.nimg == (int)sp.nr_images &&

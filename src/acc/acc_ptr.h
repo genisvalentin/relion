@@ -1109,7 +1109,10 @@ public:
 	{
 #ifdef _CUDA_ENABLED
 		if (accType == accCUDA)
+		{
+			h8::park(stream);   // H7-S8: in a lockstep group, wait in the group's shared round
 			DEBUG_HANDLE_ERROR(cudaStreamSynchronize(stream));
+		}
 #elif _HIP_ENABLED
 		if (accType == accHIP)
 			DEBUG_HANDLE_ERROR(hipStreamSynchronize(stream));

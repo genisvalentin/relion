@@ -1,0 +1,74 @@
+#ifndef H8_GROUP_H_
+#define H8_GROUP_H_
+// H7-S8 lockstep particle groups: scheduler (see h8_lockstep.h). Included by cuda_ml_optimiser.cu and h8_lockstep.cu.
+#include "src/acc/cuda/h8_lockstep.h"
+#include <ucontext.h>
+#include <atomic>
+#include <exception>
+#include <memory>
+#include <vector>
+
+namespace h8 {
+
+struct Fiber
+{
+	ucontext_t ctx;
+	void *stack = nullptr;      // mmap'd, lowest page is a guard page
+	size_t stackBytes = 0;
+	class Group *group = nullptr;
+	int id = 0;
+	enum State { IDLE, READY, PARKED, DONE } state = IDLE;
+	void *userState = nullptr;  // MlOptimiserCuda instance owned by this fiber (fiber 0: the worker's instance)
+	long task = -1;             // job-relative particle index of the current wave
+	cudaStream_t parkStream = 0;
+	void *slot = nullptr;       // pinned slot for the deferred device-to-host copy
+	size_t slotCap = 0;
+	struct Fls { const void *key; void *p; void (*del)(void *); };
+	std::vector<Fls> fls;
+	std::exception_ptr exc;
+};
+
+struct Stats
+{
+	std::atomic<unsigned long long> groups{0}, jobs{0}, waves{0}, particles{0}, rounds{0}, parks{0}, d2h{0},
+		syncs{0}, resumes{0};
+};
+Stats &stats();
+
+class Group
+{
+public:
+	typedef void (*Body)(void *ctx, void *state, int fid, long task);
+	typedef bool (*Next)(void *ctx, long *task);
+	typedef void (*FreeState)(void *state);
+
+	// states[i] is fiber i's user state. At destruction freeState(states[i]) is called for i >= 1 (fiber 0 runs on the
+	// worker's own instance).
+	Group(const std::vector<void *> &states, FreeState freeState);
+	~Group();
+	int size() const { return n; }
+
+	// Pulls tasks with next(ctx, &task) and runs body(ctx, state, fid, task) for each, in waves of up to size()
+	// fibers on the calling thread. Returns when no task is left. Rethrows the first exception a body threw (after
+	// its wave has finished).
+	void run(Next next, Body body, void *ctx);
+
+	void park(Fiber *x, cudaStream_t s);
+
+	// fiber entry (internal)
+	static void entry(unsigned lo, unsigned hi);
+
+private:
+	void syncRound();
+
+	ucontext_t sched;
+	int n = 0;
+	std::unique_ptr<Fiber[]> f;   // never moved: a ucontext_t points into itself (fpregs) once captured
+	FreeState freeState;
+	Body body = nullptr;
+	void *bodyCtx = nullptr;
+	std::vector<cudaStream_t> roundStreams;
+};
+
+} // namespace h8
+#endif

@@ -110,6 +110,11 @@ public:
 	// A2 (RELION_A2_BATCH): per-thread cuBLAS state (a2::ThreadState); NULL unless batching ran
 	void *a2thread;
 	void a2ReleaseThread();
+	// H7-S8 (RELION_H7_LOCKSTEP=B): lockstep fiber group led by this worker instance (h8::Group); NULL until used
+	void *h8group;
+	bool h8Wanted() const;
+	void h8RunJob(int thread_id);
+	void h8ReleaseGroup();
 	// I56: high-priority stream for the per-particle image preparation (getFourierTransformsAndCtfs).
 	// Its small FFTs/copies otherwise queue behind other threads' long scoring kernels (same results,
 	// scheduling only). Equals cudaStreamPerThread when disabled (RELION_PREP_PRIORITY=0).
@@ -159,6 +164,7 @@ public:
 			evFork(NULL),
 			devScalars(NULL),
 			a2thread(NULL),
+			h8group(NULL),
 			prepStream(cudaStreamPerThread)
 	{};
 
@@ -192,6 +198,7 @@ public:
 
 	~MlOptimiserCuda()
 	{
+		h8ReleaseGroup();   // H7-S8: the group's other fiber instances go first
 		for (int i = 0; i < classStreams.size(); i++)
 			if (classStreams[i] != NULL)
 				HANDLE_ERROR(cudaStreamDestroy(classStreams[i]));

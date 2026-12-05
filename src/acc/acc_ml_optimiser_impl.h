@@ -23,6 +23,29 @@ using deviceStream_t = virtualSYCL*;
 // ----------------------------------------------------------------------------
 // -------------------- getFourierTransformsAndCtfs ---------------------------
 // ----------------------------------------------------------------------------
+#ifdef _CUDA_ENABLED
+// H12 diagnostic (RELION_H12_COPYPAD_KB=K, RELION_H12_COPYPAD_N=N): N extra pageable host-to-device copies of K KB on
+// the worker stream at each of the three per-particle upload points (coarse, fine, weighted sums) of local-search
+// iterations, queued right before the pass's kernels. Measures what copy volume / copy count costs the local loop.
+static inline void h12CopyPad(MlOptimiser *baseMLO)
+{
+	static const int kb = (getenv("RELION_H12_COPYPAD_KB") != NULL) ? atoi(getenv("RELION_H12_COPYPAD_KB")) : 0;
+	static const int n = (getenv("RELION_H12_COPYPAD_N") != NULL) ? atoi(getenv("RELION_H12_COPYPAD_N")) : 1;
+	if (kb <= 0 || baseMLO->mymodel.orientational_prior_mode == NOPRIOR)
+		return;
+	static thread_local void *d = NULL;
+	static thread_local std::vector<char> h;
+	const size_t bytes = (size_t) kb * 1024;
+	if (d == NULL)
+	{
+		if (cudaMalloc(&d, bytes) != cudaSuccess) { cudaGetLastError(); d = NULL; return; }
+		h.assign(bytes, 1);
+	}
+	for (int i = 0; i < n; i++)
+		cudaMemcpyAsync(d, h.data(), bytes, cudaMemcpyHostToDevice, cudaStreamPerThread);
+}
+#endif
+
 template <class MlClass>
 void getFourierTransformsAndCtfs(long int part_id,
 		OptimisationParamters &op,
@@ -1391,6 +1414,9 @@ void getAllSquaredDifferencesCoarse(
 		corr_img.setAccType(accSYCL);
 #endif
 		corr_img.cpToDevice();
+#ifdef _CUDA_ENABLED
+		h12CopyPad(baseMLO);   // H12 diagnostic
+#endif
 
         // do_CC does not seem Xi2 in the input allWeights!
         if (!do_CC)
@@ -1705,6 +1731,9 @@ void getAllSquaredDifferencesFine(
 
 		Fimg_.cpToDevice();
 		corr_img.cpToDevice();
+#ifdef _CUDA_ENABLED
+		h12CopyPad(baseMLO);   // H12 diagnostic
+#endif
 
 		// FD1: translated images for the fine pass, once per particle image (RELION_FD1=0 = per-job translation)
 #ifdef _CUDA_ENABLED
@@ -4350,6 +4379,9 @@ if (thread_id == 0)
 baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_E);
 #endif
 		CTIC(timer,"storeWeightedSums");
+#ifdef _CUDA_ENABLED
+		h12CopyPad(baseMLO);   // H12 diagnostic
+#endif
 		ACC_STAGE(STORE_WSUMS, storeWeightedSums<MlClass>(op, sp, baseMLO, myInstance, FinePassWeights, FineProjectionData, FinePassClassMasks, ptrFactory, ibody, bundleSWS));
 		CTOC(timer,"storeWeightedSums");
 

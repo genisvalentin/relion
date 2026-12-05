@@ -26,7 +26,10 @@
 
 #include "src/i49_timer.h"
 #include "src/backprojector.h"
+#include "src/h13_host.h"
 #include <chrono>
+#include <cstring>
+#include <cstdlib>
 #ifdef _CUDA_ENABLED
 #include "src/acc/cuda/i49_recon.h"
 #endif
@@ -49,12 +52,36 @@ void BackProjector::initialiseDataAndWeight(int current_size)
 
 }
 
+static int h13_host_threads = 1;
+int h13HostThreads()
+{
+	static const bool off = [] { const char *e = getenv("RELION_H13_HOSTPAR"); return e != NULL && e[0] == '0'; }();
+	return off ? 1 : h13_host_threads;
+}
+void h13SetHostThreads(int n) { h13_host_threads = n > 1 ? n : 1; }
+void h13ParallelZero(void *p, size_t bytes)
+{
+	const int nt = h13HostThreads();
+	if (nt <= 1 || bytes < ((size_t)1 << 22))
+	{
+		memset(p, 0, bytes);
+		return;
+	}
+	#pragma omp parallel for num_threads(nt) schedule(static)
+	for (int t = 0; t < nt; t++)
+	{
+		const size_t a = bytes * t / nt, b = bytes * (t + 1) / nt;
+		memset((char *)p + a, 0, b - a);
+	}
+}
+
 void BackProjector::initZeros(int current_size)
 {
 
 	initialiseDataAndWeight(current_size);
-	data.initZeros();
-	weight.initZeros();
+	// H13-S2: zero bits = (0., 0.) / 0., as initZeros(); split over the host threads
+	h13ParallelZero(MULTIDIM_ARRAY(data), MULTIDIM_SIZE(data) * sizeof(Complex));
+	h13ParallelZero(MULTIDIM_ARRAY(weight), MULTIDIM_SIZE(weight) * sizeof(RFLOAT));
 }
 
 void BackProjector::backproject2Dto3D(const MultidimArray<Complex > &f2d,
@@ -959,6 +986,46 @@ void BackProjector::getDownsampledAverage(MultidimArray<Complex>& avg, bool divi
 	avg.xinit=0;
 	// Resize down_weight the same as down_data
 	down_weight.initZeros(avg);
+
+	// H13-S2: split the sum over the host threads by output z-slab. kp = ROUND(k/padding_factor) is monotonic in k, so
+	// every output element receives its contributions from one thread, in the serial (k, i, j) order: bitwise identical.
+	const int h13_nt = (ref_dim == 3 && ZSIZE(data) >= 64) ? h13HostThreads() : 1;
+	if (h13_nt > 1)
+	{
+		const long int z0 = STARTINGZ(data), z1 = FINISHINGZ(data);
+		const long int kp0 = ROUND((RFLOAT)z0/padding_factor), kp1 = ROUND((RFLOAT)z1/padding_factor);
+		#pragma omp parallel for num_threads(h13_nt) schedule(static)
+		for (int t = 0; t < h13_nt; t++)
+		{
+			// output slab range [ka, kb] of this thread
+			const long int ka = kp0 + ((kp1 - kp0 + 1) * t) / h13_nt, kb = kp0 + ((kp1 - kp0 + 1) * (t + 1)) / h13_nt - 1;
+			for (long int k = z0; k <= z1; k++)
+			{
+				const int kp = ROUND((RFLOAT)k/padding_factor);
+				if (kp < ka || kp > kb)
+					continue;
+				for (long int i = STARTINGY(data); i <= FINISHINGY(data); i++)
+				{
+					const int ip = ROUND((RFLOAT)i/padding_factor);
+					for (long int j = STARTINGX(data); j <= FINISHINGX(data); j++)
+					{
+						const int jp = ROUND((RFLOAT)j/padding_factor);
+						A3D_ELEM(avg, kp, ip, jp) += A3D_ELEM(data, k , i, j);
+						A3D_ELEM(down_weight, kp, ip, jp) += (divide? A3D_ELEM(weight, k , i, j) : 1.0);
+					}
+				}
+			}
+		}
+		#pragma omp parallel for num_threads(h13_nt) schedule(static)
+		for (long int n = 0; n < (long int)MULTIDIM_SIZE(avg); n++)
+		{
+			if (DIRECT_MULTIDIM_ELEM(down_weight, n) > 0.)
+				DIRECT_MULTIDIM_ELEM(avg, n) /= DIRECT_MULTIDIM_ELEM(down_weight, n);
+			else
+				DIRECT_MULTIDIM_ELEM(avg, n) = 0.;
+		}
+		return;
+	}
 
 	// Now calculate the down-sized sum
 	int kp, ip, jp;

@@ -47,6 +47,7 @@
 #include <cstring>
 #include <sched.h>
 #include <stdlib.h>
+#include "src/h13_host.h"
 
 //#define PRINT_GPU_MEM_INFO
 //#define DEBUG
@@ -149,6 +150,7 @@ void MlOptimiserMpi::initialise()
 {
 	I49_SCOPE("run: initialise()");
 	bb6WidenAffinity(nr_threads, node->rank);
+	h13SetHostThreads(nr_threads);   // H13-S2: element-wise host loops of the serial phases
 
 #ifdef DEBUG
 	std::cerr<<"MlOptimiserMpi::initialise Entering"<<std::endl;
@@ -1987,6 +1989,8 @@ void MlOptimiserMpi::expectation()
 
 						b->backprojectors[j].getMdlData(reals, imags, weights);
 
+						// H13-S2: element-wise, split over the host threads (bitwise identical)
+						#pragma omp parallel for num_threads(h13HostThreads()) schedule(static) if (s >= ((unsigned long)1 << 20))
 						for (unsigned long n = 0; n < s; n++)
 						{
 							wsum_model.BPref[j].data.data[n].real += (RFLOAT) reals[n];
@@ -2067,6 +2071,8 @@ void MlOptimiserMpi::expectation()
 
 						b->backprojectors[j].getMdlData(reals, imags, weights);
 
+						// H13-S2: element-wise, split over the host threads (bitwise identical)
+						#pragma omp parallel for num_threads(h13HostThreads()) schedule(static) if (s >= ((unsigned long)1 << 20))
 						for (unsigned long n = 0; n < s; n++)
 						{
 							wsum_model.BPref[j].data.data[n].real += (RFLOAT) reals[n];

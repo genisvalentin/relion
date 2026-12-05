@@ -138,6 +138,31 @@ void Projector::initZeros(int current_size)
 	data.initZeros();
 }
 
+// H13-S2: as initialiseData, but a size change reallocates without copying or zero-filling the old content
+// (MultidimArray::reshape); only for callers that overwrite every element afterwards.
+void Projector::initialiseDataNoInit(int current_size)
+{
+	if (current_size < 0)
+		r_max = ori_size / 2;
+	else
+		r_max = current_size / 2;
+	r_max = XMIPP_MIN(r_max, ori_size / 2);
+	pad_size = 2 * (ROUND(padding_factor * r_max) + 1) + 1;
+	switch (ref_dim)
+	{
+	case 2:
+		data.reshape(pad_size, pad_size / 2 + 1);
+		break;
+	case 3:
+		data.reshape(pad_size, pad_size, pad_size / 2 + 1);
+		break;
+	default:
+		REPORT_ERROR("Projector::initialiseDataNoInit%%ERROR: Dimension of the data array should be 2 or 3");
+	}
+	data.setXmippOrigin();
+	data.xinit=0;
+}
+
 long int Projector::getSize()
 {
 	// Short side of data array
@@ -530,7 +555,14 @@ void Projector::computeFourierTransformMap(
 	// Resize data array to the right size and initialise to zero
 #if defined _CUDA_ENABLED
 	if (do_heavy && do_gpu && i49_refbuild_on())
-		initialiseData(current_size); // I49-S2: every element is overwritten by the device result below
+	{
+		// I49-S2: every element is overwritten by the device result below (H13-S2: so no copy/zero on a size change)
+		static const bool h13_noinit = [] { const char *e = getenv("RELION_H13_HOSTPAR"); return !(e != NULL && e[0] == '0'); }();
+		if (h13_noinit)
+			initialiseDataNoInit(current_size);
+		else
+			initialiseData(current_size);
+	}
 	else
 #endif
 	initZeros(current_size);

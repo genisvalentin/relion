@@ -51,6 +51,7 @@
 #include "src/macros.h"
 #include "src/error.h"
 #include "src/ml_optimiser.h"
+#include "src/h13_host.h"
 #ifdef _CUDA_ENABLED
     #include "src/acc/cuda/cuda_ml_optimiser.h"
     #ifdef CUDA_PROFILING
@@ -5790,7 +5791,18 @@ void MlOptimiser::solventFlatten()
         }
 
         // Then apply the expanded solvent mask to the map
-        mymodel.Iref[iclass] *= Msolvent; // this is the tight mask
+        // H13-S2: element-wise product split over the host threads (bitwise identical to operator*=)
+        if (h13HostThreads() > 1 && mymodel.Iref[iclass].sameShape(Msolvent) && MULTIDIM_SIZE(Msolvent) >= ((long)1 << 20))
+        {
+            RFLOAT *pI = MULTIDIM_ARRAY(mymodel.Iref[iclass]);
+            const RFLOAT *pM = MULTIDIM_ARRAY(Msolvent);
+            const long int nI = MULTIDIM_SIZE(Msolvent);
+            #pragma omp parallel for num_threads(h13HostThreads()) schedule(static)
+            for (long int n = 0; n < nI; n++)
+                pI[n] *= pM[n];
+        }
+        else
+            mymodel.Iref[iclass] *= Msolvent; // this is the tight mask
 
         if (fn_lowpass_mask != "None")
             mymodel.Iref[iclass] += Itmp;

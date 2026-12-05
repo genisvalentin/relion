@@ -5,6 +5,11 @@
 #include "src/acc/cuda/cuda_mem_utils.h"
 #include <cuda_runtime.h>
 #include <cufft.h>
+#include <array>
+#include <cstdint>
+#include <cstdlib>
+#include <map>
+#include <mutex>
 
 #ifdef DEBUG_CUDA
 #define HANDLE_CUFFT_ERROR( err ) (CufftHandleError( err, __FILE__, __LINE__ ))
@@ -25,9 +30,71 @@ static void CufftHandleError( cufftResult err, const char *file, int line )
     }
 }
 
+
+// H7-S8 (exact): cuFFT plans of the particle transformers are cached per OS thread and stream, their work-size
+// estimates per process. Each MlOptimiserCuda instance (one per worker thread and iteration, B per worker in lockstep
+// groups) used to create its own plans, and every plan creation and estimate loads cuFFT modules (cuModuleLoadData,
+// context-wide). A thread's transformers share a plan only on one stream, where executions are ordered, so the
+// shared work area is never used concurrently. Same plan parameters give the same kernels: results are unchanged.
+// RELION_H7_FFTCACHE=0 restores per-instance plans.
+namespace h7fft {
+inline bool enabled()
+{
+	static const bool on = [] {
+		const char *e = std::getenv("RELION_H7_FFTCACHE");
+		return e == nullptr || *e == 0 || std::atoi(e) != 0;
+	}();
+	return on;
+}
+typedef std::array<long long, 17> Key;
+inline Key key(cufftType type, int dim, const int *n, const int *inembed, int istride, int idist, const int *onembed,
+		int ostride, int odist, int batch, cudaStream_t s)
+{
+	return Key{{(long long) type, dim, n[0], dim > 1 ? n[1] : 0, dim > 2 ? n[2] : 0, inembed[0], dim > 1 ? inembed[1] : 0,
+			dim > 2 ? inembed[2] : 0, istride, idist, onembed[0], dim > 1 ? onembed[1] : 0, dim > 2 ? onembed[2] : 0, ostride,
+			odist, batch, (long long) (intptr_t) s}};
+}
+inline size_t estimate(int dim, int *n, int *inembed, int istride, int idist, int *onembed, int ostride, int odist,
+		cufftType type, int batch)
+{
+	static std::mutex m;
+	static std::map<Key, size_t> c;
+	const Key k = key(type, dim, n, inembed, istride, idist, onembed, ostride, odist, batch, 0);
+	{
+		std::lock_guard<std::mutex> l(m);
+		auto it = c.find(k);
+		if (it != c.end())
+			return it->second;
+	}
+	size_t w = 0;
+	HANDLE_CUFFT_ERROR(cufftEstimateMany(dim, n, inembed, istride, idist, onembed, ostride, odist, type, batch, &w));
+	std::lock_guard<std::mutex> l(m);
+	c[k] = w;
+	return w;
+}
+inline cufftHandle plan(int dim, int *n, int *inembed, int istride, int idist, int *onembed, int ostride, int odist,
+		cufftType type, int batch, cudaStream_t s)
+{
+	static thread_local std::map<Key, cufftHandle> c;   // never destroyed: plans live as long as the thread
+	const Key k = key(type, dim, n, inembed, istride, idist, onembed, ostride, odist, batch, s);
+	auto it = c.find(k);
+	if (it != c.end())
+		return it->second;
+	cufftHandle p = 0;
+	HANDLE_CUFFT_ERROR(cufftPlanMany(&p, dim, n, inembed, istride, idist, onembed, ostride, odist, type, batch));
+	HANDLE_CUFFT_ERROR(cufftSetStream(p, s));
+	c[k] = p;
+	return p;
+}
+}
+
 class CudaFFT
 {
 	bool planSet;
+	bool cachedPlans = false;   // the current plans belong to the h7fft cache (never destroyed here)
+public:
+	bool cachePlans = false;    // set by owners whose transformers run on one stream per thread (MlOptimiserCuda)
+private:
 public:
 #ifdef ACC_DOUBLE_PRECISION
 	AccPtr<cufftDoubleReal> reals;
@@ -70,6 +137,8 @@ public:
 	// I56: re-point the transformer (buffers and any existing cuFFT plans) to another stream.
 	void setStream(cudaStream_t s)
 	{
+		if (planSet && cachedPlans)
+			clear();   // cached plans are keyed by stream; the next setSize takes the new stream's plans
 		reals.setStream(s);
 		fouriers.setStream(s);
 		if (planSet)
@@ -104,14 +173,21 @@ public:
 			needed += biggness;
 		}
 #else
+		const bool c = cachePlans && h7fft::enabled();
 		if(direction<=0)
 		{
-			HANDLE_CUFFT_ERROR( cufftEstimateMany(dimension, inembed, inembed, istride, idist, onembed, ostride, odist, CUFFT_R2C, batch, &biggness));
+			if (c)
+				biggness = h7fft::estimate(dimension, inembed, inembed, istride, idist, onembed, ostride, odist, CUFFT_R2C, batch);
+			else
+				HANDLE_CUFFT_ERROR( cufftEstimateMany(dimension, inembed, inembed, istride, idist, onembed, ostride, odist, CUFFT_R2C, batch, &biggness));
 			needed += biggness;
 		}
 		if(direction>=0)
 		{
-			HANDLE_CUFFT_ERROR( cufftEstimateMany(dimension, inembed, onembed, ostride, odist, inembed, istride, idist, CUFFT_C2R, batch, &biggness));
+			if (c)
+				biggness = h7fft::estimate(dimension, inembed, onembed, ostride, odist, inembed, istride, idist, CUFFT_C2R, batch);
+			else
+				HANDLE_CUFFT_ERROR( cufftEstimateMany(dimension, inembed, onembed, ostride, odist, inembed, istride, idist, CUFFT_C2R, batch, &biggness));
 			needed += biggness;
 		}
 #endif
@@ -290,15 +366,26 @@ public:
 	void backward(AccPtr<cufftDoubleReal> &dst)
 		{ HANDLE_CUFFT_ERROR( cufftExecZ2D(cufftPlanBackward, ~fouriers, ~dst) ); }
 #else
+		cachedPlans = cachePlans && h7fft::enabled();
 	 	if(direction<=0)
 	 	{
+			if (cachedPlans)
+				cufftPlanForward = h7fft::plan(dimension, inembed, inembed, istride, idist, onembed, ostride, odist, CUFFT_R2C, batchSize[0], fouriers.getStream());
+			else
+			{
 	 		HANDLE_CUFFT_ERROR( cufftPlanMany(&cufftPlanForward,  dimension, inembed, inembed, istride, idist, onembed, ostride, odist, CUFFT_R2C, batchSize[0]));
 	 		HANDLE_CUFFT_ERROR( cufftSetStream(cufftPlanForward, fouriers.getStream()));
+			}
 	 	}
 	 	if(direction>=0)
 	 	{
+			if (cachedPlans)
+				cufftPlanBackward = h7fft::plan(dimension, inembed, onembed, ostride, odist, inembed, istride, idist, CUFFT_C2R, batchSize[0], reals.getStream());
+			else
+			{
 	 		HANDLE_CUFFT_ERROR( cufftPlanMany(&cufftPlanBackward, dimension, inembed, onembed, ostride, odist, inembed, istride, idist, CUFFT_C2R, batchSize[0]));
 	 		HANDLE_CUFFT_ERROR( cufftSetStream(cufftPlanBackward, reals.getStream()));
+			}
 	 	}
 		planSet = true;
 	}
@@ -331,10 +418,14 @@ public:
 		{
 			reals.freeIfSet();
 			fouriers.freeIfSet();
-			if(direction<=0)
-				HANDLE_CUFFT_ERROR(cufftDestroy(cufftPlanForward));
-			if(direction>=0)
-				HANDLE_CUFFT_ERROR(cufftDestroy(cufftPlanBackward));
+			if (!cachedPlans)
+			{
+				if(direction<=0)
+					HANDLE_CUFFT_ERROR(cufftDestroy(cufftPlanForward));
+				if(direction>=0)
+					HANDLE_CUFFT_ERROR(cufftDestroy(cufftPlanBackward));
+			}
+			cachedPlans = false;
 			planSet = false;
 		}
 	}

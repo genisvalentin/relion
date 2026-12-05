@@ -33,6 +33,7 @@ class MlOptimiserMpi: public MlOptimiser
 	// H10 GPU turns: followers that use one and the same GPU run their particle loops one after another
 	// (RELION_H10_TURNS). Neighbours in the turn order on this GPU (-1: none).
 	int h10TurnPrev = -1, h10TurnNext = -1;
+	int h10TurnsThisIter = 0;   // decided per iteration by the first follower, broadcast to every rank
 	void h10SetupTurns();
 
 public:

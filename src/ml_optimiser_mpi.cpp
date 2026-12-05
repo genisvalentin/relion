@@ -1067,7 +1067,9 @@ void MlOptimiserMpi::initialiseWorkLoad()
 // followers that share a GPU run their particle loops one after another, so the GPU serves one context at a time;
 // each follower can then use the whole host for its loop (--j). Set-up, teardown, M-step and everything else
 // still run concurrently. Results are unchanged: each follower processes the same particles with the same model.
-// RELION_H10_TURNS: 0 off (default), 1 = ascending rank order, 2 = descending rank order.
+// RELION_H10_TURNS: 0 off (default), 1 = ascending rank order, 2 = descending rank order, both in every iteration;
+// 3 = descending order in local-search iterations only (the GPU-bound loop; the host-bound global iterations keep
+// both followers busy at once).
 static int h10TurnsMode()
 {
 	static const int m = [] { const char *e = getenv("RELION_H10_TURNS"); return (e != NULL && *e) ? atoi(e) : 0; }();
@@ -1097,7 +1099,7 @@ void MlOptimiserMpi::h10SetupTurns()
 	for (int r = 1; r < node->size; r++)
 		if (strncmp(&all[(size_t) r * L], mine, L) == 0)
 			group.push_back(r);
-	if (mode == 2)
+	if (mode >= 2)
 		std::reverse(group.begin(), group.end());
 	for (size_t k = 0; k < group.size(); k++)
 		if (group[k] == node->rank)
@@ -1266,6 +1268,15 @@ void MlOptimiserMpi::expectation()
 	// D. Update the angular sampling (all nodes except leader) for gradient refinement, only once every 10 iters
 	if (do_grad && ( (do_auto_refine || do_auto_sampling) && iter > 1 && iter % 10 == 0 ))
 		updateAngularSamplingGrad(0, n_trials_acc - 1, node->rank == 1);
+
+	// H10: take GPU turns in this iteration? One decision for every rank (the first follower's), so that the followers
+	// of a turn group always agree.
+	if (h10TurnsMode() > 0)
+	{
+		if (node->rank == first_follower)
+			h10TurnsThisIter = (h10TurnsMode() <= 2 || mymodel.orientational_prior_mode != NOPRIOR) ? 1 : 0;
+		node->relion_MPI_Bcast(&h10TurnsThisIter, 1, MPI_INT, first_follower, MPI_COMM_WORLD);
+	}
 
 	// The leader needs to know about the updated parameters from updateAngularSampling
 	node->relion_MPI_Bcast(&auto_subset_size_order, 1, MPI_INT, first_follower, MPI_COMM_WORLD);
@@ -1750,7 +1761,7 @@ void MlOptimiserMpi::expectation()
 			}
 
 			// H10: wait for my GPU turn
-			if (h10TurnPrev >= 0)
+			if (h10TurnsThisIter && h10TurnPrev >= 0)
 			{
 				I49_SCOPE("E: H10 wait for GPU turn");
 				h10WaitTurn(h10TurnPrev);
@@ -1881,7 +1892,7 @@ void MlOptimiserMpi::expectation()
 //		TODO: define MPI_COMM_SLAVES!!!!	MPI_Barrier(node->MPI_COMM_SLAVES);
 
 			// H10: my particle loop is done; the next follower on this GPU may start (my teardown overlaps its loop)
-			if (h10TurnNext >= 0)
+			if (h10TurnsThisIter && h10TurnNext >= 0)
 				h10PassTurn(h10TurnNext);
 
 #if defined _CUDA_ENABLED || defined _HIP_ENABLED

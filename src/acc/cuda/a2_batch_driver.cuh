@@ -114,7 +114,13 @@ inline ThreadState *threadState(MlOptimiserCuda *inst)
 		else
 		{
 			const size_t wsBytes = (size_t)4 << 20;
-			ts->ws = inst->allocator->tryAlloc(wsBytes + 256, keepFreeBytes());
+			// H10: the 4 MB per-thread workspace is admitted with the staging headroom (256 MB). The 1 GB headroom of
+			// the shared projection matrices made every thread above about j8 fail here when the other threads'
+			// particles held the pool, and those threads then ran the production coarse kernel for the whole
+			// expectation (global iterations 21.5 -> 31-40 s at j12-j16 on FIX-BG-L3). RELION_A2_WS_KEEP_FREE_MB
+			// overrides.
+			static const size_t wsKeep = (size_t) envInt("RELION_A2_WS_KEEP_FREE_MB", (int) (stageKeepFreeBytes() >> 20)) * (size_t) 1048576;
+			ts->ws = inst->allocator->tryAlloc(wsBytes + 256, wsKeep);
 			if (ts->ws == nullptr ||
 					cublasSetStream(ts->h, cudaStreamPerThread) != CUBLAS_STATUS_SUCCESS ||
 					cublasSetMathMode(ts->h, CUBLAS_DEFAULT_MATH) != CUBLAS_STATUS_SUCCESS ||   // FP32, no TF32

@@ -156,7 +156,12 @@ Overlap is accounted for in the model: H7 and H8 remove the same host allocation
    - One follower per GPU (two GPUs) would remove the two-context penalty that MPS measures. It would not remove the host work per particle. This is an estimate, not measured.
 5. **[[I22]] graphs** stay blocked by H7: they need batched submission first.
 
-**Current order (updated after the `--j` rule):** (0) [[H7]]-S7 at the j8 operating point. Local iterations stop scaling at j8 with half the CPUs idle, so find the wait first (GPU trace and CPU sampling at j8), then cut it; slice a (exact host cuts, wait policy) is in build. Then (1) H7 host-CPU profile and cuts. The local and global loops hold 67 s of the 100 s, and the idle-GPU ceiling is ≈ −51 s ([[EXP-X10-LOCAL]]). (2) Remaining serial [[I49]] slices on rank 1 (device handoff of the reference, FSC half-map averaging). (3) I22 after H7. 10× still needs the loops close to their GPU floor; no issue on file reaches it alone.
+6. **The j8 local loop is GPU-time-bound ([[EXP-H7-S7]]).**
+   - **Evidence:** NVML 98%; one follower context resident at a time, 2,152 switches per second; added exclusive GPU time reaches the wall at ≈ 0.8 s per s. H7-S7 slices a and b give −0.8 s (exact) and turn lock sleeps into spinning.
+   - **Consequence:** H7 now targets GPU time per particle (fill, launches, copies, drains) through **H7-S8**, lockstep particle groups with batched launches, then device-resident images.
+   - **Ruled out:** host-only cuts and wait policies, `CUDA_DEVICE_MAX_CONNECTIONS` and `--pool`.
+
+**Current order (updated 2026-12-05 after [[EXP-H7-S7]]):** (0) [[H7]]-S8 (S8-1 lockstep groups, S8-2 batched fine diff2 and weight chain, S8-3 device-resident images), timed at j8. Earlier: [[H7]]-S7 at the j8 operating point. Local iterations stop scaling at j8 with half the CPUs idle, so find the wait first (GPU trace and CPU sampling at j8), then cut it; slice a (exact host cuts, wait policy) is in build. Then (1) H7 host-CPU profile and cuts. The local and global loops hold 67 s of the 100 s, and the idle-GPU ceiling is ≈ −51 s ([[EXP-X10-LOCAL]]). (2) Remaining serial [[I49]] slices on rank 1 (device handoff of the reference, FSC half-map averaging). (3) I22 after H7. 10× still needs the loops close to their GPU floor; no issue on file reaches it alone.
 
 ## Now — sequence set by the user (2026-11-25)
 

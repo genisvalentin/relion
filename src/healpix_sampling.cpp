@@ -2378,6 +2378,66 @@ void HealpixSampling::removeSymmetryEquivalentPoints(RFLOAT max_ang)
     // For large numbers, the sampling is very fine and the probability distributions are probably delta functions anyway
     // Large numbers take long times to calculate...
     // Only a small fraction of the points at the border of the AU is thrown away anyway...
+    // I49-S4: same accepted set and order as the loop below, but each accepted direction is rotated by the symmetry
+    // operators once (when it is accepted) instead of once per later candidate. The rotation uses the same Matrix
+    // expression and the dot product the same accumulation order, so every comparison is bitwise the same.
+    // RELION_I49_SYMSEAM=0 runs the original loop; =2 runs both and prints I49_SYMSEAM_CHECK.
+    static const int i49_seam_mode = [] { const char *e = getenv("RELION_I49_SYMSEAM"); return (e == NULL) ? 1 : atoi(e); }();
+    std::vector<RFLOAT> i49_new_rot, i49_new_tilt;
+    std::vector<int> i49_new_ipix;
+    const bool i49_seam_new = (rot_angles.size() < 4000 && i49_seam_mode > 0);
+    if (i49_seam_new)
+    {
+        const int nsym = R_repository.size();
+        std::vector<RFLOAT> rotated;
+        rotated.reserve(rot_angles.size() * nsym * 3);
+        long int nacc = 0;
+        for (long int i = 0; i < rot_angles.size(); i++)
+        {
+            const Matrix1D<RFLOAT> &d1 = directions_vector[i];
+            const RFLOAT d1x = d1.vdata[0], d1y = d1.vdata[1], d1z = d1.vdata[2];
+            bool uniq = true;
+            for (long int k = nacc - 1; k >= 0 && uniq; k--)
+            {
+                const RFLOAT *r = &rotated[(size_t)k * nsym * 3];
+                for (int j = 0; j < nsym; j++, r += 3)
+                {
+                    RFLOAT acc = 0;
+                    acc += r[0] * d1x;
+                    acc += r[1] * d1y;
+                    acc += r[2] * d1z;
+                    if (acc > cos_max_ang)
+                    {
+                        uniq = false;
+                        break;
+                    }
+                }
+            }
+            if (uniq)
+            {
+                i49_new_rot.push_back(rot_angles[i]);
+                i49_new_tilt.push_back(tilt_angles[i]);
+                i49_new_ipix.push_back(directions_ipix[i]);
+                for (int j = 0; j < nsym; j++)
+                {
+                    direction = L_repository[j] * (directions_vector[i].transpose() * R_repository[j]).transpose();
+                    if (direction.vdim != 3) REPORT_ERROR("I49: unexpected direction size in removeSymmetryEquivalentPoints");
+                    rotated.push_back(direction.vdata[0]);
+                    rotated.push_back(direction.vdata[1]);
+                    rotated.push_back(direction.vdata[2]);
+                }
+                nacc++;
+            }
+        }
+        if (i49_seam_mode != 2)
+        {
+            rot_angles = i49_new_rot;
+            tilt_angles = i49_new_tilt;
+            directions_ipix = i49_new_ipix;
+            return;
+        }
+    }
+
     if (rot_angles.size() < 4000)
     {
     	// Create no_redundant vectors
@@ -2422,6 +2482,13 @@ void HealpixSampling::removeSymmetryEquivalentPoints(RFLOAT max_ang)
 			}
 		} // for i
 
+		if (i49_seam_new)
+		{
+			const bool same = (i49_new_rot == no_redundant_rot_angles && i49_new_tilt == no_redundant_tilt_angles &&
+			                   i49_new_ipix == no_redundant_directions_ipix);
+			fprintf(stderr, "I49_SYMSEAM_CHECK n_in=%ld old=%ld new=%ld identical=%d\n", (long)rot_angles.size(),
+			        (long)no_redundant_rot_angles.size(), (long)i49_new_rot.size(), same ? 1 : 0);
+		}
 		// Now overwrite the rot/tilt_angles and directions_vectors with their no_redundant counterparts
 		rot_angles = no_redundant_rot_angles;
 		tilt_angles = no_redundant_tilt_angles;

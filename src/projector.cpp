@@ -63,6 +63,11 @@ using namespace gravis;
 // I49-S2: leaner device path for the reference build (no host zeroing of buffers the device overwrites, cached
 // cuFFT plan, no host copy of the map in MlModel::setFourierTransformMaps). Results are identical to the old
 // device path. RELION_I49_REFBUILD=0 restores it.
+static bool i49_semnarrow_on()   // I49-S4: hold the cross-process semaphore only around check + allocate (RELION_I49_SEMNARROW=0: whole call)
+{
+	static const bool on = [] { const char *e = getenv("RELION_I49_SEMNARROW"); return !(e != NULL && e[0] == '0'); }();
+	return on;
+}
 static bool i49_refbuild_on()
 {
 	static const bool on = [] { const char *e = getenv("RELION_I49_REFBUILD"); return !(e != NULL && e[0] == '0'); }();
@@ -240,6 +245,7 @@ void Projector::computeFourierTransformMap(
 	}
 
 	CudaCustomAllocator *allocator = NULL;
+	bool sem_held = true;
 	if(do_gpu && do_heavy)
 	{
 		int devid;
@@ -256,7 +262,17 @@ void Projector::computeFourierTransformMap(
 
 		HANDLE_ERROR(cudaMemGetInfo(&mem_free, &mem_tot));
 		if(mem_free > mem_req)
+		{
 			allocator = new CudaCustomAllocator(mem_req, (size_t)16);
+			if (i49_semnarrow_on())
+			{
+				// I49-S4: the semaphore makes "check free memory + allocate" atomic across the processes sharing the
+				// device; once this call's memory is reserved, the other followers can check and build concurrently.
+				if (semop(semid, &op_unlock[0], 1) < 0)
+					REPORT_ERROR("semop unlock error");
+				sem_held = false;
+			}
+		}
 		else
 		{
 			do_gpu = false; // change local copy of do_gpu variable
@@ -652,6 +668,9 @@ void Projector::computeFourierTransformMap(
 	if(allocator != NULL)
 	{
 		delete allocator;
+#ifdef _CUDA_ENABLED
+		if (sem_held)
+#endif
 		if (semop(semid, &op_unlock[0], 1) < 0)
 			REPORT_ERROR("semop unlock error");
 	}

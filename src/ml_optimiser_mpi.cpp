@@ -17,6 +17,7 @@
  * source code. Additional authorship citations may be added, but existing
  * author citations must be preserved.
  ***************************************************************************/
+#include "src/acc/acc_stage_timer.h"
 #include "src/i49_timer.h"
 #include "src/i49_writer.h"
 #ifdef _CUDA_ENABLED
@@ -4010,7 +4011,19 @@ void MlOptimiserMpi::iterate()
 			std::cerr << " WARNING: skipping randomisation of particle order because random_seed equals zero..." << std::endl;
 		}
 
-		{ I49_SCOPE("it: expectation()"); expectation(); }
+		{
+			I49_SCOPE("it: expectation()");
+#ifdef ACC_STAGE_HAVE_NVTX
+			const bool nvtx_it = acc_stage_timer::reg().nvtx;
+			char nvtx_name[32];
+			snprintf(nvtx_name, sizeof(nvtx_name), "iter %03d", iter);
+			if (nvtx_it) nvtxRangePushA(nvtx_name);
+#endif
+			expectation();
+#ifdef ACC_STAGE_HAVE_NVTX
+			if (nvtx_it) nvtxRangePop();
+#endif
+		}
 		acc_ctf_cache::Job::end_expectation();
 #ifdef DEBUG
 		std::cerr << " finished expectation..." << std::endl;

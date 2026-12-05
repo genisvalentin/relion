@@ -544,7 +544,7 @@ void MlModel::write(FileName fn_out, HealpixSampling &sampling, bool do_write_bi
 			if (i49_async)
 			{
 				// I49-S3: per-iteration map, written by the background writer (same bytes as img.write below)
-				Image<RFLOAT> *pimg = new Image<RFLOAT>();
+				Image<RFLOAT> *pimg = i49w::writer().acquire();
 				(*pimg)() = Iref[iclass];
 				pimg->setSamplingRateInHeader(pixel_size);
 				fn_tmp.compose(fn_out+"_class", iclass+1, "mrc", 3);

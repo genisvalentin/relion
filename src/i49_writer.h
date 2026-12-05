@@ -12,8 +12,18 @@
 #include <mutex>
 #include <thread>
 #include <utility>
+#include <vector>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <cstdio>
 
 namespace i49w {
+inline bool checkMode()
+{
+	static const bool on = [] { const char *e = std::getenv("RELION_I49_WRITERCHECK"); return (e != NULL && e[0] == '1'); }();
+	return on;
+}
 inline bool enabled()
 {
 	static const bool on = [] { const char *e = std::getenv("RELION_I49_ASYNCWRITE"); return !(e != NULL && e[0] == '0'); }();
@@ -23,6 +33,7 @@ struct Writer {
 	std::mutex mu;
 	std::condition_variable cv, cv_done;
 	std::deque<std::pair<Image<RFLOAT> *, FileName> > q;
+	std::vector<Image<RFLOAT> *> pool;   // I49-S4: written images are recycled, so the next copy reuses the allocation
 	bool stop = false;
 	int busy = 0;
 	std::thread th;
@@ -32,6 +43,7 @@ struct Writer {
 		{ std::lock_guard<std::mutex> g(mu); stop = true; }
 		cv.notify_all();
 		if (th.joinable()) th.join();
+		for (Image<RFLOAT> *p : pool) delete p;
 	}
 	void run()
 	{
@@ -45,10 +57,37 @@ struct Writer {
 				job = q.front(); q.pop_front(); busy++;
 			}
 			job.first->write(job.second);
+			if (checkMode())
+			{
+				// I49-S4 check: the recycled image must write the same bytes as a fresh one (old path)
+				Image<RFLOAT> fresh;
+				fresh() = (*job.first)();
+				fresh.setSamplingRateInHeader(job.first->samplingRateX());
+				const FileName fn_chk = job.second + ".i49chk.mrc";
+				fresh.write(fn_chk);
+				std::ifstream a(job.second.c_str(), std::ios::binary), b(fn_chk.c_str(), std::ios::binary);
+				std::string sa((std::istreambuf_iterator<char>(a)), std::istreambuf_iterator<char>());
+				std::string sb((std::istreambuf_iterator<char>(b)), std::istreambuf_iterator<char>());
+				std::fprintf(stderr, "I49_WRITER_CHECK %s bytes=%zu identical=%d\n", job.second.c_str(), sa.size(), (int)(sa == sb));
+				std::remove(fn_chk.c_str());
+			}
+			{
+				std::lock_guard<std::mutex> g(mu);
+				busy--;
+				if (pool.size() < 2) { pool.push_back(job.first); job.first = NULL; }
+			}
 			delete job.first;
-			{ std::lock_guard<std::mutex> g(mu); busy--; }
 			cv_done.notify_all();
 		}
+	}
+	// An image to fill and push: a recycled one when available (same-shape copies then skip the allocation and
+	// its page faults; MultidimArray::operator= keeps the buffer when the shape matches), else a new one.
+	Image<RFLOAT> *acquire()
+	{
+		std::lock_guard<std::mutex> g(mu);
+		if (pool.empty()) return new Image<RFLOAT>();
+		Image<RFLOAT> *p = pool.back(); pool.pop_back();
+		return p;
 	}
 	void push(Image<RFLOAT> *img, const FileName &fn)
 	{

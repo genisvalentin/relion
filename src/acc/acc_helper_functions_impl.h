@@ -1,6 +1,9 @@
 /*
 #undef ALTCPU
 #ifdef _CUDA_ENABLED
+#include <atomic>
+#include <vector>
+#include <cstring>
 #include <cuda_runtime.h>
 #include "src/acc/cuda/cuda_settings.h"
 #include "src/acc/cuda/cuda_kernels/BP.cuh"
@@ -2002,7 +2005,8 @@ void runDiff2KernelFine(
 		long unsigned job_num_count,
 		bool do_CC,
 		bool data_is_3D,
-		XFLOAT *shifted)
+		XFLOAT *shifted,
+		XFLOAT *fd2_part)
 {
     long unsigned block_dim = job_num_count;
 
@@ -2034,6 +2038,48 @@ void runDiff2KernelFine(
 					job_num,
 					stream);
 #ifdef _CUDA_ENABLED
+			else if(projector.mdlZ!=0 && shifted != nullptr && fd2_part != nullptr && block_dim > 0)
+			{
+				// FD2 (cuda_kernels/diff2.cuh): bitwise identical to cuda_kernel_diff2_fine_pre, more blocks per job
+				static_assert(D2F_BLOCK_SIZE_REF3D == 256, "FD2 assumes the 256-thread reference layout");
+				const XFLOAT sum_init = (XFLOAT)(op.highres_Xi2_img[img_id] / 2.);
+				XFLOAT *ref = nullptr;
+				if (fd2Mode() == 2)
+				{
+					HANDLE_ERROR(cudaMalloc(&ref, significant_num * sizeof(XFLOAT)));
+					HANDLE_ERROR(cudaMemcpyAsync(ref, diff2s, significant_num * sizeof(XFLOAT), cudaMemcpyDeviceToDevice, stream));
+					cuda_kernel_diff2_fine_pre<D2F_BLOCK_SIZE_REF3D,D2F_CHUNK_REF3D><<<block_dim,D2F_BLOCK_SIZE_REF3D,0,stream>>>(
+						eulers, shifted, projector, corr_img, ref, (unsigned)image_size,
+						sum_init, rot_idx, trans_idx, job_idx, job_num);
+				}
+				if (block_dim <= 64)
+					cuda_kernel_diff2_fine_pre_part<32, D2F_CHUNK_REF3D><<<dim3(block_dim, 256 / 32), 32, 0, stream>>>(
+						eulers, shifted, projector, corr_img, fd2_part, (unsigned)image_size, rot_idx, trans_idx, job_idx, job_num);
+				else
+					cuda_kernel_diff2_fine_pre_part<128, D2F_CHUNK_REF3D><<<dim3(block_dim, 256 / 128), 128, 0, stream>>>(
+						eulers, shifted, projector, corr_img, fd2_part, (unsigned)image_size, rot_idx, trans_idx, job_idx, job_num);
+				cuda_kernel_diff2_fine_pre_reduce<D2F_CHUNK_REF3D><<<block_dim, 256, 0, stream>>>(
+					fd2_part, diff2s, sum_init, job_idx, job_num);
+				if (ref != nullptr)
+				{
+					std::vector<XFLOAT> a(significant_num), b(significant_num);
+					HANDLE_ERROR(cudaMemcpyAsync(a.data(), ref, significant_num * sizeof(XFLOAT), cudaMemcpyDeviceToHost, stream));
+					HANDLE_ERROR(cudaMemcpyAsync(b.data(), diff2s, significant_num * sizeof(XFLOAT), cudaMemcpyDeviceToHost, stream));
+					HANDLE_ERROR(cudaStreamSynchronize(stream));
+					HANDLE_ERROR(cudaFree(ref));
+					for (size_t i = 0; i < significant_num; i++)
+						if (memcmp(&a[i], &b[i], sizeof(XFLOAT)) != 0)
+						{
+							fprintf(stderr, "FD2_CHECK MISMATCH part %ld score %zu of %lu (jobs %lu): reference %.9g fd2 %.9g\n",
+									(long)op.part_id, i, significant_num, block_dim, (double)a[i], (double)b[i]);
+							abort();
+						}
+					static std::atomic<unsigned long long> nchecked(0);
+					unsigned long long k = ++nchecked;
+					if ((k & (k - 1)) == 0)
+						fprintf(stderr, "FD2_CHECK ok %llu calls (last: %lu jobs, %lu scores)\n", k, block_dim, significant_num);
+				}
+			}
 			else if(projector.mdlZ!=0 && shifted != nullptr)
 				cuda_kernel_diff2_fine_pre<D2F_BLOCK_SIZE_REF3D,D2F_CHUNK_REF3D><<<block_dim,D2F_BLOCK_SIZE_REF3D,0,stream>>>(
 					eulers, shifted, projector, corr_img, diff2s, (unsigned)image_size,

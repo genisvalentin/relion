@@ -2113,6 +2113,17 @@ void getAllSquaredDifferencesFine(
 
 				CTIC(accMLO->timer,"Diff2CALL");
 
+#ifdef _CUDA_ENABLED
+				// FD2: scratch for the split fine-diff2 kernels, on the class stream (stream-ordered deferred free)
+				const size_t fd2_jobs = FPCMasks[iclass].jobOrigin.getSize();
+				const bool fd2_on = fd2Mode() != 0 && use_fd1 && projKernel.mdlZ != 0 && !accMLO->dataIs3D &&
+						!((baseMLO->iter == 1 && baseMLO->do_firstiter_cc) || baseMLO->do_always_cc) &&
+						fd2_jobs > 0 && fd2_jobs <= FD2_MAX_JOBS;
+				AccPtr<XFLOAT> fd2part = ptrFactory.make<XFLOAT>(fd2_on ? fd2_jobs * D2F_CHUNK_REF3D * 256 : (size_t)0,
+						accMLO->classStreams[iclass]);
+				if (fd2_on)
+					fd2part.deviceAlloc();
+#endif
 				runDiff2KernelFine(
 						projKernel,
 						~corr_img,
@@ -2142,6 +2153,7 @@ void getAllSquaredDifferencesFine(
 						accMLO->dataIs3D
 #ifdef _CUDA_ENABLED
 						, use_fd1 ? ~shifted : (XFLOAT *)nullptr
+						, fd2_on ? ~fd2part : (XFLOAT *)nullptr
 #endif
 						);
 

@@ -465,6 +465,145 @@ __global__ void cuda_kernel_diff2_fine_pre(
 
 
 
+// FD2 switch: RELION_FD2=0 reference kernel, 1 (default) split kernels, 2 both + bitwise comparison of every score
+static inline int fd2Mode()
+{
+	static const int m = [] { const char *e = getenv("RELION_FD2"); return (e != NULL && *e) ? atoi(e) : 1; }();
+	return m;
+}
+// largest job count served by FD2 (g_part = jobs x chunk x 256 floats; large job counts fill the GPU anyway)
+#define FD2_MAX_JOBS 2048
+
+/*
+ * FD2: cuda_kernel_diff2_fine_pre with the per-thread pixel sums of each job spread over several blocks.
+ * The reference kernel runs one 256-thread block per job (one orientation x up to chunk_sz translations); thread t sums
+ * the pixels t, t+256, t+512, ... in order, then a fixed shared-memory tree reduces the 256 sums. Local searches have
+ * few significant jobs per particle (often < 22), so the reference kernel runs a handful of blocks on the 22 SMs and
+ * waits on memory latency (Nsight Compute on L5: 8 blocks, 6% SM throughput). Here block (job, slice) runs the
+ * reference threads t = slice*TS .. slice*TS+TS-1 with the same per-thread order and expression (register
+ * accumulators, two passes in flight), writes the 256 sums per translation to g_part, and
+ * cuda_kernel_diff2_fine_pre_reduce performs the reference tree, + sum_init and the += into g_diff2s. Scores are
+ * bitwise identical to the reference kernel (RELION_FD2=2 runs both and compares every score).
+ */
+template<int TS, int chunk_sz>
+__global__ void __launch_bounds__(TS) cuda_kernel_diff2_fine_pre_part(
+		const XFLOAT * __restrict__ g_eulers,
+		const XFLOAT * __restrict__ g_shifted,
+		AccProjectorKernel projector,
+		const XFLOAT * __restrict__ g_corr_img,
+		XFLOAT * __restrict__ g_part,
+		unsigned image_size,
+		const unsigned long * __restrict__ d_rot_idx,
+		const unsigned long * __restrict__ d_trans_idx,
+		const unsigned long * __restrict__ d_job_idx,
+		const unsigned long * __restrict__ d_job_num)
+{
+	constexpr int BS = 256;   // block size of the reference kernel (D2F_BLOCK_SIZE_REF3D)
+	const unsigned long bid = blockIdx.x;
+	const int t = blockIdx.y * TS + threadIdx.x;
+	const unsigned trans_num = (unsigned)d_job_num[bid];
+	const unsigned long ix = d_rot_idx[d_job_idx[bid]];
+	const unsigned long iy0 = d_trans_idx[d_job_idx[bid]];
+	const XFLOAT e0 = __ldg(&g_eulers[ix*9  ]), e1 = __ldg(&g_eulers[ix*9+1]),
+	             e3 = __ldg(&g_eulers[ix*9+3]), e4 = __ldg(&g_eulers[ix*9+4]),
+	             e6 = __ldg(&g_eulers[ix*9+6]), e7 = __ldg(&g_eulers[ix*9+7]);
+
+	XFLOAT acc[chunk_sz];
+#pragma unroll
+	for (int k = 0; k < chunk_sz; k++)
+		acc[k] = (XFLOAT)0.0;
+
+	const unsigned pass_num(ceilfracf(image_size, BS));
+	auto load = [&](unsigned pass, XFLOAT &rr, XFLOAT &ri, XFLOAT &cr, XFLOAT (&sr)[chunk_sz], XFLOAT (&si)[chunk_sz]) -> bool
+	{
+		const unsigned long pixel = (pass * BS) + t;
+		if (pass >= pass_num || pixel >= image_size)
+			return false;
+		int x, y;
+		x =             pixel % projector.imgX;
+		y = floorfracf( pixel , projector.imgX);
+		if (y > projector.maxR)
+		{
+			if (y >= projector.imgY - projector.maxR)
+				y = y - projector.imgY;
+			else
+				x = projector.maxR;
+		}
+		projector.project3Dmodel(x, y, e0, e1, e3, e4, e6, e7, rr, ri);
+		cr = __ldg(&g_corr_img[pixel]);
+#pragma unroll
+		for (int k = 0; k < chunk_sz; k++)
+			if (k < trans_num)
+			{
+				const size_t o = 2 * ((size_t)(iy0 + k) * image_size + pixel);
+				sr[k] = __ldg(&g_shifted[o]);
+				si[k] = __ldg(&g_shifted[o + 1]);
+			}
+		return true;
+	};
+	auto accumulate = [&](XFLOAT rr, XFLOAT ri, XFLOAT cr, const XFLOAT (&sr)[chunk_sz], const XFLOAT (&si)[chunk_sz])
+	{
+#pragma unroll
+		for (int k = 0; k < chunk_sz; k++)
+			if (k < trans_num)
+			{
+				XFLOAT diff_real =  rr - sr[k];
+				XFLOAT diff_imag =  ri - si[k];
+				acc[k] += (diff_real * diff_real + diff_imag * diff_imag) * (XFLOAT)0.5 * cr;
+			}
+	};
+	for (unsigned pass = 0; pass < pass_num; pass += 2)
+	{
+		XFLOAT rr0, ri0, cr0, sr0[chunk_sz], si0[chunk_sz];
+		XFLOAT rr1, ri1, cr1, sr1[chunk_sz], si1[chunk_sz];
+		const bool v0 = load(pass, rr0, ri0, cr0, sr0, si0);
+		const bool v1 = load(pass + 1, rr1, ri1, cr1, sr1, si1);
+		if (v0)
+			accumulate(rr0, ri0, cr0, sr0, si0);
+		if (v1)
+			accumulate(rr1, ri1, cr1, sr1, si1);
+	}
+#pragma unroll
+	for (int k = 0; k < chunk_sz; k++)
+		if (k < trans_num)
+			g_part[(bid * chunk_sz + k) * BS + t] = acc[k];
+}
+
+template<int chunk_sz>
+__global__ void __launch_bounds__(256) cuda_kernel_diff2_fine_pre_reduce(
+		const XFLOAT * __restrict__ g_part,
+		XFLOAT *g_diff2s,
+		XFLOAT sum_init,
+		const unsigned long * __restrict__ d_job_idx,
+		const unsigned long * __restrict__ d_job_num)
+{
+	constexpr int BS = 256;
+	const unsigned long bid = blockIdx.x;
+	const int tid = threadIdx.x;
+	__shared__ XFLOAT s[BS * chunk_sz];
+	__shared__ XFLOAT s_outs[chunk_sz];
+	const unsigned trans_num = (unsigned)d_job_num[bid];
+	for (int itrans = 0; itrans < trans_num; itrans++)
+		s[itrans * BS + tid] = g_part[(bid * chunk_sz + itrans) * BS + tid];
+	__syncthreads();
+	for (int j = (BS / 2); j > 0; j /= 2)
+	{
+		if (tid < j)
+		{
+			for (int itrans = 0; itrans < trans_num; itrans++)
+			{
+				s[itrans * BS + tid] += s[itrans * BS + tid + j];
+			}
+		}
+		__syncthreads();
+	}
+	if (tid < trans_num)
+	{
+		s_outs[tid] = s[tid * BS] + sum_init;
+		g_diff2s[d_job_idx[bid] + tid] += s_outs[tid];
+	}
+}
+
 /*
  *   	CROSS-CORRELATION-BASED KERNELS
  */

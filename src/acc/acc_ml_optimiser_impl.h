@@ -1917,6 +1917,21 @@ void getAllSquaredDifferencesFine(
 				(int)op.local_Minvsigma2.xdim, (int)op.local_Minvsigma2.ydim, (int)op.local_Minvsigma2.xdim - 1);
 			LAUNCH_HANDLE_ERROR(cudaGetLastError());
 		}
+		// H13-FD3: grouped fine diff2 jobs for the FD1 kernel: all candidate translations of an orientation in one job
+		// (up to fd3_chunk) instead of runs of <= 4 contiguous ones, so each projection serves more translations.
+		// RELION_H13_FD3: unset/1 = on, 0 = off, 2 = check (the run-based jobs and the FD1 kernel also run on a copy of
+		// the scores and every score is compared bitwise; abort on any difference). RELION_H13_FD3_CHUNK = 16 or 32.
+		static const int fd3_mode = [] { const char *e = std::getenv("RELION_H13_FD3"); return (e && *e) ? atoi(e) : 1; }();
+		static const int fd3_chunk_env = [] { const char *e = std::getenv("RELION_H13_FD3_CHUNK"); return (e && *e) ? atoi(e) : 16; }();
+		const bool use_fd3 = use_fd1 && fd3_mode != 0;
+		const int fd3_chunk = use_fd3 ? (fd3_chunk_env > 16 ? 32 : 16) : 0;
+		const size_t n_cls = (size_t)(sp.iclass_max - sp.iclass_min + 1);
+		std::vector< AccPtr<size_t> > fd3_ref_origin(use_fd3 && fd3_mode == 2 ? n_cls : 0, ptrFactory.make<size_t>());
+		std::vector< AccPtr<size_t> > fd3_ref_extent(use_fd3 && fd3_mode == 2 ? n_cls : 0, ptrFactory.make<size_t>());
+		std::vector< AccPtr<XFLOAT> > fd3_ref_w(use_fd3 && fd3_mode == 2 ? n_cls : 0, ptrFactory.make<XFLOAT>());
+#else
+		const bool use_fd3 = false;
+		const int fd3_chunk = 0, fd3_mode = 0;
 #endif
 
 		CTOC(accMLO->timer,"kernel_init_1");
@@ -1977,6 +1992,9 @@ void getAllSquaredDifferencesFine(
                     chunkSize = D2F_CHUNK_DATA3D;
                 else
                     chunkSize = D2F_CHUNK_2D;
+                const int refChunkSize = chunkSize;
+                if (use_fd3)
+                    chunkSize = fd3_chunk;
 
                 // Do more significance checks on translations and create jobDivision
                 significant_num = makeJobsForDiff2Fine(op,
@@ -1987,7 +2005,31 @@ void getAllSquaredDifferencesFine(
                                                        nr_over_orient, nr_over_trans,
                                                        FinePassWeights,
                                                        FPCMasks[exp_iclass],   // ..and output into index-arrays mask...
-                                                       chunkSize);                    // ..based on a given maximum chunk-size
+                                                       chunkSize,                     // ..based on a given maximum chunk-size
+                                                       use_fd3);                      // H13-FD3: one job per orientation
+#ifdef _CUDA_ENABLED
+                if (use_fd3 && fd3_mode == 2 && significant_num > 0)
+                {
+                    // reference (upstream) job division: runs of contiguous translations of one orientation, <= refChunkSize
+                    const size_t c = exp_iclass - sp.iclass_min, fp = FPCMasks[exp_iclass].firstPos;
+                    std::vector<size_t> ro, rx;
+                    size_t prev_r = 0, prev_t = 0; int tk = 0;
+                    for (long int w = 0; w < significant_num; w++)
+                    {
+                        const size_t r = FinePassWeights.rot_idx[fp + w], t = FinePassWeights.trans_idx[fp + w];
+                        if (w == 0 || r != prev_r || t != prev_t + 1 || tk >= refChunkSize)
+                        {
+                            ro.push_back((size_t)w); rx.push_back(0); tk = 0;
+                        }
+                        rx.back()++; tk++; prev_r = r; prev_t = t;
+                    }
+                    fd3_ref_origin[c].setSize(ro.size()); fd3_ref_origin[c].hostAlloc();
+                    fd3_ref_extent[c].setSize(rx.size()); fd3_ref_extent[c].hostAlloc();
+                    for (size_t k = 0; k < ro.size(); k++) { fd3_ref_origin[c][k] = ro[k]; fd3_ref_extent[c][k] = rx[k]; }
+                    fd3_ref_origin[c].deviceAlloc(); fd3_ref_origin[c].cpToDevice();
+                    fd3_ref_extent[c].deviceAlloc(); fd3_ref_extent[c].cpToDevice();
+                }
+#endif
 
                 // extend size by number of significants found this class
                 newDataSize += significant_num;
@@ -2111,6 +2153,18 @@ void getAllSquaredDifferencesFine(
 				// Use the constructed mask to construct a partial class-specific input
 				IndexedDataArray thisClassFinePassWeights(FinePassWeights,FPCMasks[iclass]);
 
+#ifdef _CUDA_ENABLED
+				if (use_fd3 && fd3_mode == 2)
+				{
+					// H13-FD3 check: snapshot the scores before the kernel adds to them
+					const size_t c = iclass - sp.iclass_min;
+					fd3_ref_w[c].setSize(significant_num);
+					fd3_ref_w[c].deviceAlloc();
+					DEBUG_HANDLE_ERROR(cudaMemcpyAsync(~fd3_ref_w[c], ~thisClassFinePassWeights.weights, significant_num * sizeof(XFLOAT),
+							cudaMemcpyDeviceToDevice, accMLO->classStreams[iclass]));
+				}
+#endif
+
 				CTIC(accMLO->timer,"Diff2CALL");
 
 				runDiff2KernelFine(
@@ -2142,8 +2196,21 @@ void getAllSquaredDifferencesFine(
 						accMLO->dataIs3D
 #ifdef _CUDA_ENABLED
 						, use_fd1 ? ~shifted : (XFLOAT *)nullptr
+						, fd3_chunk
 #endif
 						);
+#ifdef _CUDA_ENABLED
+				if (use_fd3 && fd3_mode == 2)
+				{
+					// H13-FD3 check: the reference kernel on the upstream job division, into the snapshot
+					const size_t c = iclass - sp.iclass_min;
+					cuda_kernel_diff2_fine_pre<D2F_BLOCK_SIZE_REF3D,D2F_CHUNK_REF3D><<<fd3_ref_origin[c].getSize(),D2F_BLOCK_SIZE_REF3D,0,accMLO->classStreams[iclass]>>>(
+						~eulers[iclass-sp.iclass_min], ~shifted, projKernel, ~corr_img, ~fd3_ref_w[c], (unsigned)image_size,
+						(XFLOAT)(op.highres_Xi2_img[img_id] / 2.), ~thisClassFinePassWeights.rot_idx, ~thisClassFinePassWeights.trans_idx,
+						~fd3_ref_origin[c], ~fd3_ref_extent[c]);
+					LAUNCH_HANDLE_ERROR(cudaGetLastError());
+				}
+#endif
 
 //				#ifdef _CUDA_ENABLED
 //				DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
@@ -2167,6 +2234,33 @@ void getAllSquaredDifferencesFine(
 		DEBUG_HANDLE_ERROR(hipStreamSynchronize(hipStreamPerThread));
     #elif _CUDA_ENABLED
 		accMLO->joinFromClassStreams(sp.iclass_min, sp.iclass_max);
+		if (use_fd3 && fd3_mode == 2)
+		{
+			// H13-FD3 check: every score of the grouped kernel must equal the reference bitwise
+			DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
+			static std::atomic<long> fd3_calls(0), fd3_scores(0);
+			for (unsigned long iclass = sp.iclass_min; iclass <= sp.iclass_max; iclass++)
+			{
+				const size_t c = iclass - sp.iclass_min;
+				const size_t n = FPCMasks[iclass].weightNum;
+				if (n == 0 || fd3_ref_w[c].getSize() == 0)
+					continue;
+				std::vector<XFLOAT> a(n), b(n);
+				DEBUG_HANDLE_ERROR(cudaMemcpy(a.data(), &(~FinePassWeights.weights)[FPCMasks[iclass].firstPos], n * sizeof(XFLOAT), cudaMemcpyDeviceToHost));
+				DEBUG_HANDLE_ERROR(cudaMemcpy(b.data(), ~fd3_ref_w[c], n * sizeof(XFLOAT), cudaMemcpyDeviceToHost));
+				for (size_t i = 0; i < n; i++)
+					if (memcmp(&a[i], &b[i], sizeof(XFLOAT)) != 0)
+					{
+						fprintf(stderr, "FD3_CHECK MISMATCH part %ld class %lu score %zu of %zu: grouped %.9g reference %.9g (jobs %zu vs %zu)\n",
+								(long)op.part_id, iclass, i, n, (double)a[i], (double)b[i], (size_t)FPCMasks[iclass].jobOrigin.getSize(), (size_t)fd3_ref_origin[c].getSize());
+						REPORT_ERROR("H13-FD3 check: grouped fine diff2 differs from the reference");
+					}
+				const long nc = ++fd3_calls, ns = (fd3_scores += (long)n);
+				if ((nc & (nc - 1)) == 0)
+					fprintf(stderr, "FD3_CHECK ok %ld calls %ld scores (this call: %zu scores, jobs %zu grouped vs %zu reference)\n",
+							nc, ns, n, (size_t)FPCMasks[iclass].jobOrigin.getSize(), (size_t)fd3_ref_origin[c].getSize());
+			}
+		}
 	#elif _SYCL_ENABLED
 		if (accMLO->useStream())
 			for (unsigned long exp_iclass = sp.iclass_min; exp_iclass <= sp.iclass_max; exp_iclass++)

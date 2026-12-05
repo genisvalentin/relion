@@ -33,7 +33,8 @@ long int makeJobsForDiff2Fine(
 		long int nr_over_orient, long int nr_over_trans,
 		IndexedDataArray &FPW, // FPW=FinePassWeights
 		IndexedDataArrayMask &dataMask,
-		int chunk)
+		int chunk,
+		bool grouped)
 {
 	long unsigned w_base = dataMask.firstPos, w(0), k(0);
 	// be on the safe side with the jobArrays: make them as large as they could possibly be
@@ -74,8 +75,8 @@ long int makeJobsForDiff2Fine(
 				dataMask.jobExtent[k]++;       // increment number of transes this job
 				w++;
 			}
-			else if(tk!=0) 		  // start a new one with the same rotidx - we expect transes to be sequential.
-			{
+			else if(tk!=0 && !grouped) // start a new one with the same rotidx - we expect transes to be sequential.
+			{                          // (H13-FD3 grouped jobs carry per-entry translation indices: no split)
 				tk=0;             // reset counter
 				k++;              // use new element
 				dataMask.jobOrigin[k]=w;
@@ -1041,11 +1042,40 @@ void runBackProjectKernel(
 									std::fprintf(stderr, " BP8 dump written: %s\n", fname.c_str());
 								}
 							}
-							// enough blocks to fill the GPU for small images: split the orientations into up to 4 ranges
+							// Orientation ranges (gridDim.y). H13: split only when the pixel blocks alone cannot fill the GPU.
+							// Several worker threads launch back-projections concurrently, so a call whose pixel blocks already
+							// cover the resident capacity gains nothing from more blocks, and every range repeats the round
+							// set-up and restarts the voxel-cell merging (local searches: 3 -> 1 range = -1.5 s on FIX-BG-L3).
+							// Small images with many orientations (broad early iterations: 25 pixel blocks, hundreds of
+							// orientations) get about four waves, at least 8 orientations per range, at most 16 ranges.
+							// RELION_BP8_SPLIT=<n> forces n ranges; RELION_H13_BP8POLICY=0 restores min(4, 600/pixel blocks).
 							static const int bp8_split_env = std::getenv("RELION_BP8_SPLIT") ? atoi(std::getenv("RELION_BP8_SPLIT")) : 0;
+							static const bool h13_policy = !(std::getenv("RELION_H13_BP8POLICY") != nullptr && std::getenv("RELION_H13_BP8POLICY")[0] == '0');
 							const unsigned npxb = (imgX*imgY + BP8_THREADS - 1) / BP8_THREADS;
-							unsigned ny = bp8_split_env > 0 ? (unsigned)bp8_split_env : (unsigned)std::max(1ul, std::min(4ul, (600ul + npxb - 1) / npxb));
+							unsigned ny;
+							if (bp8_split_env > 0)
+								ny = (unsigned)bp8_split_env;
+							else if (h13_policy)
+							{
+								static const unsigned resident = [] {
+									int dev = 0, nsm = 1, bps = 1;
+									cudaGetDevice(&dev);
+									cudaDeviceGetAttribute(&nsm, cudaDevAttrMultiProcessorCount, dev);
+									cudaOccupancyMaxActiveBlocksPerMultiprocessor(&bps, cuda_kernel_backproject3D_bp8<false>, BP8_THREADS, 0);
+									return (unsigned)std::max(1, nsm * std::max(1, bps));
+								}();
+								if (npxb >= resident)
+									ny = 1;
+								else
+								{
+									ny = std::min(16u, (4u * resident + npxb - 1) / npxb);
+									ny = std::min(ny, (unsigned)std::max(1ul, imageCount / 8));
+								}
+							}
+							else
+								ny = (unsigned)std::max(1ul, std::min(4ul, (600ul + npxb - 1) / npxb));
 							if (ny > imageCount) ny = std::max(1ul, imageCount);
+							if (ny < 1) ny = 1;
 							const dim3 nblk(npxb, ny);
 							if(ctf_premultiplied)
 								cuda_kernel_backproject3D_bp8<true><<<nblk,BP8_THREADS,0,optStream>>>(
@@ -2002,7 +2032,8 @@ void runDiff2KernelFine(
 		long unsigned job_num_count,
 		bool do_CC,
 		bool data_is_3D,
-		XFLOAT *shifted)
+		XFLOAT *shifted,
+		int fd3_chunk)
 {
     long unsigned block_dim = job_num_count;
 
@@ -2034,6 +2065,17 @@ void runDiff2KernelFine(
 					job_num,
 					stream);
 #ifdef _CUDA_ENABLED
+			else if(projector.mdlZ!=0 && shifted != nullptr && fd3_chunk > 0)
+			{
+				if (fd3_chunk > 16)
+					cuda_kernel_diff2_fine_pre_g<D2F_BLOCK_SIZE_REF3D,32><<<block_dim,D2F_BLOCK_SIZE_REF3D,0,stream>>>(
+						eulers, shifted, projector, corr_img, diff2s, (unsigned)image_size,
+						(XFLOAT)(op.highres_Xi2_img[img_id] / 2.), rot_idx, trans_idx, job_idx, job_num);
+				else
+					cuda_kernel_diff2_fine_pre_g<D2F_BLOCK_SIZE_REF3D,16><<<block_dim,D2F_BLOCK_SIZE_REF3D,0,stream>>>(
+						eulers, shifted, projector, corr_img, diff2s, (unsigned)image_size,
+						(XFLOAT)(op.highres_Xi2_img[img_id] / 2.), rot_idx, trans_idx, job_idx, job_num);
+			}
 			else if(projector.mdlZ!=0 && shifted != nullptr)
 				cuda_kernel_diff2_fine_pre<D2F_BLOCK_SIZE_REF3D,D2F_CHUNK_REF3D><<<block_dim,D2F_BLOCK_SIZE_REF3D,0,stream>>>(
 					eulers, shifted, projector, corr_img, diff2s, (unsigned)image_size,

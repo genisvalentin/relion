@@ -462,6 +462,89 @@ __global__ void cuda_kernel_diff2_fine_pre(
 	}
 }
 
+/*
+ * H13-FD3: cuda_kernel_diff2_fine_pre for grouped jobs. makeJobsForDiff2Fine(..., grouped = true) puts all candidate
+ * translations of one orientation into one job (up to chunk_sz) instead of runs of at most 4 contiguous translations,
+ * so each reference projection is computed once per orientation and pixel instead of once per run (broad posteriors:
+ * BG iteration 2 has 3.3x fewer jobs at chunk 16). The translations of a job are no longer contiguous, so their
+ * indices are read per entry (d_trans_idx[job origin + i]) instead of as origin + i. Every score is formed exactly as
+ * in cuda_kernel_diff2_fine_pre (same per-thread pixel order, same shared-memory tree, same final addition), so the
+ * results are bitwise identical; only the assignment of translations to blocks changes.
+ */
+template<int block_sz, int chunk_sz>
+__global__ void __launch_bounds__(block_sz) cuda_kernel_diff2_fine_pre_g(
+		const XFLOAT * __restrict__ g_eulers,
+		const XFLOAT * __restrict__ g_shifted,
+		AccProjectorKernel projector,
+		const XFLOAT * __restrict__ g_corr_img,
+		XFLOAT *g_diff2s,
+		unsigned image_size,
+		XFLOAT sum_init,
+		const unsigned long * __restrict__ d_rot_idx,
+		const unsigned long * __restrict__ d_trans_idx,
+		const unsigned long * __restrict__ d_job_idx,
+		const unsigned long * __restrict__ d_job_num)
+{
+	const unsigned bid = blockIdx.x;
+	const unsigned tid = threadIdx.x;
+
+	__shared__ XFLOAT s[block_sz*chunk_sz];
+	__shared__ unsigned s_t[chunk_sz];
+
+	const unsigned trans_num = (unsigned)d_job_num[bid];
+	const unsigned long w0 = d_job_idx[bid];
+	for (unsigned itrans = 0; itrans < trans_num; itrans++)
+		s[itrans*block_sz + tid] = (XFLOAT)0.0;
+	if (tid < trans_num)
+		s_t[tid] = (unsigned)d_trans_idx[w0 + tid];
+	const unsigned long ix = d_rot_idx[w0];
+	__syncthreads();
+
+	const unsigned pass_num = (image_size + block_sz - 1) / block_sz;
+	for (unsigned pass = 0; pass < pass_num; pass++)
+	{
+		const unsigned pixel = pass * block_sz + tid;
+		if (pixel < image_size)
+		{
+			int x = pixel % projector.imgX;
+			int y = floorfracf(pixel, projector.imgX);
+			if (y > projector.maxR)
+			{
+				if (y >= projector.imgY - projector.maxR)
+					y = y - projector.imgY;
+				else
+					x = projector.maxR;
+			}
+			XFLOAT ref_real, ref_imag;
+			projector.project3Dmodel(
+				x, y,
+				__ldg(&g_eulers[ix*9  ]), __ldg(&g_eulers[ix*9+1]),
+				__ldg(&g_eulers[ix*9+3]), __ldg(&g_eulers[ix*9+4]),
+				__ldg(&g_eulers[ix*9+6]), __ldg(&g_eulers[ix*9+7]),
+				ref_real, ref_imag);
+			const XFLOAT corr = __ldg(&g_corr_img[pixel]);
+			for (unsigned itrans = 0; itrans < trans_num; itrans++)
+			{
+				const size_t o = 2 * ((size_t)s_t[itrans] * image_size + pixel);
+				const XFLOAT shifted_real = __ldg(&g_shifted[o]);
+				const XFLOAT shifted_imag = __ldg(&g_shifted[o + 1]);
+				const XFLOAT diff_real = ref_real - shifted_real;
+				const XFLOAT diff_imag = ref_imag - shifted_imag;
+				s[itrans*block_sz + tid] += (diff_real * diff_real + diff_imag * diff_imag) * (XFLOAT)0.5 * corr;
+			}
+		}
+		__syncthreads();
+	}
+	for (int j = (block_sz/2); j > 0; j /= 2)
+	{
+		if (tid < j)
+			for (unsigned itrans = 0; itrans < trans_num; itrans++)
+				s[itrans*block_sz + tid] += s[itrans*block_sz + tid + j];
+		__syncthreads();
+	}
+	if (tid < trans_num)
+		g_diff2s[w0 + tid] += s[tid*block_sz] + sum_init;
+}
 
 
 

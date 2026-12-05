@@ -29,7 +29,8 @@ long int makeJobsForDiff2Fine(
 		long int nr_over_orient, long int nr_over_trans,
 		IndexedDataArray &FPW, // FPW=FinePassWeights
 		IndexedDataArrayMask &dataMask,
-		int chunk);
+		int chunk,
+		bool grouped = false);   // H13-FD3: one job per orientation (up to chunk), translations need not be contiguous
 
 /*
  * This assisting function goes over the weight-array and groups all weights with shared
@@ -285,7 +286,8 @@ void runDiff2KernelFine(
 		long unsigned job_num_count,
 		bool do_CC,
 		bool data_is_3D,
-		XFLOAT *shifted = nullptr);   // FD1: precomputed translated images (REF3D, 2D data) or nullptr
+		XFLOAT *shifted = nullptr,    // FD1: precomputed translated images (REF3D, 2D data) or nullptr
+		int fd3_chunk = 0);           // H13-FD3: >0 = grouped jobs of up to this many translations (needs shifted)
 
 void runCollect2jobs(	int grid_dim,
 						XFLOAT * oo_otrans_x,          // otrans-size -> make const

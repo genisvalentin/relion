@@ -730,6 +730,11 @@ void launchCfg(const XFLOAT *eulers, const float2 *img_t, const XFLOAT *fp, cons
 	int base = gx * gz;
 	int target = 2 * numSMs() * bps;             // aim for ~2 full waves
 	int ksplit = forcedKsplit() > 0 ? forcedKsplit() : (target + base - 1) / base;
+	// H13: at most 16 pixel splits. Worker threads launch concurrently, so the two-wave target per launch over-splits
+	// small local searches (more partial-sum atomics, no gain in fill); forced 8 or 16 both beat the uncapped value on
+	// FIX-BG-L3 (local it11-20 -0.4 s). RELION_H13_KSPLIT_CAP=<n> (0 = uncapped).
+	static const int ksplit_cap = envInt("RELION_H13_KSPLIT_CAP", 16);
+	if (forcedKsplit() <= 0 && ksplit_cap > 0 && ksplit > ksplit_cap) ksplit = ksplit_cap;
 	int maxsplit = (chunks + 1) / 2;              // keep >= 2 super-chunks per split
 	if (ksplit > maxsplit) ksplit = maxsplit;
 	if (ksplit < 1) ksplit = 1;

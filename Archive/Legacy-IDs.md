@@ -88,6 +88,7 @@ One canonical target per historical ID. Some umbrella IDs have additional succes
 | `I49-S2` | [[I49]] |
 | `I49-S3` | [[I49]] |
 | `I49-S4` | [[I49]] |
+| `I59-S1` | [[I59]] |
 | `I01` | [[I01]] |
 | `I02` | [[I02]] |
 | `I03` | [[I02]] |

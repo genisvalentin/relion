@@ -59,6 +59,154 @@ static inline bool pinnedH2DOn()
 	static const bool on = !(getenv("RELION_H7_S9_H2D") != NULL && getenv("RELION_H7_S9_H2D")[0] == '0');
 	return on;
 }
+// One ring per worker thread. Every staged copy re-records the event of its (segment, stream) slot right after the
+// copy is queued, so a segment's fence never refers to a stream after the copy was issued (streams are destroyed with
+// the E-step's bundles; the ring outlives them). A segment is rewritten only after all its slot events completed.
+// Errors from the ring's own calls are cleared, so they can never surface in RELION's launch checks.
+struct H2DRing
+{
+	static const int NSEG = 4;
+	struct Slot { cudaStream_t s; cudaEvent_t e; };
+	unsigned char *base = NULL;
+	size_t segBytes = 0;
+	size_t pos = 0;                 // next free byte
+	int seg = 0;                    // segment that holds pos
+	bool failed = false;
+	std::vector<Slot> fence[NSEG];
+	std::vector<cudaEvent_t> spare;
+	int dev = -1;
+
+	~H2DRing()
+	{
+		// thread exit: wait for queued copies that still read the ring, then release it (errors ignored: at process
+		// exit the context may already be gone)
+		if (base == NULL) return;
+		for (int k = 0; k < NSEG; k++)
+		{
+			for (Slot &x : fence[k]) { cudaEventSynchronize(x.e); cudaEventDestroy(x.e); }
+			fence[k].clear();
+		}
+		for (cudaEvent_t e : spare) cudaEventDestroy(e);
+		cudaFreeHost(base);
+		cudaGetLastError();
+		base = NULL;
+	}
+	bool init()
+	{
+		if (base != NULL) return true;
+		if (failed) return false;
+		size_t mb = (getenv("RELION_H7_S9_RING_MB") != NULL) ? (size_t) atoi(getenv("RELION_H7_S9_RING_MB")) : 16;
+		if (mb < 4) mb = 4;
+		size_t bytes = mb << 20;
+		if (cudaHostAlloc((void **) &base, bytes, cudaHostAllocPortable) != cudaSuccess)
+		{
+			cudaGetLastError();
+			base = NULL;
+			failed = true;
+			return false;
+		}
+		cudaGetDevice(&dev);
+		segBytes = bytes / NSEG;
+		pos = 0; seg = 0;
+		return true;
+	}
+	// wait until every copy that read segment k has completed
+	void drain(int k)
+	{
+		for (Slot &x : fence[k])
+		{
+			cudaEventSynchronize(x.e);
+			spare.push_back(x.e);
+		}
+		fence[k].clear();
+		cudaGetLastError();
+	}
+	// staging space for n bytes (n <= segBytes); NULL if unavailable
+	void *take(size_t n)
+	{
+		if (!init() || n > segBytes) return NULL;
+		size_t a = (n + 255) & ~(size_t) 255;
+		size_t segEnd = (size_t) (seg + 1) * segBytes;
+		if (pos + a > segEnd)
+		{
+			seg = (seg + 1) % NSEG;
+			drain(seg);
+			pos = (size_t) seg * segBytes;
+		}
+		void *p = base + pos;
+		pos += a;
+		return p;
+	}
+	// fence the copy just queued on s from the current segment; false if no event could be recorded
+	bool fenceCopy(cudaStream_t s)
+	{
+		for (Slot &x : fence[seg])
+			if (x.s == s)
+				return cudaEventRecord(x.e, s) == cudaSuccess;
+		cudaEvent_t e;
+		if (!spare.empty()) { e = spare.back(); spare.pop_back(); }
+		else if (cudaEventCreateWithFlags(&e, cudaEventDisableTiming) != cudaSuccess) return false;
+		if (cudaEventRecord(e, s) != cudaSuccess) { spare.push_back(e); return false; }
+		fence[seg].push_back(Slot{s, e});
+		return true;
+	}
+};
+static inline H2DRing &ring()
+{
+	static thread_local H2DRing r;
+	return r;
+}
+static inline cudaError_t h2d(void *d, const void *h, size_t n, cudaStream_t stream)
+{
+	if (n >= ((size_t) 16 << 10) && n <= ((size_t) 4 << 20) && pinnedH2DOn())
+	{
+		H2DRing &r = ring();
+		int dev = -1;
+		if (r.base != NULL) cudaGetDevice(&dev);
+		if (r.base == NULL || dev == r.dev)
+		{
+			void *p = r.take(n);
+			if (p != NULL)
+			{
+				memcpy(p, h, n);
+				cudaError_t err = cudaMemcpyAsync(d, p, n, cudaMemcpyHostToDevice, stream);
+				if (err != cudaSuccess) return err;
+				if (!r.fenceCopy(stream))
+				{
+					// cannot fence this copy: finish it now so the segment stays safe to reuse
+					cudaGetLastError();
+					return cudaStreamSynchronize(stream);
+				}
+				return cudaSuccess;
+			}
+		}
+	}
+	return cudaMemcpyAsync(d, h, n, cudaMemcpyHostToDevice, stream);
+}
+}
+
+template< typename T>
+static inline
+void cudaCpyHostToDevice( T *h_ptr, T *d_ptr, size_t size)
+{
+	DEBUG_HANDLE_ERROR(cudaMemcpy( d_ptr, h_ptr, size * sizeof(T), cudaMemcpyHostToDevice));
+};
+
+// H7-S9 slice a: host-to-device copies from pageable memory go through a per-thread pinned staging ring.
+// A pageable cudaMemcpyAsync H2D copies the bytes into the driver's shared pinned staging pool before it returns;
+// with eight workers per follower those copies wait on the pool (FIX-BG-L3 local search, opt/int8, traced: 4.8
+// copies of 64-256 KB per particle-iteration at 104 us each, 1.7 of 256 KB-1 MB at 118 us). Here the bytes go into
+// this thread's own pinned ring and the DMA is queued from there: same bytes, same stream order, and the call returns
+// after the host copy, exactly like the pageable call. A ring segment is reused only after events recorded on every
+// stream that copied from it have completed. Copies below 16 KB (inlined by the driver) and above 4 MB keep the
+// direct call. RELION_H7_S9_H2D=0 restores the direct calls; RELION_H7_S9_RING_MB sets the ring size (default 16).
+namespace h7s9
+{
+static inline bool pinnedH2DOn()
+{
+	static const bool on = !(getenv("RELION_H7_S9_H2D") != NULL && getenv("RELION_H7_S9_H2D")[0] == '0');
+	return on;
+}
 struct H2DRing
 {
 	static const int NSEG = 4;

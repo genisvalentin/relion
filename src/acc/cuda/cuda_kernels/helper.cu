@@ -72,12 +72,14 @@ __global__ void cuda_kernel_exponentiate_weights_fine(
 		long int pos = d_job_idx[jobid];
 		// index of comparison
 		long int ix = d_rot_id   [pos];   // each thread gets its own orient...
-		long int iy = d_trans_idx[pos];   // ...and it's starting trans...
 		long int in = d_job_num  [jobid]; // ...AND the number of translations to go through
 
 		int c_itrans;
-		for (int itrans=0; itrans < in; itrans++, iy++)
+		for (int itrans=0; itrans < in; itrans++)
 		{
+			// H13-FD3: the translation of every entry is read (grouped fine jobs are not contiguous in translation);
+			// for contiguous jobs d_trans_idx[pos+itrans] == d_trans_idx[pos]+itrans, as the old iy++ assumed.
+			const long int iy = d_trans_idx[pos+itrans];
 			c_itrans = ( iy - (iy % oversamples_trans))/ oversamples_trans;
 
 			if( g_weights[pos+itrans] < min_d || g_pdf_orientation_zeros[ix] || g_pdf_offset_zeros[c_itrans])

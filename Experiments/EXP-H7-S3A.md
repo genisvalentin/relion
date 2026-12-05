@@ -69,6 +69,8 @@ In the global iterations (A2 blocks), every particle passes three `accDoExpectat
 
 Follower CPU time rose by 28 cpu-s, because `cudaStreamSynchronize` spins.
 
+**Where these numbers come from.** The stage-timer table printed in `s3a.out` is all zeros, because the script took the first `STAGE_TIMERS` block, which is the leader's (calls 0). The values above are follower 1's block (calls > 0) in `runs/H7/s3/a/bg/tim-{base,cand}/run.log`; each log holds three blocks, one per rank.
+
 **Host wait-policy screen** (`sched.sh`, same binary @ `448fc21f`, `RELION_H7_SCHED` → `cudaSetDeviceFlags`; the flags apply to the active primary context, rc 0):
 
 | Arm | Wall s |

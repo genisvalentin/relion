@@ -38,15 +38,17 @@ static inline bool h7s10Eligible(MlOptimiser *baseMLO, MlClass *accMLO, Optimisa
 		!(baseMLO->has_converged && baseMLO->do_use_reconstruct_images) && baseMLO->do_map;
 }
 
-// Device float Minvsigma2 for (optics group, size), taken from op.local_Minvsigma2 (the host array of the current
-// pass) on the first request of this E-step. NULL when the host array does not have that size.
-template <class MlClass>
-static inline XFLOAT *h7s10Minv(MlClass *accMLO, OptimisationParamters &op, int group, size_t n, AccPtrFactory &f)
+// Device float Minvsigma2 for (optics group, size, kind), taken from op.local_Minvsigma2 (the host array of the
+// current pass; kind 1 = weighted sums, after storeWeightedSums has set its DC term) on the first request of this
+// E-step. NULL when the host array does not have that size.
+// f: AccPtrFactory or AccPtr (anything with make<T>(size): allocator and stream of the consumer)
+template <class MlClass, class F>
+static inline XFLOAT *h7s10Minv(MlClass *accMLO, OptimisationParamters &op, int group, size_t n, int kind, F &f)
 {
 	if (!accMLO->s10minv)
 		accMLO->s10minv = std::shared_ptr<void>(new h7s10::MinvCache(), [](void *p) { delete (h7s10::MinvCache *) p; });
 	h7s10::MinvCache *c = (h7s10::MinvCache *) accMLO->s10minv.get();
-	XFLOAT *d = c->find(group, n);
+	XFLOAT *d = c->find(group, n, kind);
 	if (d != NULL)
 		return d;
 	if ((size_t) op.local_Minvsigma2.nzyxdim != n)
@@ -54,7 +56,8 @@ static inline XFLOAT *h7s10Minv(MlClass *accMLO, OptimisationParamters &op, int 
 	h7s10::MinvCache::Entry e;
 	e.group = group;
 	e.size = n;
-	e.d.reset(new AccPtr<XFLOAT>(f.make<XFLOAT>(n)));
+	e.kind = kind;
+	e.d.reset(new AccPtr<XFLOAT>(f.template make<XFLOAT>(n)));
 	e.d->allAlloc();
 	for (size_t i = 0; i < n; i++)
 		(*e.d)[i] = *(op.local_Minvsigma2.data + i);
@@ -63,22 +66,52 @@ static inline XFLOAT *h7s10Minv(MlClass *accMLO, OptimisationParamters &op, int 
 	return ~(*c->e.back().d);
 }
 
-// Coarse/fine pass: build Fimg_ (re, im) and corr_img on the device instead of uploading the host-built arrays.
-// Returns false (caller uploads) when the particle has no device data or sizes do not match.
-template <class MlClass>
-static inline bool h7s10Pass(MlOptimiser *baseMLO, MlClass *accMLO, OptimisationParamters &op, AccPtrFactory &f,
-		AccPtr<XFLOAT> &Fimg_, AccPtr<XFLOAT> &corr_img, size_t image_size, int pass_size, int optics_group,
-		long int group_id, XFLOAT scale_correction)
+// Fill op.Fimg / op.Fimg_nomask from the device transforms when they were not downloaded (mode 1) and a host consumer
+// needs them (same float -> double conversion as normalizeAndTransformImage).
+static inline void h7s10EnsureHost(OptimisationParamters &op)
+{
+	h7s10::ParticleData *pd = h7s10::get(op.s10);
+	if (pd == NULL || pd->hostValid)
+		return;
+	AccPtr<ACCCOMPLEX> *src[2] = { pd->fimg.get(), pd->fimgNomask.get() };
+	MultidimArray<Complex > *dst[2] = { &op.Fimg.at(0), &op.Fimg_nomask.at(0) };
+	for (int k = 0; k < 2; k++)
+	{
+		src[k]->cpToHost();
+		src[k]->streamSync();
+		MultidimArray<Complex > &o = *dst[k];
+		for (unsigned long i = 0; i < o.nzyxdim; i++)
+		{
+			o.data[i].real = (RFLOAT) (*src[k])[i].x;
+			o.data[i].imag = (RFLOAT) (*src[k])[i].y;
+		}
+	}
+	pd->hostValid = true;
+}
+
+// Coarse/fine pass: Minvsigma2 for a device-built Fimg_/corr_img, or NULL when the particle has no device data or the
+// sizes do not match (the caller then builds and uploads the host arrays).
+template <class MlClass, class F>
+static inline XFLOAT *h7s10PassMinv(MlClass *accMLO, OptimisationParamters &op, F &f, size_t image_size,
+		int pass_size, int optics_group)
 {
 	h7s10::ParticleData *pd = h7s10::get(op.s10);
 	if (pd == NULL || !pd->ready())
-		return false;
+		return NULL;
 	const int np = pass_size, nph = pass_size / 2 + 1;
 	if ((size_t) np * nph != image_size || np > pd->cy || nph > pd->cx)
-		return false;
-	XFLOAT *minv = h7s10Minv(accMLO, op, optics_group, image_size, f);
-	if (minv == NULL)
-		return false;
+		return NULL;
+	return h7s10Minv(accMLO, op, optics_group, image_size, 0, f);
+}
+
+// Coarse/fine pass: build Fimg_ (re, im) and corr_img on the device (mode 2: compare with the host-built arrays).
+template <class MlClass>
+static inline void h7s10PassLaunch(MlOptimiser *baseMLO, MlClass *accMLO, OptimisationParamters &op, XFLOAT *minv,
+		AccPtr<XFLOAT> &Fimg_, AccPtr<XFLOAT> &corr_img, size_t image_size, int pass_size, long int group_id,
+		XFLOAT scale_correction)
+{
+	h7s10::ParticleData *pd = h7s10::get(op.s10);
+	const int np = pass_size, nph = pass_size / 2 + 1;
 	const bool identity = (np == pd->cy && nph == pd->cx);
 	const XFLOAT myscale = baseMLO->mymodel.scale_correction[group_id];
 	const int nb = (int) ((image_size + 255) / 256);
@@ -94,7 +127,6 @@ static inline bool h7s10Pass(MlOptimiser *baseMLO, MlClass *accMLO, Optimisation
 		h7s10::checkEqual(~Fimg_, Fimg_.getHostPtr(), 2 * image_size, Fimg_.getStream(), "pass Fimg_", (long) op.part_id);
 		h7s10::checkEqual(~corr_img, corr_img.getHostPtr(), image_size, corr_img.getStream(), "pass corr_img", (long) op.part_id);
 	}
-	return true;
 }
 #endif
 
@@ -622,6 +654,7 @@ void getFourierTransformsAndCtfs(long int part_id,
                 s10pd->fimg.reset(new AccPtr<ACCCOMPLEX>(d_img.make<ACCCOMPLEX>(nF)));
                 s10pd->cy = (int) current_size_y;
                 s10pd->cx = (int) current_size_x;
+                s10pd->hostValid = !h7s10::skipHost();
             }
 #endif
             AccUtilities::normalizeAndTransformImage<MlClass>(	 d_img,		// input  acc-side  Array
@@ -631,7 +664,7 @@ void getFourierTransformsAndCtfs(long int part_id,
                                                                  current_size_y,
                                                                  current_size_z
 #ifdef _CUDA_ENABLED
-                                                                 , s10pd ? s10pd->fimgNomask.get() : NULL
+                                                                 , s10pd ? s10pd->fimgNomask.get() : NULL, s10pd != NULL && h7s10::skipHost()
 #endif
                                                                  );
 #ifdef _HIP_ENABLED
@@ -811,7 +844,8 @@ void getFourierTransformsAndCtfs(long int part_id,
                                                                  current_size_y,
                                                                  current_size_z
 #ifdef _CUDA_ENABLED
-                                                                 , (img_id == 0 && h7s10::get(op.s10) != NULL) ? h7s10::get(op.s10)->fimg.get() : NULL   // H7-S10
+                                                                 , (img_id == 0 && h7s10::get(op.s10) != NULL) ? h7s10::get(op.s10)->fimg.get() : NULL,   // H7-S10
+                                                                 img_id == 0 && h7s10::get(op.s10) != NULL && h7s10::skipHost()
 #endif
                                                                  );
 #ifdef _HIP_ENABLED
@@ -1043,7 +1077,10 @@ void getFourierTransformsAndCtfs(long int part_id,
 				pd->fimgNomask->setStream(pd->fctf->getStream());
 			}
 			else
+			{
+				h7s10EnsureHost(op);   // cannot happen for 2D particles; keep the host path consistent anyway
 				op.s10.reset();
+			}
 		}
 #endif
 
@@ -1469,10 +1506,20 @@ void getAllSquaredDifferencesCoarse(
 
 		int exp_current_image_size = (baseMLO->strict_highres_exp > 0.|| baseMLO->adaptive_oversampling > 0) ?
 				baseMLO->image_coarse_size[optics_group] : baseMLO->image_current_size[optics_group];
+#ifdef _CUDA_ENABLED
+		// H7-S10: device-built Fimg_/corr_img when s10minv != NULL; host arrays only for the fallback or the check mode
+		XFLOAT *s10minv = (img_id == 0) ? h7s10PassMinv(accMLO, op, ptrFactory, image_size, exp_current_image_size, optics_group) : NULL;
+		const bool s10host = (s10minv == NULL) || h7s10::checking();
+		if (s10host)
+			h7s10EnsureHost(op);
+#else
+		const bool s10host = true;
+#endif
 		MultidimArray<Complex > Fimg;
-		windowFourierTransform(op.Fimg[img_id], Fimg, exp_current_image_size);
+		if (s10host)
+			windowFourierTransform(op.Fimg[img_id], Fimg, exp_current_image_size);
 
-		for (unsigned long i = 0; i < image_size; i ++)
+		for (unsigned long i = 0; s10host && i < image_size; i ++)
 		{
 			XFLOAT pixel_correction = 1.0/scale_correction;
 			if (baseMLO->do_ctf_correction && fabs(op.local_Fctf[img_id].data[i]) > 1e-8)
@@ -1497,6 +1544,8 @@ void getAllSquaredDifferencesCoarse(
 
 		// To speed up calculation, several image-corrections are grouped into a single pixel-wise "filter", or image-correciton
 
+		if (s10host)
+		{
 #ifdef _SYCL_ENABLED
 		corr_img.setAccType(accCPU);
 #endif
@@ -1504,9 +1553,12 @@ void getAllSquaredDifferencesCoarse(
 #ifdef _SYCL_ENABLED
 		corr_img.setAccType(accSYCL);
 #endif
+		}
 #ifdef _CUDA_ENABLED
-		if (!h7s10Pass(baseMLO, accMLO, op, ptrFactory, Fimg_, corr_img, image_size, exp_current_image_size,
-				optics_group, group_id, scale_correction))   // H7-S10: built on the device
+		if (s10minv != NULL)   // H7-S10: built on the device
+			h7s10PassLaunch(baseMLO, accMLO, op, s10minv, Fimg_, corr_img, image_size, exp_current_image_size,
+					group_id, scale_correction);
+		else
 #endif
 		{
 			Fimg_.cpToDevice();
@@ -1786,10 +1838,20 @@ void getAllSquaredDifferencesFine(
 		XFLOAT scale_correction = baseMLO->do_scale_correction ? baseMLO->mymodel.scale_correction[group_id] : 1;
 
 		int exp_current_image_size = (baseMLO->strict_highres_exp > 0.) ? baseMLO->image_coarse_size[optics_group] : baseMLO->image_current_size[optics_group];
+#ifdef _CUDA_ENABLED
+		// H7-S10: device-built Fimg_/corr_img when s10minv != NULL; host arrays only for the fallback or the check mode
+		XFLOAT *s10minv = (img_id == 0) ? h7s10PassMinv(accMLO, op, ptrFactory, image_size, exp_current_image_size, optics_group) : NULL;
+		const bool s10host = (s10minv == NULL) || h7s10::checking();
+		if (s10host)
+			h7s10EnsureHost(op);
+#else
+		const bool s10host = true;
+#endif
 		MultidimArray<Complex > Fimg, Fimg_nomask;
-		windowFourierTransform(op.Fimg[img_id], Fimg, exp_current_image_size);
+		if (s10host)
+			windowFourierTransform(op.Fimg[img_id], Fimg, exp_current_image_size);
 
-		for (unsigned long i = 0; i < image_size; i ++)
+		for (unsigned long i = 0; s10host && i < image_size; i ++)
 		{
 			XFLOAT pixel_correction = 1.0/scale_correction;
 			if (baseMLO->do_ctf_correction && fabs(op.local_Fctf[img_id].data[i]) > 1e-8)
@@ -1814,6 +1876,8 @@ void getAllSquaredDifferencesFine(
 
 		CTIC(accMLO->timer,"kernel_init_1");
 
+		if (s10host)
+		{
 #ifdef _SYCL_ENABLED
 		corr_img.setAccType(accCPU);
 #endif
@@ -1821,12 +1885,15 @@ void getAllSquaredDifferencesFine(
 #ifdef _SYCL_ENABLED
 		corr_img.setAccType(accSYCL);
 #endif
+		}
 
 		trans_xyz.cpToDevice();
 
 #ifdef _CUDA_ENABLED
-		if (!h7s10Pass(baseMLO, accMLO, op, ptrFactory, Fimg_, corr_img, image_size, exp_current_image_size,
-				optics_group, group_id, scale_correction))   // H7-S10: built on the device
+		if (s10minv != NULL)   // H7-S10: built on the device
+			h7s10PassLaunch(baseMLO, accMLO, op, s10minv, Fimg_, corr_img, image_size, exp_current_image_size,
+					group_id, scale_correction);
+		else
 #endif
 		{
 			Fimg_.cpToDevice();
@@ -3492,10 +3559,32 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 
 			CTIC(accMLO->timer,"translation_3");
 
+#ifdef _CUDA_ENABLED
+			// H7-S10: Fimgs/ctfs/Minvsigma2s built on the device when s10minv != NULL; host arrays only for the fallback
+			// or the check mode (storeWeightedSums has already set the DC term of op.local_Minvsigma2: kind 1)
+			h7s10::ParticleData *s10pd = h7s10::get(op.s10);
+			const int s10np = baseMLO->image_current_size[optics_group], s10nph = s10np / 2 + 1;
+			XFLOAT *s10minv = (s10pd != NULL && s10pd->ready() && img_id == 0 && baseMLO->do_map &&
+					s10np <= s10pd->cy && s10nph <= s10pd->cx) ?
+					h7s10Minv(accMLO, op, optics_group, (size_t) s10np * s10nph, 1, ptrFactory) : NULL;
+			const bool s10host = (s10minv == NULL) || h7s10::checking();
+			if (s10host)
+				h7s10EnsureHost(op);
+#else
+			const bool s10host = true;
+#endif
 			MultidimArray<Complex > Fimg, Fimg_nonmask;
+			unsigned long image_size;
+			if (s10host)
+			{
 			windowFourierTransform(op.Fimg[img_id], Fimg, baseMLO->image_current_size[optics_group]); //TODO PO isen't this already done in getFourierTransformsAndCtfs?
 			windowFourierTransform(op.Fimg_nomask[img_id], Fimg_nonmask, baseMLO->image_current_size[optics_group]);
-			unsigned long image_size = Fimg.nzyxdim;
+			image_size = Fimg.nzyxdim;
+			}
+#ifdef _CUDA_ENABLED
+			else
+				image_size = (unsigned long) s10np * s10nph;
+#endif
 
 			size_t re_offset = 0*(size_t)image_size;
 			size_t im_offset = 1*(size_t)image_size;
@@ -3508,7 +3597,7 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 #endif
 			Fimgs.allAlloc();
 
-			for (unsigned long i = 0; i < image_size; i ++)
+			for (unsigned long i = 0; s10host && i < image_size; i ++)
 			{
 				Fimgs[re_offset+i] = Fimg.data[i].real;
 				Fimgs[im_offset+i] = Fimg.data[i].imag;
@@ -3517,11 +3606,7 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 			}
 
 #ifdef _CUDA_ENABLED
-			// H7-S10: device-built below (after ctfs and Minvsigma2s are known) for particles with device data
-			h7s10::ParticleData *s10pd = h7s10::get(op.s10);
-			const bool s10sws = s10pd != NULL && s10pd->ready() && img_id == 0 &&
-					(int) Fimg.ydim <= s10pd->cy && (int) Fimg.xdim <= s10pd->cx && (size_t) Fimg.ydim * Fimg.xdim == image_size;
-			if (!s10sws)
+			if (s10minv == NULL)   // H7-S10: otherwise device-built below
 #endif
 			Fimgs.cpToDevice();
 
@@ -3562,17 +3647,17 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 
 			if (baseMLO->do_ctf_correction)
 			{
-				for (unsigned long i = 0; i < image_size; i++)
+				for (unsigned long i = 0; s10host && i < image_size; i++)
 					ctfs[i] = (XFLOAT) op.local_Fctf[img_id].data[i] * part_scale;
 			}
 			else //TODO should be handled by memset
 			{
-				for (unsigned long i = 0; i < image_size; i++)
+				for (unsigned long i = 0; s10host && i < image_size; i++)
 					ctfs[i] = part_scale;
 			}
 
 #ifdef _CUDA_ENABLED
-			if (!s10sws)
+			if (s10minv == NULL)   // H7-S10: otherwise device-built below
 #endif
 			ctfs.cpToDevice();
 
@@ -3587,21 +3672,19 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 			Minvsigma2s.allAlloc();
 
 			if (baseMLO->do_map)
-				for (unsigned long i = 0; i < image_size; i++)
+				for (unsigned long i = 0; s10host && i < image_size; i++)
 					Minvsigma2s[i] = op.local_Minvsigma2.data[i];
 			else
-				for (unsigned long i = 0; i < image_size; i++)
+				for (unsigned long i = 0; s10host && i < image_size; i++)
 					Minvsigma2s[i] = 1;
 
 #ifdef _CUDA_ENABLED
-			XFLOAT *s10minv = s10sws ? h7s10Minv(accMLO, op, optics_group, image_size, ptrFactory) : NULL;
-			if (s10sws && s10minv != NULL)
+			if (s10minv != NULL)
 			{
-				const int np = (int) Fimg.ydim, nph = (int) Fimg.xdim;
-				const bool identity = (np == s10pd->cy && nph == s10pd->cx);
+				const bool identity = (s10np == s10pd->cy && s10nph == s10pd->cx);
 				h7s10::cuda_kernel_s10_sws<<<(int) ((image_size + 255) / 256), 256, 0, Fimgs.getStream()>>>(
 						(const float2 *) ~(*s10pd->fimg), (const float2 *) ~(*s10pd->fimgNomask), ~(*s10pd->fctf),
-						~Fimgs, ~ctfs, np, nph, s10pd->cy, s10pd->cx, identity ? 1 : 0,
+						~Fimgs, ~ctfs, s10np, s10nph, s10pd->cy, s10pd->cx, identity ? 1 : 0,
 						baseMLO->do_ctf_correction ? 1 : 0, part_scale);
 				LAUNCH_PRIVATE_ERROR(cudaGetLastError(), accMLO->errorStatus);
 				HANDLE_ERROR(cudaMemcpyAsync(~Minvsigma2s, s10minv, image_size * sizeof(XFLOAT), cudaMemcpyDeviceToDevice, Minvsigma2s.getStream()));
@@ -3613,15 +3696,7 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 				}
 			}
 			else
-			{
-				if (s10sws)
-				{
-					// no Minvsigma2 of this size: upload what was skipped
-					Fimgs.cpToDevice();
-					ctfs.cpToDevice();
-				}
 				Minvsigma2s.cpToDevice();
-			}
 #else
 			Minvsigma2s.cpToDevice();
 #endif

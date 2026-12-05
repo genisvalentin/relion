@@ -434,7 +434,9 @@ static void TranslateAndNormCorrect(MultidimArray<RFLOAT > &img_in,
 #endif
 }
 // H7-S10: when keep != NULL, the windowed device transform is written into *keep (allocated here with keep's size,
-// allocator and stream) and stays on the device for the caller; the host copy img_out is produced as before.
+// allocator and stream) and stays on the device for the caller; the host copy img_out is produced as before unless
+// skipHost, in which case img_out only gets its dimensions (the caller fills it on demand from *keep). The stream
+// synchronisation is kept either way.
 template <class MlClass>
 void normalizeAndTransformImage(	AccPtr<XFLOAT> &img_in,
 									MultidimArray<Complex > &img_out,
@@ -442,7 +444,8 @@ void normalizeAndTransformImage(	AccPtr<XFLOAT> &img_in,
 									size_t xSize,
 									size_t ySize,
 									size_t zSize,
-									AccPtr<ACCCOMPLEX> *keep = NULL)
+									AccPtr<ACCCOMPLEX> *keep = NULL,
+									bool skipHost = false)
 {
 			img_in.cpOnAcc(accMLO->transformer1.reals);
 			runCenterFFT(
@@ -471,6 +474,12 @@ void normalizeAndTransformImage(	AccPtr<XFLOAT> &img_in,
 					xSize, ySize, zSize  //Output dimensions
 					);
 
+			if (keep != NULL && skipHost)
+			{
+				d_Fimg.streamSync();
+				img_out.reshape(zSize, ySize, xSize);   // dimensions only, no guarantee about the data
+				return;
+			}
 			d_Fimg.cpToHost();
 			d_Fimg.streamSync();
 			img_out.initZeros(zSize, ySize, xSize);

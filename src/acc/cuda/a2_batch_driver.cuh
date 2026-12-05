@@ -689,10 +689,17 @@ void stageAAlloc(MlClass *myInstance, Member &m, int thread_id)
 
 		int exp_current_image_size = (baseMLO->strict_highres_exp > 0.|| baseMLO->adaptive_oversampling > 0) ?
 				baseMLO->image_coarse_size[optics_group] : baseMLO->image_current_size[optics_group];
+		// H7-S10: device-built Fimg_/corr_img when s10minv != NULL (same factory stream as the particle's device data);
+		// host arrays only for the fallback or the check mode
+		XFLOAT *s10minv = h7s10PassMinv(accMLO, op, m.Fimg_, image_size, exp_current_image_size, optics_group);
+		const bool s10host = (s10minv == NULL) || h7s10::checking();
+		if (s10host)
+			h7s10EnsureHost(op);
 		MultidimArray<Complex > Fimg;
-		windowFourierTransform(op.Fimg[img_id], Fimg, exp_current_image_size);
+		if (s10host)
+			windowFourierTransform(op.Fimg[img_id], Fimg, exp_current_image_size);
 
-		for (unsigned long i = 0; i < image_size; i ++)
+		for (unsigned long i = 0; s10host && i < image_size; i ++)
 		{
 			XFLOAT pixel_correction = 1.0/scale_correction;
 			if (baseMLO->do_ctf_correction && fabs(op.local_Fctf[img_id].data[i]) > 1e-8)
@@ -707,10 +714,16 @@ void stageAAlloc(MlClass *myInstance, Member &m, int thread_id)
 		}
 
 		m.trans_xyz.cpToDevice();
-		m.Fimg_.cpToDevice();
-
-		buildCorrImage(baseMLO,op,m.corr_img,img_id,group_id);
-		m.corr_img.cpToDevice();
+		if (s10host)
+			buildCorrImage(baseMLO,op,m.corr_img,img_id,group_id);
+		if (s10minv != NULL)
+			h7s10PassLaunch(baseMLO, accMLO, op, s10minv, m.Fimg_, m.corr_img, image_size, exp_current_image_size,
+					group_id, scale_correction);
+		else
+		{
+			m.Fimg_.cpToDevice();
+			m.corr_img.cpToDevice();
+		}
 
 		// seed: Xi2/2; none for CC (production: "do_CC does not seed Xi2 in the input allWeights")
 		if (ccIteration(baseMLO))

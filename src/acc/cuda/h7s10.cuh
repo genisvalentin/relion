@@ -41,21 +41,29 @@ struct ParticleData
 	std::unique_ptr<AccPtr<ACCCOMPLEX> > fimg, fimgNomask;   // transforms at the current size (rows cy, cols cx)
 	std::unique_ptr<AccPtr<double> > fctf;                   // op.Fctf at the same size
 	int cy = 0, cx = 0;
+	// false when the transforms were not downloaded into op.Fimg / op.Fimg_nomask (mode 1); h7s10EnsureHost fills them
+	// on demand for any host consumer (a pass the device cannot serve)
+	bool hostValid = true;
 	bool ready() const { return fimg && fimgNomask && fctf && cy > 0; }
 };
 
+// mode 1 (not checking): skip the transform downloads and the host-built arrays
+inline bool skipHost() { return mode() == 1; }
+
 inline ParticleData *get(const std::shared_ptr<void> &p) { return static_cast<ParticleData *>(p.get()); }
 
-// Float Minvsigma2 arrays (exactly (float) op.local_Minvsigma2.data[i]) per optics group and image size, for one
-// E-step (one MlOptimiserCuda instance; sigma2_noise and the resolution maps are fixed during the E-step).
+// Float Minvsigma2 arrays (exactly (float) op.local_Minvsigma2.data[i]) per optics group, image size and kind, for
+// one E-step (one MlOptimiserCuda instance; sigma2_noise and the resolution maps are fixed during the E-step).
+// kind 0 = coarse/fine passes (DC term 0), kind 1 = weighted sums (storeWeightedSums sets the DC term to
+// 1/(sigma2_fudge*sigma2_noise[0]) before building Minvsigma2s).
 struct MinvCache
 {
-	struct Entry { int group; size_t size; std::unique_ptr<AccPtr<XFLOAT> > d; };
+	struct Entry { int group; size_t size; int kind; std::unique_ptr<AccPtr<XFLOAT> > d; };
 	std::vector<Entry> e;
-	XFLOAT *find(int group, size_t size)
+	XFLOAT *find(int group, size_t size, int kind)
 	{
 		for (Entry &x : e)
-			if (x.group == group && x.size == size)
+			if (x.group == group && x.size == size && x.kind == kind)
 				return ~(*x.d);
 		return NULL;
 	}

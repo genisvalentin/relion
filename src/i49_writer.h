@@ -73,7 +73,10 @@ struct Writer {
 				std::ifstream a(job.second.c_str(), std::ios::binary), b(fn_chk.c_str(), std::ios::binary);
 				std::string sa((std::istreambuf_iterator<char>(a)), std::istreambuf_iterator<char>());
 				std::string sb((std::istreambuf_iterator<char>(b)), std::istreambuf_iterator<char>());
-				std::fprintf(stderr, "I49_WRITER_CHECK %s bytes=%zu identical=%d\n", job.second.c_str(), sa.size(), (int)(sa == sb));
+				// the MRC label (header bytes 224-1023) carries the write time; compare everything else
+				bool same = (sa.size() == sb.size() && sa.size() >= 1024);
+				if (same) same = (sa.compare(0, 224, sb, 0, 224) == 0) && (sa.compare(1024, std::string::npos, sb, 1024, std::string::npos) == 0);
+				std::fprintf(stderr, "I49_WRITER_CHECK %s bytes=%zu identical_except_label=%d\n", job.second.c_str(), sa.size(), (int)same);
 				std::remove(fn_chk.c_str());
 			}
 			{

@@ -11,6 +11,9 @@
 #include <mutex>
 #include <thread>
 #include <cuda.h>
+#include <csignal>
+#include <execinfo.h>
+#include <pthread.h>
 
 #define H8_CK(x) do { cudaError_t h8_e_ = (x); if (h8_e_ != cudaSuccess) { \
 	std::fprintf(stderr, "H8 CUDA error %s at %s:%d\n", cudaGetErrorString(h8_e_), __FILE__, __LINE__); std::abort(); } } while (0)
@@ -74,8 +77,34 @@ static long long nowNs()
 namespace {
 std::mutex g_gm;
 std::vector<Group::Gate *> g_gates;
+// RELION_H7_GATE_TRAP=1: the watchdog signals the stuck worker, which prints its stack (diagnostic).
+void trapHandler(int)
+{
+	void *bt[64];
+	const int n = backtrace(bt, 64);
+	static const char hdr[] = "H8 GATE TRAP: stack of the blocked worker\n";
+	ssize_t w = write(2, hdr, sizeof(hdr) - 1);
+	(void) w;
+	backtrace_symbols_fd(bt, n, 2);
+}
+bool trapOn()
+{
+	static const bool on = [] {
+		const char *e = std::getenv("RELION_H7_GATE_TRAP");
+		if (e == nullptr || std::atoi(e) == 0)
+			return false;
+		struct sigaction sa;
+		std::memset(&sa, 0, sizeof(sa));
+		sa.sa_handler = trapHandler;
+		sa.sa_flags = SA_RESTART;
+		sigaction(SIGUSR2, &sa, nullptr);
+		return true;
+	}();
+	return on;
+}
 void watchdogMain()
 {
+	trapOn();
 	const char *e = std::getenv("RELION_H7_GATE_MS");
 	const long long lim = (long long) ((e != nullptr && *e) ? std::atof(e) : 50.0) * 1000000LL;
 	for (;;)
@@ -86,6 +115,11 @@ void watchdogMain()
 		for (Group::Gate *g : g_gates)
 			if (g->armed.load() && t - g->armedAt.load() > lim)
 			{
+				if (trapOn())
+				{
+					pthread_kill(g->owner, SIGUSR2);
+					std::this_thread::sleep_for(std::chrono::milliseconds(20));   // let it print before release
+				}
 				*g->h = g->target;
 				__sync_synchronize();
 				g->armed = false;
@@ -114,6 +148,7 @@ void Group::arm()
 	if (!gateOn || gate.armed.load())
 		return;
 	gate.target++;
+	gate.owner = pthread_self();
 	gate.armedAt = nowNs();
 	gate.armed = true;
 	CUresult r = waitValue32()((CUstream) cudaStreamPerThread, (CUdeviceptr) gate.d, gate.target, CU_STREAM_WAIT_VALUE_GEQ);

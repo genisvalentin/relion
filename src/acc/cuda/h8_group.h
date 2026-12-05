@@ -4,6 +4,7 @@
 #include "src/acc/cuda/h8_lockstep.h"
 #include <ucontext.h>
 #include <atomic>
+#include <pthread.h>
 #include <exception>
 #include <memory>
 #include <vector>
@@ -71,6 +72,7 @@ public:
 		unsigned target = 0;              // value the armed wait needs
 		std::atomic<bool> armed{false};
 		std::atomic<long long> armedAt{0};  // steady-clock ns
+		pthread_t owner{};                  // worker thread that armed it (watchdog trap, RELION_H7_GATE_TRAP=1)
 	};
 
 private:

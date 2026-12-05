@@ -19,6 +19,11 @@
 #include <cstdio>
 
 namespace i49w {
+inline bool poolOn()   // RELION_I49_WRITERPOOL=0: a new image per map (opt/int6 @ 1ef32cd1 behaviour)
+{
+	static const bool on = [] { const char *e = std::getenv("RELION_I49_WRITERPOOL"); return !(e != NULL && e[0] == '0'); }();
+	return on;
+}
 inline bool checkMode()
 {
 	static const bool on = [] { const char *e = std::getenv("RELION_I49_WRITERCHECK"); return (e != NULL && e[0] == '1'); }();
@@ -74,7 +79,7 @@ struct Writer {
 			{
 				std::lock_guard<std::mutex> g(mu);
 				busy--;
-				if (pool.size() < 2) { pool.push_back(job.first); job.first = NULL; }
+				if (poolOn() && pool.size() < 2) { pool.push_back(job.first); job.first = NULL; }
 			}
 			delete job.first;
 			cv_done.notify_all();

@@ -1122,6 +1122,14 @@ void MlOptimiserMpi::h10SetupTurns()
 
 static const int MPITAG_H10_TURN = 777;
 
+// H8-S3 diagnostic state (RELION_H8_MEMPROBE=1)
+static bool h8MemProbe()
+{
+	static const bool on = (getenv("RELION_H8_MEMPROBE") != NULL && getenv("RELION_H8_MEMPROBE")[0] == '1');
+	return on;
+}
+static size_t h8MemFreeAfterSetup = 0, h8MemPool = 0;
+
 static void h10WaitTurn(int src)
 {
 	int tok = 0;
@@ -1459,6 +1467,21 @@ void MlOptimiserMpi::expectation()
 		for (int i = 0; i < accDataBundles.size(); i ++)
 			((MlDeviceBundle*)accDataBundles[i])->setupTunableSizedObjects(allocationSizes[i]);
 	}
+#ifdef _CUDA_ENABLED
+	// H8-S3 diagnostic (RELION_H8_MEMPROBE=1): device memory left outside the pools once every follower has set up
+	// (compare with free memory at teardown: the difference is what the worker threads used outside the pool).
+	if (do_gpu && h8MemProbe())
+	{
+		MPI_Barrier(MPI_COMM_WORLD);
+		if (!node->isLeader())
+		{
+			size_t f = 0, t = 0;
+			accGPUMemGetInfo(&f, &t);
+			h8MemFreeAfterSetup = f;
+			h8MemPool = allocationSizes.empty() ? 0 : allocationSizes[0];
+		}
+	}
+#endif
 #endif // _CUDA_ENABLED or _HIP_ENABLED
 #ifdef _SYCL_ENABLED
 	if (do_sycl && ! node->isLeader())
@@ -1911,6 +1934,14 @@ void MlOptimiserMpi::expectation()
 #ifdef TIMING
 		timer.tic(TIMING_EXP_7);
 #endif
+					if (i == 0 && h8MemProbe())
+					{
+						size_t f = 0, t = 0;
+						accGPUMemGetInfo(&f, &t);
+						fprintf(stderr, "H8_MEMPROBE rank=%d iter=%d threads=%d pool_MB %.0f free_after_setup_MB %.0f free_before_teardown_MB %.0f used_outside_pool_MB %.0f\n",
+							node->rank, iter, nr_threads, h8MemPool / 1048576.0, h8MemFreeAfterSetup / 1048576.0, f / 1048576.0,
+							((double) h8MemFreeAfterSetup - (double) f) / 1048576.0);
+					}
 					I49_SCOPE("E: teardown getMdlData + host sum");
 					MlDeviceBundle* b = ((MlDeviceBundle*)accDataBundles[i]);
 					{ I49_SCOPE("E: teardown syncAllBackprojects"); b->syncAllBackprojects(); }

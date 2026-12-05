@@ -1439,6 +1439,16 @@ void MlOptimiserMpi::expectation()
 		fprintf(stderr, "H14_IMGCACHE rank=%d before iter %d: previous E-step hits %ld fills %ld uncached %ld\n",
 				node->rank, iter, hc.hits.exchange(0), hc.fills.exchange(0), hc.other.exchange(0));
 	}
+	{
+		// Every follower's buffer must exist before any follower measures free memory for its pool below (otherwise
+		// a follower that measures early sizes its pool on memory another follower's buffer takes, and the processes
+		// are left with less than their outside-pool reserve: a traced run then fails event creation). One barrier
+		// on every rank in the first E-step of the run.
+		static bool h14_first = true;
+		if (h14_first && do_gpu)
+			MPI_Barrier(MPI_COMM_WORLD);
+		h14_first = false;
+	}
 #endif
 	if (do_gpu && ! node->isLeader())
 	{

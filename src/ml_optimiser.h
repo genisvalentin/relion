@@ -1214,8 +1214,6 @@ public:
 	bool i59SamplingUpdateNeedsAccuracy();
 	// testbed I59: a deferred accuracy estimate is outstanding; updateAngularSampling() refuses to read stale accuracies
 	bool i59_acc_pending = false;
-	// testbed I59: expectationSetup() sized but did not zero the wsum_model BPref data/weight; the GPU teardown assigns
-	bool i59_bp_lazy_pending = false;
 	// testbed I59: parallel per-image part of calculateSumOfPowerSpectraAndAverageImage(); false = not applicable
 	bool i59SumOfPowerSpectraParallel(MultidimArray<RFLOAT> &Mavg, bool myverb, int barstep);
 

@@ -1784,12 +1784,6 @@ void MlOptimiserMpi::expectation()
 #if defined _CUDA_ENABLED || defined _HIP_ENABLED
 			if (do_gpu)
 			{
-				// testbed I59: lazy BP zeroing requires the first bundle to cover every BPref array; otherwise zero them now
-				if (i59_bp_lazy_pending && (accDataBundles.size() == 0 || ((MlDeviceBundle*)accDataBundles[0])->backprojectors.size() != wsum_model.BPref.size()))
-				{
-					for (int j = 0; j < wsum_model.BPref.size(); j++) { wsum_model.BPref[j].data.initZeros(); wsum_model.BPref[j].weight.initZeros(); }
-					i59_bp_lazy_pending = false;
-				}
 				for (int i = 0; i < accDataBundles.size(); i ++)
 				{
 #ifdef TIMING
@@ -1811,14 +1805,6 @@ void MlOptimiserMpi::expectation()
 
 						b->backprojectors[j].getMdlData(reals, imags, weights);
 
-						if (i == 0 && i59_bp_lazy_pending)
-							for (unsigned long n = 0; n < s; n++)
-							{
-								wsum_model.BPref[j].data.data[n].real = 0. + (RFLOAT) reals[n];
-								wsum_model.BPref[j].data.data[n].imag = 0. + (RFLOAT) imags[n];
-								wsum_model.BPref[j].weight.data[n] = 0. + (RFLOAT) weights[n];
-							}
-						else
 						for (unsigned long n = 0; n < s; n++)
 						{
 							wsum_model.BPref[j].data.data[n].real += (RFLOAT) reals[n];
@@ -1842,7 +1828,6 @@ void MlOptimiserMpi::expectation()
 #ifdef TIMING
 		timer.tic(TIMING_EXP_8);
 #endif
-				i59_bp_lazy_pending = false;
 				I49_SCOPE("E: teardown delete optimisers + bundles");
 				for (int i = 0; i < gpuOptimisers.size(); i ++)
 					delete (MlOptimiserAccGPU*) gpuOptimisers[i];

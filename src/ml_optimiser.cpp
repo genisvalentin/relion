@@ -3989,12 +3989,6 @@ void MlOptimiser::expectation()
 #if defined _CUDA_ENABLED || defined _HIP_ENABLED
     if (do_gpu)
     {
-        // testbed I59: lazy BP zeroing requires the first bundle to cover every BPref array; otherwise zero them now
-        if (i59_bp_lazy_pending && (accDataBundles.size() == 0 || ((MlDeviceBundle*)accDataBundles[0])->backprojectors.size() != wsum_model.BPref.size()))
-        {
-            for (int j = 0; j < wsum_model.BPref.size(); j++) { wsum_model.BPref[j].data.initZeros(); wsum_model.BPref[j].weight.initZeros(); }
-            i59_bp_lazy_pending = false;
-        }
         for (int i = 0; i < accDataBundles.size(); i ++)
         {
             MlDeviceBundle* b = ((MlDeviceBundle*)accDataBundles[i]);
@@ -4012,14 +4006,6 @@ void MlOptimiser::expectation()
 
                 b->backprojectors[j].getMdlData(reals, imags, weights);
 
-                if (i == 0 && i59_bp_lazy_pending)
-                    for (unsigned long n = 0; n < s; n++)
-                    {
-                        wsum_model.BPref[j].data.data[n].real = 0. + (RFLOAT) reals[n];
-                        wsum_model.BPref[j].data.data[n].imag = 0. + (RFLOAT) imags[n];
-                        wsum_model.BPref[j].weight.data[n] = 0. + (RFLOAT) weights[n];
-                    }
-                else
                 for (unsigned long n = 0; n < s; n++)
                 {
                     wsum_model.BPref[j].data.data[n].real += (RFLOAT) reals[n];
@@ -4037,7 +4023,6 @@ void MlOptimiser::expectation()
             for (int j = 0; j < b->coarseProjectionPlans.size(); j++)
                 b->coarseProjectionPlans[j].clear();
         }
-        i59_bp_lazy_pending = false;
 
         for (int i = 0; i < gpuOptimisers.size(); i ++)
             delete (MlOptimiserAccGPU*) gpuOptimisers[i];
@@ -4200,15 +4185,7 @@ void MlOptimiser::expectationSetup()
     { I49_SCOPE("E: setFourierTransformMaps"); mymodel.setFourierTransformMaps(!fix_tau, nr_threads, strict_lowres_exp, my_fourier_mask); }
 
     // Initialise all weighted sums to zero
-    {
-        I49_SCOPE("E: wsum_model.initZeros");
-        // testbed I59: on the GPU path the teardown writes every BPref data/weight element (the first device bundle assigns
-        // 0.0 + value, bitwise what adding into zeros gives), so only size them here. RELION_I59_LAZYBP=0 zeroes them.
-        static const bool i59_lazy_on = [] { const char *e = getenv("RELION_I59_LAZYBP"); return !(e != NULL && e[0] == '0'); }();
-        const bool lazy = i59_lazy_on && do_gpu && !wsum_model.pseudo_halfsets;
-        wsum_model.initZeros(lazy);
-        i59_bp_lazy_pending = lazy;
-    }
+    { I49_SCOPE("E: wsum_model.initZeros"); wsum_model.initZeros(); }
 }
 
 void MlOptimiser::expectationSetupCheckMemory(int myverb)

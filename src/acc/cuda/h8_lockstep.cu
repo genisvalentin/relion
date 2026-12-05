@@ -23,6 +23,15 @@ int groupSize()
 	return b;
 }
 
+int collectivesOn()
+{
+	static const int c = [] {
+		const char *e = std::getenv("RELION_H7_COLLECTIVE");
+		return (e != nullptr && *e) ? std::atoi(e) : 1;
+	}();
+	return c;
+}
+
 static size_t stackBytes()
 {
 	static const size_t s = [] {
@@ -45,12 +54,14 @@ struct StatsPrinter
 			return;
 		const double p = std::max(1.0, (double) g_stats.particles);
 		std::fprintf(stderr, "H8_STATS B=%d groups=%llu jobs=%llu waves=%llu particles=%llu rounds=%llu (%.2f/particle) "
-				"parks=%llu (%.2f/particle) d2h=%llu syncs=%llu (%.2f/particle) resumes=%llu\n",
+				"parks=%llu (%.2f/particle) d2h=%llu syncs=%llu (%.2f/particle) resumes=%llu collectives=%llu "
+				"(%.2f members each, %.2f/particle)\n",
 				groupSize(), (unsigned long long) g_stats.groups, (unsigned long long) g_stats.jobs,
 				(unsigned long long) g_stats.waves, (unsigned long long) g_stats.particles,
 				(unsigned long long) g_stats.rounds, g_stats.rounds / p, (unsigned long long) g_stats.parks,
 				g_stats.parks / p, (unsigned long long) g_stats.d2h, (unsigned long long) g_stats.syncs,
-				g_stats.syncs / p, (unsigned long long) g_stats.resumes);
+				g_stats.syncs / p, (unsigned long long) g_stats.resumes, (unsigned long long) g_stats.collectives,
+				(double) g_stats.collMembers / std::max(1.0, (double) g_stats.collectives), g_stats.collectives / p);
 	}
 };
 static StatsPrinter g_printer;   // defined after g_stats in this file: destroyed before it
@@ -89,6 +100,14 @@ cudaError_t d2hDeferred(Fiber *f, void *h, const void *d, size_t n, cudaStream_t
 	f->group->park(f, s);
 	std::memcpy(h, f->slot, n);
 	return cudaSuccess;
+}
+
+bool collectiveSlow(Fiber *f, const Site *site, const void *args)
+{
+	if (collectivesOn() == 0)
+		return false;
+	f->group->collective(f, site, args);
+	return true;
 }
 
 void *flsSlow(Fiber *f, const void *key, void *(*make)(), void (*del)(void *))
@@ -179,6 +198,47 @@ void Group::park(Fiber *x, cudaStream_t s)
 	// resumed after the group synchronisation
 }
 
+void Group::collective(Fiber *x, const Site *site, const void *args)
+{
+	Pending *p = nullptr;
+	for (Pending &q : pending)
+		if (q.site == site)
+			p = &q;
+	if (p == nullptr)
+	{
+		pending.push_back(Pending{site, {}, {}});
+		p = &pending.back();
+	}
+	const char *a = (const char *) args;
+	p->args.insert(p->args.end(), a, a + site->argBytes);
+	p->fibers.push_back(x->id);
+	x->state = Fiber::COLLECTIVE;
+	swapcontext(&x->ctx, &sched);
+	// resumed after the collective launch was enqueued
+}
+
+int Group::flushCollectives()
+{
+	int released = 0;
+	for (Pending &p : pending)
+	{
+		const int m = (int) p.fibers.size();
+		if (m == 0)
+			continue;
+		p.site->launch(p.args.data(), m, cudaStreamPerThread);
+		stats().collectives++;
+		stats().collMembers += m;
+		for (int id : p.fibers)
+		{
+			f[id].state = Fiber::READY;
+			released++;
+		}
+		p.args.clear();
+		p.fibers.clear();
+	}
+	return released;
+}
+
 // One synchronisation for the whole group: every stream a fiber parked on (and the per-thread stream, where all
 // fibers submit), each once.
 void Group::syncRound()
@@ -242,9 +302,16 @@ void Group::run(Next next, Body b, void *ctx)
 						first = x.exc;
 					x.exc = nullptr;
 				}
-				else
+				else if (x.state == Fiber::PARKED)
 					parked++;
 			}
+			// Collectives first (no synchronisation needed): the released fibers run on in the next pass. Parked
+			// fibers wait until no fiber can continue, so one synchronisation serves them all.
+			if (flushCollectives() > 0)
+				continue;
+			parked = 0;
+			for (int i = 0; i < n; i++)
+				parked += (f[i].state == Fiber::PARKED);
 			if (parked > 0)
 			{
 				syncRound();

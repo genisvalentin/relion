@@ -368,11 +368,14 @@ static __global__ void cuda_kernel_shift_images_2d(
 	g_shifted[o + 1] = shifted_imag;
 }
 
+// H7-S8: the body of cuda_kernel_diff2_fine_pre for one job (block) bid; shared by the per-particle kernel and the
+// batched kernel below, so both compute every job with the same instructions.
 template<int block_sz, int chunk_sz>
-__global__ void cuda_kernel_diff2_fine_pre(
+__device__ __forceinline__ void diff2_fine_pre_block(
+		unsigned long bid,
 		XFLOAT *g_eulers,
 		const XFLOAT * __restrict__ g_shifted,
-		AccProjectorKernel projector,
+		AccProjectorKernel &projector,
 		XFLOAT *g_corr_img,
 		XFLOAT *g_diff2s,
 		unsigned image_size,
@@ -383,7 +386,6 @@ __global__ void cuda_kernel_diff2_fine_pre(
 		unsigned long *d_job_num
 		)
 {
-	unsigned long bid = blockIdx.x;
 	unsigned long tid = threadIdx.x;
 
 	unsigned long pixel;
@@ -460,6 +462,54 @@ __global__ void cuda_kernel_diff2_fine_pre(
 			g_diff2s[iy] += s_outs[tid];
 		}
 	}
+}
+
+template<int block_sz, int chunk_sz>
+__global__ void cuda_kernel_diff2_fine_pre(
+		XFLOAT *g_eulers,
+		const XFLOAT * __restrict__ g_shifted,
+		AccProjectorKernel projector,
+		XFLOAT *g_corr_img,
+		XFLOAT *g_diff2s,
+		unsigned image_size,
+		XFLOAT sum_init,
+		unsigned long *d_rot_idx,
+		unsigned long *d_trans_idx,
+		unsigned long *d_job_idx,
+		unsigned long *d_job_num
+		)
+{
+	diff2_fine_pre_block<block_sz, chunk_sz>(blockIdx.x, g_eulers, g_shifted, projector, g_corr_img, g_diff2s,
+			image_size, sum_init, d_rot_idx, d_trans_idx, d_job_idx, d_job_num);
+}
+
+// H7-S8 slice 2: one launch for the fine-pass jobs of several particles (a lockstep group). Block b belongs to the
+// member m with first[m] <= b < first[m+1] and runs that member's job b - first[m] with the member's arguments.
+#define H8_D2F_MAXB 16
+struct D2FPreBatch
+{
+	int n;
+	unsigned first[H8_D2F_MAXB + 1];
+	alignas(16) unsigned char proj[H8_D2F_MAXB][sizeof(AccProjectorKernel)];
+	XFLOAT *eulers[H8_D2F_MAXB];
+	const XFLOAT *shifted[H8_D2F_MAXB];
+	XFLOAT *corr_img[H8_D2F_MAXB];
+	XFLOAT *diff2s[H8_D2F_MAXB];
+	unsigned long *rot_idx[H8_D2F_MAXB], *trans_idx[H8_D2F_MAXB], *job_idx[H8_D2F_MAXB], *job_num[H8_D2F_MAXB];
+	unsigned image_size[H8_D2F_MAXB];
+	XFLOAT sum_init[H8_D2F_MAXB];
+};
+
+template<int block_sz, int chunk_sz>
+__global__ void cuda_kernel_diff2_fine_pre_batch(const __grid_constant__ D2FPreBatch b)
+{
+	int m = 0;
+	while (m + 1 < b.n && blockIdx.x >= b.first[m + 1])
+		m++;
+	AccProjectorKernel projector(*reinterpret_cast<const AccProjectorKernel *>(b.proj[m]));
+	diff2_fine_pre_block<block_sz, chunk_sz>(blockIdx.x - b.first[m], b.eulers[m], b.shifted[m], projector,
+			b.corr_img[m], b.diff2s[m], b.image_size[m], b.sum_init[m], b.rot_idx[m], b.trans_idx[m], b.job_idx[m],
+			b.job_num[m]);
 }
 
 

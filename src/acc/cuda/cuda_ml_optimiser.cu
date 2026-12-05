@@ -400,11 +400,45 @@ bool MlOptimiserCuda::h8Wanted() const
 			!b->mydata.is_tomo && !b->do_skip_align && !b->do_skip_rotate;
 }
 
+namespace {
+// The group and its fiber instances (fiber 0 = the worker's own instance).
+struct H8State
+{
+	h8::Group *group = nullptr;
+	std::vector<MlOptimiserCuda *> insts;
+};
+
+// In a lockstep group every fiber submits to the worker's per-thread stream, class-specific work included, so that a
+// collective launch on that stream is ordered with every member's earlier and later work. The class streams of the
+// fiber instances are swapped for the per-thread stream during a job (fork/join on one stream are no-ops) and
+// restored afterwards (the destructor destroys the instance's own streams).
+struct H8ClassStreamSwap
+{
+	std::vector<MlOptimiserCuda *> &insts;
+	std::vector<std::vector<cudaStream_t> > saved;
+	explicit H8ClassStreamSwap(std::vector<MlOptimiserCuda *> &i) : insts(i)
+	{
+		for (MlOptimiserCuda *o : insts)
+		{
+			saved.push_back(o->classStreams);
+			o->classStreams.assign(o->classStreams.size(), cudaStreamPerThread);
+		}
+	}
+	~H8ClassStreamSwap()
+	{
+		for (size_t k = 0; k < insts.size(); k++)
+			insts[k]->classStreams = saved[k];
+	}
+};
+}
+
 void MlOptimiserCuda::h8ReleaseGroup()
 {
 	if (h8group != NULL)
 	{
-		delete (h8::Group *) h8group;   // deletes the other fibers' instances
+		H8State *st = (H8State *) h8group;
+		delete st->group;   // deletes the other fibers' instances
+		delete st;
 		h8group = NULL;
 	}
 }
@@ -462,16 +496,22 @@ void MlOptimiserCuda::h8RunJob(int thread_id)
 		static std::atomic<bool> announced(false);
 		if (!announced.exchange(true))
 			std::fprintf(stderr, "H7-S8: RELION_H7_LOCKSTEP=%d, lockstep groups of %d particles per worker in local-search iterations\n", B, B);
+		H8State *st = new H8State;
 		std::vector<void *> states(B);
 		states[0] = (void *) this;
+		st->insts.push_back(this);
 		for (int i = 1; i < B; i++)
 		{
 			MlOptimiserCuda *o = new MlOptimiserCuda(baseMLO, bundle, "h8fiber");
 			o->resetData();
 			states[i] = (void *) o;
+			st->insts.push_back(o);
 		}
-		h8group = new h8::Group(states, &h8FreeState);
+		st->group = new h8::Group(states, &h8FreeState);
+		h8group = (void *) st;
 	}
+	H8State *st = (H8State *) h8group;
 	H8Job job{baseMLO, thread_id, baseMLO->nr_threads, 0, 0, 0, false};
-	((h8::Group *) h8group)->run(&h8Next, &h8Body, &job);
+	H8ClassStreamSwap swap(st->insts);
+	st->group->run(&h8Next, &h8Body, &job);
 }

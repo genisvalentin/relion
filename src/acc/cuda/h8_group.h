@@ -17,7 +17,7 @@ struct Fiber
 	size_t stackBytes = 0;
 	class Group *group = nullptr;
 	int id = 0;
-	enum State { IDLE, READY, PARKED, DONE } state = IDLE;
+	enum State { IDLE, READY, PARKED, COLLECTIVE, DONE } state = IDLE;
 	void *userState = nullptr;  // MlOptimiserCuda instance owned by this fiber (fiber 0: the worker's instance)
 	long task = -1;             // job-relative particle index of the current wave
 	cudaStream_t parkStream = 0;
@@ -31,7 +31,7 @@ struct Fiber
 struct Stats
 {
 	std::atomic<unsigned long long> groups{0}, jobs{0}, waves{0}, particles{0}, rounds{0}, parks{0}, d2h{0},
-		syncs{0}, resumes{0};
+		syncs{0}, resumes{0}, collectives{0}, collMembers{0};
 };
 Stats &stats();
 
@@ -54,12 +54,17 @@ public:
 	void run(Next next, Body body, void *ctx);
 
 	void park(Fiber *x, cudaStream_t s);
+	void collective(Fiber *x, const Site *site, const void *args);
 
 	// fiber entry (internal)
 	static void entry(unsigned lo, unsigned hi);
 
 private:
 	void syncRound();
+	int flushCollectives();   // launches every pending collective; returns the number of fibers released
+
+	struct Pending { const Site *site; std::vector<char> args; std::vector<int> fibers; };
+	std::vector<Pending> pending;
 
 	ucontext_t sched;
 	int n = 0;

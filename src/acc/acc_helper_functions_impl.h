@@ -14,6 +14,7 @@
 */
 #ifdef _CUDA_ENABLED
 #include "src/acc/cuda/cuda_kernels/diff2_coarse_tiled.cuh"
+#include "src/acc/cuda/h8_d2f_site.cuh"
 	using deviceStream_t = cudaStream_t;
 #elif _HIP_ENABLED
 	using deviceStream_t = hipStream_t;
@@ -2035,9 +2036,15 @@ void runDiff2KernelFine(
 					stream);
 #ifdef _CUDA_ENABLED
 			else if(projector.mdlZ!=0 && shifted != nullptr)
-				cuda_kernel_diff2_fine_pre<D2F_BLOCK_SIZE_REF3D,D2F_CHUNK_REF3D><<<block_dim,D2F_BLOCK_SIZE_REF3D,0,stream>>>(
-					eulers, shifted, projector, corr_img, diff2s, (unsigned)image_size,
-					(XFLOAT)(op.highres_Xi2_img[img_id] / 2.), rot_idx, trans_idx, job_idx, job_num);
+			{
+				// H7-S8: in a lockstep group the members' launches become one batched launch
+				if (!h8d2f::collective(projector, eulers, shifted, corr_img, diff2s, (unsigned)image_size,
+						(XFLOAT)(op.highres_Xi2_img[img_id] / 2.), rot_idx, trans_idx, job_idx, job_num, block_dim,
+						significant_num))
+					cuda_kernel_diff2_fine_pre<D2F_BLOCK_SIZE_REF3D,D2F_CHUNK_REF3D><<<block_dim,D2F_BLOCK_SIZE_REF3D,0,stream>>>(
+						eulers, shifted, projector, corr_img, diff2s, (unsigned)image_size,
+						(XFLOAT)(op.highres_Xi2_img[img_id] / 2.), rot_idx, trans_idx, job_idx, job_num);
+			}
 #endif
 			else if(projector.mdlZ!=0)
 				AccUtilities::diff2_fine<true,false,D2F_BLOCK_SIZE_REF3D,D2F_CHUNK_REF3D>(

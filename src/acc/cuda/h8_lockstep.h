@@ -53,5 +53,29 @@ inline T &local(T &tl)
 	return *(T *) flsSlow(f, (const void *) &tl, []() -> void * { return new T(); }, [](void *p) { delete (T *) p; });
 }
 
+// H7-S8 slice 2: collective launch sites. At a site every fiber of a wave registers the arguments of the launch it
+// would make (a trivially copyable struct of argBytes) and yields. When no fiber can continue, the scheduler calls
+// launch(args, n, stream) once for the n registered members, in registration order, on the worker's per-thread
+// stream, and resumes them. A member's earlier work is queued before the launch and its later work after it, so
+// every member keeps its own stream order. Sites are static objects; checkMode() selects the per-member check.
+struct Site
+{
+	const char *name;
+	size_t argBytes;
+	void (*launch)(const void *args, int n, cudaStream_t s);
+};
+
+int collectivesOn();   // RELION_H7_COLLECTIVE: 0 = off, 1 = on (default when lockstep is on), 2 = on + check mode
+
+bool collectiveSlow(Fiber *f, const Site *site, const void *args);
+
+// Returns true when the launch was taken over by the group (the caller must not launch); false outside a fiber or
+// with collectives off (the caller launches as usual).
+inline bool collective(const Site *site, const void *args)
+{
+	Fiber *f = tl_fiber;
+	return f != nullptr && collectiveSlow(f, site, args);
+}
+
 } // namespace h8
 #endif

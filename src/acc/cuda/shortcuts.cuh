@@ -29,7 +29,7 @@ template< typename T>
 static inline
 void cpyHostToDevice( T *h_ptr, T *d_ptr, size_t size, cudaStream_t stream)
 {
-	DEBUG_HANDLE_ERROR(cudaMemcpyAsync( d_ptr, h_ptr, size * sizeof(T), cudaMemcpyHostToDevice, stream));
+	DEBUG_HANDLE_ERROR(h7s9::h2d( d_ptr, h_ptr, size * sizeof(T), stream));   // H7-S9a: per-thread pinned staging
 };
 
 template< typename T>

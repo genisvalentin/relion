@@ -150,6 +150,18 @@ static void LaunchHandleError( cudaError_t err, const char *file, int line )
 #define NR_CLASS_MUTEXES 5
 
 //The approximate minimum amount of memory each process occupies on a device (in MBs)
-#define GPU_THREAD_MEMORY_OVERHEAD_MB 200
+// H8-S3: the pool set-up multiplies this by the number of worker threads on the device, so the reservation outside
+// the pool grows with --j (two followers x j16 = 6.4 GB of an 8 GB card) although the worker threads use far less
+// device memory outside the pool. RELION_GPU_THREAD_OVERHEAD_MB overrides the per-thread amount.
+#define GPU_THREAD_MEMORY_OVERHEAD_MB_DEFAULT 200
+inline size_t gpuThreadMemoryOverheadMB()
+{
+	static const size_t v = [] {
+		const char *e = getenv("RELION_GPU_THREAD_OVERHEAD_MB");
+		return (size_t) ((e != NULL && *e) ? atoi(e) : GPU_THREAD_MEMORY_OVERHEAD_MB_DEFAULT);
+	}();
+	return v;
+}
+#define GPU_THREAD_MEMORY_OVERHEAD_MB (gpuThreadMemoryOverheadMB())
 
 #endif /* CUDA_SETTINGS_H_ */

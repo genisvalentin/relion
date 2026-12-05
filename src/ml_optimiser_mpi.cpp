@@ -1938,8 +1938,8 @@ void MlOptimiserMpi::expectation()
 					{
 						size_t f = 0, t = 0;
 						accGPUMemGetInfo(&f, &t);
-						fprintf(stderr, "H8_MEMPROBE rank=%d iter=%d threads=%d pool_MB %.0f free_after_setup_MB %.0f free_before_teardown_MB %.0f used_outside_pool_MB %.0f\n",
-							node->rank, iter, nr_threads, h8MemPool / 1048576.0, h8MemFreeAfterSetup / 1048576.0, f / 1048576.0,
+						fprintf(stderr, "H8_MEMPROBE rank=%d iter=%d threads=%d overhead_MB_per_thread %zu pool_MB %.0f free_after_setup_MB %.0f free_before_teardown_MB %.0f used_outside_pool_MB %.0f\n",
+							node->rank, iter, nr_threads, (size_t) GPU_THREAD_MEMORY_OVERHEAD_MB, h8MemPool / 1048576.0, h8MemFreeAfterSetup / 1048576.0, f / 1048576.0,
 							((double) h8MemFreeAfterSetup - (double) f) / 1048576.0);
 					}
 					I49_SCOPE("E: teardown getMdlData + host sum");

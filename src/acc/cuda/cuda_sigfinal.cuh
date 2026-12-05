@@ -96,10 +96,10 @@ static void sigfinalEnqueue(AccPtr<T> &sorted, AccPtr<T> &cumsum, AccPtr<T> *uns
 		size_t temp = 0;
 		DEBUG_HANDLE_ERROR(cub::DeviceReduce::ArgMax(NULL, temp, ~(*unsorted), &(d_r->amax), unsorted->getSize()));
 		if (temp == 0) temp = 1;
-		CudaCustomAllocator::Alloc *alloc = unsorted->getAllocator()->alloc(temp);
+		CudaCustomAllocator::Alloc *alloc = unsorted->getAllocator()->allocCached(temp, stream);   // H8-S2
 		DEBUG_HANDLE_ERROR(cub::DeviceReduce::ArgMax(alloc->getPtr(), temp, ~(*unsorted), &(d_r->amax),
 				unsorted->getSize(), stream));
-		unsorted->getAllocator()->deferFree(alloc, stream);
+		unsorted->getAllocator()->deferFreeCached(alloc, stream, false);
 	}
 }
 

@@ -416,7 +416,7 @@ public:
 	#endif
 				doFreeDevice = true;
 
-				alloc = allocator->alloc(size * sizeof(T));
+				alloc = allocator->allocCached(size * sizeof(T), stream);   // H8-S2: per-thread stream-ordered cache
 				dPtr = (T*) alloc->getPtr();
 		}
 #elif _HIP_ENABLED
@@ -1305,7 +1305,7 @@ public:
 			doFreeDevice = false;
 
 			// record (unless already recorded) + publish under the allocator mutex (A2 review: data race)
-			allocator->deferFree(alloc, stream, true);
+			allocator->deferFreeCached(alloc, stream, true);   // H8-S2
 			alloc = NULL;
 
 //			DEBUG_HANDLE_ERROR(cudaFree(dPtr));

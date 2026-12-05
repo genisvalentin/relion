@@ -60,7 +60,9 @@ struct H8LockStats
 {
 	bool on;
 	std::atomic<unsigned long long> acq, contended, wait_ns, hold_ns, walk_steps, walks, evq, regions_max;
-	H8LockStats() : acq(0), contended(0), wait_ns(0), hold_ns(0), walk_steps(0), walks(0), evq(0), regions_max(0)
+	std::atomic<unsigned long long> tc_hits, tc_misses, tc_pushes, tc_evicts, tc_flushes, tc_bypass;
+	H8LockStats() : acq(0), contended(0), wait_ns(0), hold_ns(0), walk_steps(0), walks(0), evq(0), regions_max(0),
+		tc_hits(0), tc_misses(0), tc_pushes(0), tc_evicts(0), tc_flushes(0), tc_bypass(0)
 	{
 		const char *e = std::getenv("RELION_H8_LOCKSTATS");
 		on = (e != NULL && e[0] == '1');
@@ -74,6 +76,9 @@ struct H8LockStats
 			(unsigned long long) acq, (unsigned long long) contended, acq ? 100.0 * contended / acq : 0.0,
 			wait_ns * 1e-9, hold_ns * 1e-9, (unsigned long long) walks, walks ? (double) walk_steps / walks : 0.0,
 			(unsigned long long) regions_max, (unsigned long long) evq);
+		fprintf(stderr, "H8_TCACHE rank=%s hits %llu misses %llu pushes %llu evicts %llu flushes %llu bypass %llu\n", r ? r : "-",
+			(unsigned long long) tc_hits, (unsigned long long) tc_misses, (unsigned long long) tc_pushes,
+			(unsigned long long) tc_evicts, (unsigned long long) tc_flushes, (unsigned long long) tc_bypass);
 	}
 	static H8LockStats &get() { static H8LockStats s; return s; }
 };
@@ -163,6 +168,11 @@ public:
 		bool free;
 		cudaEvent_t readyEvent; //Event record used for auto free
 		bool freeWhenReady;
+		// H8-S2 thread cache: size class the block was carved with (0 = not cacheable), allocating thread, and
+		// whether readyEvent predates the block's latest reuse from a thread cache (then it must be re-recorded).
+		size_t h8cls;
+		const void *h8tid;
+		bool h8stale;
 
 
 #ifdef CUSTOM_ALLOCATOR_MEMGUARD
@@ -177,7 +187,8 @@ public:
 			size(0),
 			free(0),
 			readyEvent(0),
-			freeWhenReady(false)
+			freeWhenReady(false),
+			h8cls(0), h8tid(NULL), h8stale(false)
 		{}
 
 		~Alloc()
@@ -210,6 +221,7 @@ public:
 			if (readyEvent == 0)
 				readyEvent = CudaReadyEventPool::instance().acquire();
 			DEBUG_HANDLE_ERROR(h7s7EventRecord(readyEvent, stream));
+			h8stale = false;
 		}
 
 		inline
@@ -567,6 +579,7 @@ private:
 			a->readyEvent = 0;
 		}
 		a->freeWhenReady = false;
+		a->h8cls = 0; a->h8tid = NULL; a->h8stale = false;
 
 		if (cache)
 		{
@@ -662,6 +675,192 @@ private:
 		}
 	}
 
+	// ------------------------------------------------------------------------------------------------------------
+	// H8-S2: per-thread, stream-ordered block cache (RELION_H8_TCACHE=0 disables).
+	// [[EXP-H8-S2]]: the follower-wide mutex is taken ~144 times per particle-iteration (every AccPtr allocation and
+	// deferred free), held 2.9 us on average (first-fit walk over ~74 regions plus event queries), and at --j 8 the
+	// workers of a follower wait 68 thread-s per run on it (485 thread-s at --j 16). Each deferred free also records
+	// an event and every 16th allocation polls the pending events (~160 event calls per particle).
+	// A block freed by the thread that allocated it, on stream S, is kept in that thread's cache and handed out again
+	// to the same thread for an allocation on the same stream S. Work queued on S after the reuse runs after all work
+	// queued on S before the free, so the reuse needs neither the mutex nor a ready event (the deferred-free rule of
+	// this allocator already assumes that every use of a block is ordered before the event recorded on S at the
+	// free). Blocks are carved in quarter-octave size classes (at most 25% padding) so that varying sizes hit.
+	// Bounded per thread (RELION_H8_TCACHE_MB, default 32 MB; blocks up to RELION_H8_TCACHE_MAXBLOCK_MB, default 4 MB;
+	// at most 256 blocks, oldest evicted through the normal deferred free). When the pool cannot serve a request,
+	// every thread returns its cached blocks to the pool (flush epoch) before the blocking recovery path runs.
+	// Only in pooled mode; a cache belongs to one allocator generation (resize/clear/destruction invalidate it).
+	struct H8TEntry { size_t cls; cudaStream_t stream; Alloc *a; };
+	struct H8TCache
+	{
+		unsigned long long gen;
+		unsigned flushSeen;
+		size_t bytes;
+		std::vector<H8TEntry> v;
+		H8TCache() : gen(0), flushSeen(0), bytes(0) {}
+	};
+	unsigned long long h8gen;
+	std::atomic<unsigned> h8flushEpoch{0};
+
+	static unsigned long long h8NextGen()
+	{
+		static std::atomic<unsigned long long> g(0);
+		return ++g;
+	}
+	static bool h8TcOn()
+	{
+		static const bool on = !(getenv("RELION_H8_TCACHE") != NULL && getenv("RELION_H8_TCACHE")[0] == '0');
+		return on;
+	}
+	static size_t h8TcCap()
+	{
+		static const size_t v = (size_t) ((getenv("RELION_H8_TCACHE_MB") != NULL) ? atoi(getenv("RELION_H8_TCACHE_MB")) : 32) << 20;
+		return v;
+	}
+	static size_t h8TcMaxBlock()
+	{
+		static const size_t v = (size_t) ((getenv("RELION_H8_TCACHE_MAXBLOCK_MB") != NULL) ? atoi(getenv("RELION_H8_TCACHE_MAXBLOCK_MB")) : 4) << 20;
+		return v;
+	}
+	static const void *h8Tid()
+	{
+		static thread_local char marker;
+		return &marker;
+	}
+	// Thread-local caches, one per allocator generation in use by this thread (normally one). Generations are unique,
+	// so a cache of a destroyed or resized pool is never matched again; its records are never dereferenced.
+	H8TCache &h8Mine()
+	{
+		static thread_local std::vector<H8TCache> caches;
+		if (caches.capacity() < 8)
+			caches.reserve(8);   // references stay valid (at most 4 caches are kept)
+		for (size_t i = 0; i < caches.size(); i++)
+			if (caches[i].gen == h8gen)
+				return caches[i];
+		if (caches.size() >= 4)
+			caches.erase(caches.begin());   // oldest generation
+		caches.push_back(H8TCache());
+		caches.back().gen = h8gen;
+		caches.back().flushSeen = h8flushEpoch.load(std::memory_order_relaxed);
+		return caches.back();
+	}
+	size_t h8Class(size_t bytes) const
+	{
+		size_t c;
+		if (bytes <= 8192)
+			c = bytes;
+		else
+		{
+			int k = 63 - __builtin_clzll((unsigned long long) bytes);
+			size_t step = (size_t) 1 << (k - 2);
+			c = ((bytes + step - 1) / step) * step;
+		}
+		return ((c + alignmentSize - 1) / alignmentSize) * alignmentSize;
+	}
+	// Return every cached block of this thread to the pool through the normal deferred free (fresh event on the
+	// stream it was last used on).
+	void h8FlushMine(H8TCache &tc)
+	{
+		if (tc.v.empty()) return;
+		H8StatLock ml(&mutex);
+		for (size_t i = 0; i < tc.v.size(); i++)
+		{
+			Alloc *a = tc.v[i].a;
+			a->markReadyEvent(tc.v[i].stream);
+			if (h8Lazy && !a->freeWhenReady && !a->free)
+				h8Pending.push_back(a);
+			a->freeWhenReady = true;
+		}
+		if (H8LockStats::get().on) H8LockStats::get().tc_flushes += tc.v.size();
+		tc.v.clear();
+		tc.bytes = 0;
+	}
+	void h8CheckFlush(H8TCache &tc)
+	{
+		unsigned e = h8flushEpoch.load(std::memory_order_relaxed);
+		if (e != tc.flushSeen)
+		{
+			h8FlushMine(tc);
+			tc.flushSeen = e;
+		}
+	}
+
+public:
+
+	// AccPtr device allocation on `stream` (H8-S2).
+	Alloc* allocCached(size_t requestedSize, cudaStream_t stream)
+	{
+		if (!h8TcOn() || !cache || requestedSize == 0 || requestedSize > h8TcMaxBlock())
+		{
+			if (H8LockStats::get().on) H8LockStats::get().tc_bypass++;
+			return alloc(requestedSize);
+		}
+		const size_t cls = h8Class(requestedSize);
+		H8TCache &tc = h8Mine();
+		h8CheckFlush(tc);
+		for (size_t i = tc.v.size(); i-- > 0; )
+			if (tc.v[i].cls == cls && tc.v[i].stream == stream)
+			{
+				Alloc *a = tc.v[i].a;
+				tc.v.erase(tc.v.begin() + i);
+				tc.bytes -= a->size;
+				a->h8stale = (a->readyEvent != 0);
+				if (H8LockStats::get().on) H8LockStats::get().tc_hits++;
+				return a;
+			}
+		if (H8LockStats::get().on) H8LockStats::get().tc_misses++;
+		Alloc *a = NULL;
+		{
+			H8StatLock ml(&mutex);
+			a = _alloc(cls, false, 0);   // non-fatal: NULL when the pool cannot serve the class size now
+		}
+		if (a == NULL)
+		{
+			// pool pressure: every thread returns its cached blocks, then the original (blocking) path runs
+			h8flushEpoch.fetch_add(1, std::memory_order_relaxed);
+			h8FlushMine(tc);
+			tc.flushSeen = h8flushEpoch.load(std::memory_order_relaxed);
+			for (int i = 0; i < 20 && a == NULL; i++)
+			{
+				usleep(1000);   // without the mutex: the other threads flush at their next allocator call
+				H8StatLock ml(&mutex);
+				a = _alloc(requestedSize, false, 0);
+			}
+			if (a == NULL)
+				return alloc(requestedSize);
+			return a;   // exact size, not cacheable
+		}
+		a->h8cls = cls;
+		a->h8tid = h8Tid();
+		return a;
+	}
+
+	// AccPtr deferred free on `stream` (H8-S2). keepRecorded: keep a ready event the owner recorded explicitly.
+	void deferFreeCached(Alloc* a, cudaStream_t stream, bool keepRecorded)
+	{
+		if (h8TcOn() && cache && a->h8cls != 0 && a->h8tid == h8Tid() && a->size <= h8TcCap())
+		{
+			H8TCache &tc = h8Mine();
+			h8CheckFlush(tc);
+			// make room: evict the oldest entries through the normal deferred free
+			while (!tc.v.empty() && (tc.bytes + a->size > h8TcCap() || tc.v.size() >= 256))
+			{
+				H8TEntry e = tc.v.front();
+				tc.v.erase(tc.v.begin());
+				tc.bytes -= e.a->size;
+				if (H8LockStats::get().on) H8LockStats::get().tc_evicts++;
+				deferFree(e.a, e.stream, false);
+			}
+			// An explicitly recorded ready event (keepRecorded) marks the end of the block's use on `stream`; any
+			// later reuse is queued after it on the same stream, so the cached block needs no event of its own.
+			tc.v.push_back(H8TEntry{a->h8cls, stream, a});
+			tc.bytes += a->size;
+			if (H8LockStats::get().on) H8LockStats::get().tc_pushes++;
+			return;
+		}
+		deferFree(a, stream, keepRecorded);
+	}
+
 public:
 
 	CudaCustomAllocator(size_t size, size_t alignmentSize):
@@ -669,6 +868,7 @@ public:
 	{
 		_h8ReadEnv();
 		_setup();
+		h8gen = h8NextGen();
 
 		omp_init_lock(&mutex);
 	}
@@ -679,6 +879,7 @@ public:
 		_clear();
 		totalSize = size;
 		_setup();
+		h8gen = h8NextGen();
 	}
 
 
@@ -803,6 +1004,8 @@ public:
 			first = newAlloc;
 		}
 
+		newAlloc->h8cls = 0; newAlloc->h8tid = NULL; newAlloc->h8stale = false;
+
 #ifdef CUSTOM_ALLOCATOR_MEMGUARD
 		newAlloc->backtraceSize = backtrace(newAlloc->backtrace, 20);
 		newAlloc->guardPtr = newAlloc->ptr + requestedSize;
@@ -850,7 +1053,7 @@ public:
 	void deferFree(Alloc* a, cudaStream_t stream, bool keepRecorded = false)
 	{
 		H8StatLock ml(&mutex);
-		if (!keepRecorded || a->readyEvent == 0)
+		if (!keepRecorded || a->readyEvent == 0 || a->h8stale)
 			a->markReadyEvent(stream);
 		if (h8Lazy && !a->freeWhenReady && !a->free)
 			h8Pending.push_back(a);

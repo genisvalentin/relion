@@ -51,6 +51,61 @@ inline cudaError_t h7s7EventRecord(cudaEvent_t ev, cudaStream_t stream)
 #endif
 
 
+// H8-S2 (diagnostic): allocator mutex statistics. RELION_H8_LOCKSTATS=1 prints, per process at exit, how often the
+// follower-wide allocator mutex was taken, how often a thread found it held, the summed wait and hold times, the
+// list walk length of the first-fit search and the event queries issued while holding the mutex.
+#include <atomic>
+#include <chrono>
+struct H8LockStats
+{
+	bool on;
+	std::atomic<unsigned long long> acq, contended, wait_ns, hold_ns, walk_steps, walks, evq, regions_max;
+	H8LockStats() : acq(0), contended(0), wait_ns(0), hold_ns(0), walk_steps(0), walks(0), evq(0), regions_max(0)
+	{
+		const char *e = std::getenv("RELION_H8_LOCKSTATS");
+		on = (e != NULL && e[0] == '1');
+	}
+	~H8LockStats()
+	{
+		if (!on || acq == 0) return;
+		const char *r = std::getenv("OMPI_COMM_WORLD_RANK");
+		fprintf(stderr, "H8_LOCKSTATS rank=%s acquisitions %llu contended %llu (%.1f%%) wait_s %.3f hold_s %.3f "
+			"walks %llu mean_walk %.1f max_regions %llu evquery_in_lock %llu\n", r ? r : "-",
+			(unsigned long long) acq, (unsigned long long) contended, acq ? 100.0 * contended / acq : 0.0,
+			wait_ns * 1e-9, hold_ns * 1e-9, (unsigned long long) walks, walks ? (double) walk_steps / walks : 0.0,
+			(unsigned long long) regions_max, (unsigned long long) evq);
+	}
+	static H8LockStats &get() { static H8LockStats s; return s; }
+};
+class H8StatLock
+{
+	omp_lock_t *m; bool on; std::chrono::steady_clock::time_point t1;
+public:
+	explicit H8StatLock(omp_lock_t *pm) : m(pm), on(H8LockStats::get().on)
+	{
+		if (!on) { omp_set_lock(m); return; }
+		H8LockStats &st = H8LockStats::get();
+		if (!omp_test_lock(m))
+		{
+			auto t0 = std::chrono::steady_clock::now();
+			omp_set_lock(m);
+			t1 = std::chrono::steady_clock::now();
+			st.contended++;
+			st.wait_ns += (unsigned long long) std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count();
+		}
+		else
+			t1 = std::chrono::steady_clock::now();
+		st.acq++;
+	}
+	~H8StatLock()
+	{
+		if (on)
+			H8LockStats::get().hold_ns += (unsigned long long) std::chrono::duration_cast<std::chrono::nanoseconds>(
+				std::chrono::steady_clock::now() - t1).count();
+		omp_unset_lock(m);
+	}
+};
+
 // Q0: pool of reusable CUDA events for deferred frees.
 // cudaEventCreate/cudaEventDestroy take the CUDA driver's context write lock; RELION created and destroyed
 // one event per deferred free (~70 per particle), which serialised all host threads sharing the GPU
@@ -209,6 +264,7 @@ private:
 		while (i < h8Pending.size())
 		{
 			Alloc *curr = h8Pending[i];
+			if (H8LockStats::get().on) H8LockStats::get().evq++;
 			cudaError_t e = cudaEventQuery(curr->readyEvent);
 			if (e == cudaSuccess)
 			{
@@ -235,6 +291,27 @@ private:
 	{
 		Alloc *a = first;
 		//If not the last and too small or not free go to next allocation region
+		if (H8LockStats::get().on)
+		{
+			unsigned long long n = 0;
+			while (a != NULL && ( a->size < size || ! a->free ) )
+				{ a = a->next; n++; }
+			H8LockStats &st = H8LockStats::get();
+			st.walk_steps += n; st.walks++;
+			if (a == NULL)
+			{
+				unsigned long long r = 0;
+				for (Alloc *b = first; b != NULL; b = b->next) r++;
+				if (r > st.regions_max) st.regions_max = r;
+			}
+			else if ((n & 63) == 0)
+			{
+				unsigned long long r = n;
+				for (Alloc *b = a; b != NULL; b = b->next) r++;
+				if (r > st.regions_max) st.regions_max = r;
+			}
+			return a;
+		}
 		while (a != NULL && ( a->size < size || ! a->free ) )
 			a = a->next;
 
@@ -598,7 +675,7 @@ public:
 
 	void resize(size_t size)
 	{
-		Lock ml(&mutex);
+		H8StatLock ml(&mutex);
 		_clear();
 		totalSize = size;
 		_setup();
@@ -739,7 +816,7 @@ public:
 
 	Alloc* alloc(size_t requestedSize)
 	{
-		Lock ml(&mutex);
+		H8StatLock ml(&mutex);
 		return _alloc(requestedSize, true, 0);
 	}
 
@@ -747,7 +824,7 @@ public:
 	// serve `requestedSize` while keeping at least `keepFree` bytes free afterwards. Only for the cached pool.
 	Alloc* tryAlloc(size_t requestedSize, size_t keepFree)
 	{
-		Lock ml(&mutex);
+		H8StatLock ml(&mutex);
 		return _alloc(requestedSize, false, keepFree);
 	}
 
@@ -755,7 +832,7 @@ public:
 	// the alignment, plus guard bytes) could currently be served while keeping `keepFree` bytes free.
 	bool canServe(size_t bytes, size_t nAllocs, size_t keepFree)
 	{
-		Lock ml(&mutex);
+		H8StatLock ml(&mutex);
 		if (!cache)
 			return true;
 		_freeReadyAllocs();
@@ -772,7 +849,7 @@ public:
 	// _freeReadyAllocs()/_syncReadyEvents() reading readyEvent/freeWhenReady on other threads.
 	void deferFree(Alloc* a, cudaStream_t stream, bool keepRecorded = false)
 	{
-		Lock ml(&mutex);
+		H8StatLock ml(&mutex);
 		if (!keepRecorded || a->readyEvent == 0)
 			a->markReadyEvent(stream);
 		if (h8Lazy && !a->freeWhenReady && !a->free)
@@ -786,7 +863,7 @@ public:
 	~CudaCustomAllocator()
 	{
 		{
-			Lock ml(&mutex);
+			H8StatLock ml(&mutex);
 			_clear();
 		}
 		omp_destroy_lock(&mutex);
@@ -796,53 +873,53 @@ public:
 
 	void free(Alloc* a)
 	{
-		Lock ml(&mutex);
+		H8StatLock ml(&mutex);
 		_free(a);
 	}
 
 	void syncReadyEvents()
 	{
-		Lock ml(&mutex);
+		H8StatLock ml(&mutex);
 		_syncReadyEvents();
 	}
 
 	void freeReadyAllocs()
 	{
-		Lock ml(&mutex);
+		H8StatLock ml(&mutex);
 		_freeReadyAllocs();
 	}
 
 	size_t getTotalFreeSpace()
 	{
-		Lock ml(&mutex);
+		H8StatLock ml(&mutex);
 		size_t size = _getTotalFreeSpace();
 		return size;
 	}
 
 	size_t getTotalUsedSpace()
 	{
-		Lock ml(&mutex);
+		H8StatLock ml(&mutex);
 		size_t size = _getTotalUsedSpace();
 		return size;
 	}
 
 	size_t getNumberOfAllocs()
 	{
-		Lock ml(&mutex);
+		H8StatLock ml(&mutex);
 		size_t size = _getNumberOfAllocs();
 		return size;
 	}
 
 	size_t getLargestContinuousFreeSpace()
 	{
-		Lock ml(&mutex);
+		H8StatLock ml(&mutex);
 		size_t size = _getLargestContinuousFreeSpace();
 		return size;
 	}
 
 	void printState()
 	{
-		Lock ml(&mutex);
+		H8StatLock ml(&mutex);
 		_printState();
 	}
 };

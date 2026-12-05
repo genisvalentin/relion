@@ -109,7 +109,7 @@ Overlap is accounted for in the model: H7 and H8 remove the same host allocation
 | [[I59]]-S1 deferred accuracy estimate (overlapped with the particle loop when the sampling update does not read it) + parallel sigma2 initialisation | both bitwise (13/13 deferred estimates, sigma2 sums); FIX-BG-L3 **−2.0%** (4 pairs, two sessions, ≈ 102.1 → 100.1 s), strict FSC pass | **accepted**, default on in `opt/int6` @ `342ae688` ([[EXP-I59-S1]]) |
 | Local-search anatomy and MPS screen (diagnostic, [[EXP-X10-LOCAL]]) | local it11–20 kernel-busy 40% (56% with copies); per particle 60 launches and 11 D2H copies; fine diff2 median 24 blocks per launch on 22 SMs; MPS −18.3 s wall (local −7.6, global −6.5, it2 −1.4 s) | no GEMM or Tensor-Core lever in local searches (no shared projections); MPS is a bound only (setup) |
 | [[H7]]-S6 cooperative fiber groups (8 particles in flight per worker; same binary, env switch) | local it11–20 42.09/41.92 vs 41.86/41.91 s (ABBA); poses identical; 780 blocking GPU waits in 24,442 particles; host-only stages +16…81% CPU | **no gain**, unmerged; opt-in reference `wp/H7-s6-fibers` @ `4a3b0f4f` ([[EXP-H7-S6]]) |
-| `--j` sweep on the head (user flag, diagnostic) | `--j 8` vs `--j 4`: wall 91.7 vs 101.3 s (−9.5%), local −11.5%, global −13% | not a code change; the loop scales with host CPU per follower |
+| `--j` sweep on the head, gated ([[EXP-H7-JSCALE]]) | `--j 8` 90.7 s vs `--j 4` 100.2 s (−9.5%); j10 equal, j12 94.4 s; local −11%, global −13%; FSC pass vs session and v1; container 6–9 of 16 CPUs, never throttled | **valid speedup (user rule 2026-12-05)**; new operating point `--j 8` (6.6× vs v1) |
 
 **What changed.** The prediction above ("the experiment that would most change this recommendation is H7-S1") came true on its pessimistic branch: the loop cap is GPU-side, and the MPS run identifies it as two-context time slicing at every synchronisation point. Deferring one sync moves the wait; only removing most syncs per particle per context can recover the bound. Kernel speed-ups shorten GPU-bound phases (TRPV5 orders 5–6, final; BG it2) but hardly the host-bound loop.
 
@@ -131,7 +131,7 @@ Overlap is accounted for in the model: H7 and H8 remove the same host allocation
 
 ### Round 2 status and decisions (2026-12-05)
 
-**Head:** `opt/int6` @ `342ae688` = v9 + [[I49]] S0–S4 + [[I59]]. FIX-BG-L3 runs in **≈ 100 s, 6.0× vs the 601 s v1 baseline**. 10× needs another −40 s. Where the time goes (base arms of the [[EXP-H7-S6]] session, mean of 2):
+**Head:** `opt/int6` @ `342ae688` = v9 + [[I49]] S0–S4 + [[I59]]. FIX-BG-L3 runs in **≈ 100 s at `--j 4` (6.0× vs the 601 s v1 baseline), 90.7 s at `--j 8` (6.6×, [[EXP-H7-JSCALE]])**. 10× needs another −31 s from the j8 point. Where the time goes (base arms of the [[EXP-H7-S6]] session, mean of 2):
 
 | Block | s | % of wall | Limiter (evidence) |
 |---|---|---|---|
@@ -149,12 +149,14 @@ Overlap is accounted for in the model: H7 and H8 remove the same host allocation
    1. Profile host CPU in the local iterations (nsys process-tree sampling).
    2. Cut the largest costs: CUDA API calls per particle (batched submission), host image preparation (S2), host significance and job lists (S3).
    3. Launch fill (fine diff2 median 24 blocks per launch) is a secondary benefit of batching, not its justification.
-4. **Setup levers stay out of scope (user rule):** MPS (−18%), more `--j` threads (−9.5%) and rank/GPU layouts. They bound the code work; they are not results.
+4. **`--j` counts; MPS and rank/GPU layouts stay out of scope (user rules).**
+   - **`--j`:** our fixes removed the bottlenecks that made more threads slower on v1, so `--j 8` (−9.5%) is a valid speedup and the new operating point. Every candidate is now also timed at j8.
+   - **MPS (−18%):** bounds the code work; it is not a result.
    - Gold-standard refinement needs a leader plus at least one follower per half-set (`ml_optimiser_mpi.cpp:850–853`), and the sequential program refuses split halves (`ml_optimiser.cpp:3444`). On one GPU, two followers therefore always share the device.
    - One follower per GPU (two GPUs) would remove the two-context penalty that MPS measures. It would not remove the host work per particle. This is an estimate, not measured.
 5. **[[I22]] graphs** stay blocked by H7: they need batched submission first.
 
-**Current order:** (1) H7 host-CPU profile and cuts. The local and global loops hold 67 s of the 100 s, and the idle-GPU ceiling is ≈ −51 s ([[EXP-X10-LOCAL]]). (2) Remaining serial [[I49]] slices on rank 1 (device handoff of the reference, FSC half-map averaging). (3) I22 after H7. 10× still needs the loops close to their GPU floor; no issue on file reaches it alone.
+**Current order (updated after the `--j` rule):** (0) [[H7]]-S7 at the j8 operating point. Local iterations stop scaling at j8 with half the CPUs idle, so find the wait first (GPU trace and CPU sampling at j8), then cut it; slice a (exact host cuts, wait policy) is in build. Then (1) H7 host-CPU profile and cuts. The local and global loops hold 67 s of the 100 s, and the idle-GPU ceiling is ≈ −51 s ([[EXP-X10-LOCAL]]). (2) Remaining serial [[I49]] slices on rank 1 (device handoff of the reference, FSC half-map averaging). (3) I22 after H7. 10× still needs the loops close to their GPU floor; no issue on file reaches it alone.
 
 ## Now — sequence set by the user (2026-11-25)
 

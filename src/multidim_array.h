@@ -56,6 +56,8 @@
 #include "src/matrix2d.h"
 #include "src/complex.h"
 #include <limits>
+#include <algorithm>
+#include <cstring>
 
 // Intel MKL provides an FFTW-like interface, so this is enough.
 #include <fftw3.h>
@@ -429,6 +431,21 @@ extern std::string floatToString(float F, int _width, int _prec);
 // Forward declarations ====================================================
 template<typename T>
 class MultidimArray;
+
+// H7-S7 host-work switches (read once). RELION_H7_S7_ASSIGN=0: operator= allocates through the element-copying resize()
+// as before. RELION_H7_S7_RESIZE=0: resize() uses the original per-element loop; =2 runs both loops and aborts on any
+// difference. Both fast paths produce bit-identical arrays (same dimensions, origins and element values).
+inline bool h7s7AssignFast()
+{
+    static const bool on = !(getenv("RELION_H7_S7_ASSIGN") != NULL && getenv("RELION_H7_S7_ASSIGN")[0] == '0');
+    return on;
+}
+inline int h7s7ResizeMode()
+{
+    static const int m = (getenv("RELION_H7_S7_RESIZE") == NULL) ? 1 : (getenv("RELION_H7_S7_RESIZE")[0] == '0' ? 0 :
+                         (getenv("RELION_H7_S7_RESIZE")[0] == '2' ? 2 : 1));
+    return m;
+}
 
 template<typename T>
 void coreArrayByScalar(const MultidimArray<T>& op1, const T& op2,
@@ -1151,22 +1168,57 @@ public:
         }
 
         // Copy needed elements, fill with 0 if necessary
-        for (long int l = 0; l < Ndim; l++)
-            for (long int k = 0; k < Zdim; k++)
-                for (long int i = 0; i < Ydim; i++)
-                    for (long int j = 0; j < Xdim; j++)
+        const int h7s7_mode = h7s7ResizeMode();
+        if (h7s7_mode != 0)
+        {
+            // H7-S7: the same assignments row by row. As in the loop below, every l reads image 0 of the old array
+            // (DIRECT_A3D_ELEM ignores l), the copied region is k < old Z, i < old Y, j < old X, the rest is T(0).
+            const long int cz = ZSIZE(*this), cy = YSIZE(*this), cx = XMIPP_MIN(XSIZE(*this), Xdim);
+            const T zero = 0;
+            for (long int l = 0; l < Ndim; l++)
+                for (long int k = 0; k < Zdim; k++)
+                    for (long int i = 0; i < Ydim; i++)
                     {
-                        T val;
-                        if (k >= ZSIZE(*this))
-                            val = 0;
-                        else if (i >= YSIZE(*this))
-                            val = 0;
-                        else if (j >= XSIZE(*this))
-                            val = 0;
+                        T *dst = new_data + l*ZYXdim + k*YXdim + i*Xdim;
+                        if (k < cz && i < cy && cx > 0)
+                        {
+                            const T *src = &DIRECT_A3D_ELEM(*this, k, i, 0);
+                            std::copy(src, src + cx, dst);
+                            std::fill(dst + cx, dst + Xdim, zero);
+                        }
                         else
-                            val = DIRECT_A3D_ELEM(*this, k, i, j);
-                        new_data[l*ZYXdim + k*YXdim+i*Xdim+j] = val;
+                            std::fill(dst, dst + Xdim, zero);
                     }
+        }
+        if (h7s7_mode != 1)
+        {
+            T *ref_data = new_data;
+            if (h7s7_mode == 2)
+                ref_data = (T*)RELION_ALIGNED_MALLOC(sizeof(T) * NZYXdim);
+            for (long int l = 0; l < Ndim; l++)
+                for (long int k = 0; k < Zdim; k++)
+                    for (long int i = 0; i < Ydim; i++)
+                        for (long int j = 0; j < Xdim; j++)
+                        {
+                            T val;
+                            if (k >= ZSIZE(*this))
+                                val = 0;
+                            else if (i >= YSIZE(*this))
+                                val = 0;
+                            else if (j >= XSIZE(*this))
+                                val = 0;
+                            else
+                                val = DIRECT_A3D_ELEM(*this, k, i, j);
+                            ref_data[l*ZYXdim + k*YXdim+i*Xdim+j] = val;
+                        }
+            if (h7s7_mode == 2)
+            {
+                const bool same = (memcmp(ref_data, new_data, sizeof(T) * NZYXdim) == 0);
+                RELION_ALIGNED_FREE(ref_data);
+                if (!same)
+                    REPORT_ERROR("H7_S7_RESIZE check: row-wise resize differs from the element loop");
+            }
+        }
 
         // deallocate old vector
         coreDeallocate();
@@ -4422,7 +4474,12 @@ public:
         if (&op1 != this)
         {
             if (data == NULL || !sameShape(op1))
-                resize(op1);
+            {
+                if (h7s7AssignFast())
+                    reshape(op1);   // H7-S7: same dimensions and origins as resize(op1), without copying old elements
+                else
+                    resize(op1);
+            }
             memcpy(data,op1.data,MULTIDIM_SIZE(op1)*sizeof(T));
         }
         return *this;

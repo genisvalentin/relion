@@ -722,6 +722,12 @@ std::shared_ptr<const HealpixSampling::DirCache> HealpixSampling::getDirCache()
 		for (int j = 0; j < c->nsym; j++)
 			c->dirs[idir * (1 + c->nsym) + 1 + j] = L_repository[j] * (my_direction.transpose() * R_repository[j]).transpose();
 	}
+	// H7-S7: contiguous copy of the direction/mate vectors for the inline dot products of the H2 scan
+	c->xyz.resize(3 * c->dirs.size());
+	for (size_t k = 0; k < c->dirs.size(); k++)
+	{
+		c->xyz[3 * k] = XX(c->dirs[k]); c->xyz[3 * k + 1] = YY(c->dirs[k]); c->xyz[3 * k + 2] = ZZ(c->dirs[k]);
+	}
 	// BB1 block centroids and radius (conservative: radius rounded up by 1e-9 rad)
 	{
 		const int stride = 1 + c->nsym, B = DirCache::kBlk;
@@ -800,6 +806,10 @@ void HealpixSampling::selectOrientationsWithNonZeroPriorProbability(
 		const bool bb1 = !bb1_off && !dc->bx.empty() && cutoff < 180. && cull_ang < PI;
 		const double cos_cull = bb1 ? cos(cull_ang) - 1e-12 : -2.;
 		const double px = XX(prior_direction), py = YY(prior_direction), pz = ZZ(prior_direction);
+		// H7-S7 inline dot products (RELION_H7_S7_DOT=0 restores dotProduct(); =2 checks both on every direction)
+		static const char *s7e = getenv("RELION_H7_S7_DOT");
+		static const bool s7_dot = !(s7e != NULL && s7e[0] == '0');
+		static const bool s7_dot_check = (s7e != NULL && s7e[0] == '2');
 		auto scan = [&](bool cull, std::vector<int> &ptr, std::vector<RFLOAT> &pri, RFLOAT &sumprior, long int &best_idir)
 		{
 			const int B = HealpixSampling::DirCache::kBlk;
@@ -818,15 +828,50 @@ void HealpixSampling::selectOrientationsWithNonZeroPriorProbability(
 					}
 					if (!keep) { idir += B - 1; continue; }
 				}
-				const Matrix1D<RFLOAT> *best = &dc->dirs[idir * stride];
-				RFLOAT best_dotProduct = dotProduct(prior_direction, *best);
-				for (int jj = 0; jj < dc->nsym; jj++)
+				RFLOAT d;
+				if (s7_dot)
 				{
-					const Matrix1D<RFLOAT> &sd = dc->dirs[idir * stride + 1 + jj];
-					RFLOAT my_dotProduct = dotProduct(prior_direction, sd);
-					if (my_dotProduct > best_dotProduct) { best = &sd; best_dotProduct = my_dotProduct; }
+					// H7-S7: same arithmetic as dotProduct(Matrix1D, Matrix1D) (accumulate from 0 in index order; the
+					// build uses -ffp-contract=off), inlined over the contiguous cache. dotProduct(best, prior) has the
+					// same products in the same order as dotProduct(prior, best), so it equals best_dotProduct.
+					const double *v = &dc->xyz[3 * (size_t)idir * stride];
+					RFLOAT best_dotProduct = 0.;
+					best_dotProduct += px * v[0]; best_dotProduct += py * v[1]; best_dotProduct += pz * v[2];
+					for (int jj = 0; jj < dc->nsym; jj++)
+					{
+						const double *w = v + 3 * (1 + jj);
+						RFLOAT my_dotProduct = 0.;
+						my_dotProduct += px * w[0]; my_dotProduct += py * w[1]; my_dotProduct += pz * w[2];
+						if (my_dotProduct > best_dotProduct) best_dotProduct = my_dotProduct;
+					}
+					d = best_dotProduct;
+					if (s7_dot_check)
+					{
+						const Matrix1D<RFLOAT> *best = &dc->dirs[idir * stride];
+						RFLOAT bd = dotProduct(prior_direction, *best);
+						for (int jj = 0; jj < dc->nsym; jj++)
+						{
+							const Matrix1D<RFLOAT> &sd = dc->dirs[idir * stride + 1 + jj];
+							RFLOAT md = dotProduct(prior_direction, sd);
+							if (md > bd) { best = &sd; bd = md; }
+						}
+						RFLOAT d_ref = dotProduct(*best, prior_direction);
+						if (std::memcmp(&d_ref, &d, sizeof(RFLOAT)) != 0 && !(d_ref == 0. && d == 0.))
+							REPORT_ERROR("H7_S7_DOT check: inline direction dot product differs from dotProduct()");
+					}
 				}
-				RFLOAT d = dotProduct(*best, prior_direction);
+				else
+				{
+					const Matrix1D<RFLOAT> *best = &dc->dirs[idir * stride];
+					RFLOAT best_dotProduct = dotProduct(prior_direction, *best);
+					for (int jj = 0; jj < dc->nsym; jj++)
+					{
+						const Matrix1D<RFLOAT> &sd = dc->dirs[idir * stride + 1 + jj];
+						RFLOAT my_dotProduct = dotProduct(prior_direction, sd);
+						if (my_dotProduct > best_dotProduct) { best = &sd; best_dotProduct = my_dotProduct; }
+					}
+					d = dotProduct(*best, prior_direction);
+				}
 				if (d > best_dot_all) { best_dot_all = d; best_idir = idir; }
 				if (d > cos_cut)
 				{

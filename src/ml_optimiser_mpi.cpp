@@ -366,6 +366,24 @@ void MlOptimiserMpi::initialise()
 					gpuDeviceShares.push_back(1);
 				}
 				HANDLE_ERROR(accGPUSetDevice(deviceAffinity));
+#ifdef _CUDA_ENABLED
+				{
+					// H7-S7: host wait policy of this process's primary context (RELION_H7_SCHED=spin|yield|block|auto;
+					// unset = CUDA default, i.e. auto = spin with one context per process). Port of 448fc21f.
+					const char *e = getenv("RELION_H7_SCHED");
+					if (e != NULL)
+					{
+						unsigned int f = cudaDeviceScheduleAuto;
+						if (!strcmp(e, "block")) f = cudaDeviceScheduleBlockingSync;
+						else if (!strcmp(e, "yield")) f = cudaDeviceScheduleYield;
+						else if (!strcmp(e, "spin")) f = cudaDeviceScheduleSpin;
+						cudaError_t r = cudaSetDeviceFlags(f);
+						unsigned int got = 0;
+						cudaGetDeviceFlags(&got);
+						fprintf(stderr, "H7_SCHED rank=%d dev=%d request=%s rc=%d flags=0x%x\n", node->rank, deviceAffinity, e, (int)r, got);
+					}
+				}
+#endif
 				gpuOptimiserDeviceMap.push_back(bundleId);
 			}
 		}

@@ -4,13 +4,13 @@
 
 Bring end-to-end wall time on [[FIX-BG-L3]] (beta-galactosidase) from the pinned **601.0 s baseline to 60.1 s or less**. Keep the same fixture and postprocessing. Neither corrected masked FSC crossing (0.143 or 0.5) may be more than 0.10 Å coarser than the reference, and stage-level correctness gates still apply ([[POL-GATES]]).
 
-**Current position: ~9.07×, with 6.0–6.3 s left to cut.** The unreleased `opt/int11` candidate (`442e4d98`) is backed by two runs of the timed build (`84125f47`) at `--j 8`: 66.1–66.4 s. Both passed the FSC gates against the session control and the pinned baseline. See [[EXP-H13]] and [[EXP-H14]] for the evidence.
+**Current position: 9.06×, with 6.2 s left to cut at the median.** The unreleased `opt/int12` candidate (`3b93b77b`) ran in 66.1–67.1 s (median 66.3 s) at `--j 8`; all three default runs passed strict FSC against the pinned baseline. It adds the image-cache reservation fix, not a new speedup ([[EXP-H14-RESERVE]], [[EXP-I56-INT12]]).
 
 Count gains from code changes. Higher `--j` counts where the code unlocked it; other flag changes count only if justified and adopted as defaults. MPS, a different rank layout, or more hardware do not count.
 
 ## Now — reduce the cost of the particle loop
 
-The lead owns [[H7|particle-pipeline work]] and its dependants. Verify the inherited memory-reservation fix before integrating further changes. Then target real GPU work in the fine, coarse and back-projection kernels; earlier wait-shifting and launch-only changes did not improve the local loop. `--j 8` is still fastest on the current candidate. Use new profiles to decide whether remaining global host work merits a separate change.
+The lead owns [[H7|particle-pipeline work]] and its dependants. With the reservation fix integrated, target GPU work in fine and coarse scoring and back-projection; earlier wait-shifting and launch-only changes did not improve the local loop. `--j 8` is still fastest on the current candidate. Use current profiles to decide whether remaining global host work merits a separate change.
 
 ## Next — close the remaining gap
 

@@ -8,6 +8,8 @@
 
 ## Where we are
 
+- **Current stability head:** `opt/int12` @ `3b93b77b` (`builds/H14c`). It adds the first-E-step reservation barrier only; the traced crash is resolved and three default n3/j8 runs finished at 66.1–67.1 s with strict FSC passes ([[EXP-H14-RESERVE]], [[EXP-I56-INT12]]). The later packed-only/global-only FD3 trial stays out. The lead owns [[H7]], and [[H6]] owns transfer of the combined candidate. [[I49]] remains the independent path outside the particle loop.
+
 - **Update 2026-12-05 (night, round 6):** integration candidate **`opt/int11` @ `442e4d98`** (worktree `src/wt/H14` on `wp/H14`, stacked on `wp/H13`; A/B build `testbed/builds/H14a` @ `84125f47`) = `opt/int10` + [[H13]] work packages H13-S1..S4, H14-S1, H14-S2. FIX-BG-L3 **66.1-66.4 s at --j 8 (9.07x)**, j12 67.3 s, j16 70.4 s ([[EXP-H13]], [[EXP-H14]]).
 
 - **Update 2026-12-05 (late night):** integration candidate **`opt/int10` @ `52845764`** (build `testbed/builds/H7S10`, worktree `src/wt/H7S10` on `wp/H7-s10`) = `opt/int9` (`4c5b31a9`: [[H8]]-S3 32 MB per-thread device reservation, [[H11]]-S1 sleeping leader) + [[H7]]-S10 (device-resident particle transforms and CTF, `RELION_H7_S10=0` opts out, `=2` bitwise check). FIX-BG-L3 **74.6 s at `--j 8`, 74.4 s at `--j 12` (8.08x)** ([[EXP-H7-S10]], [[EXP-H8-S3]]). Builds kept: `A9` (head v9), `H7S10` (candidate), `A2`, `baseline-bench`.

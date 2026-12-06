@@ -85,6 +85,7 @@ namespace a2 {
 
 static std::mutex g_create_mutex;
 static std::atomic<int> g_log_alloc{0}, g_log_cublas{0}, g_log_ws{0}, g_log_mismatch{0}, g_log_geom{0};
+static std::atomic<int> g_log_no_tf32{0};
 
 inline BundleCache *bundleCache(MlDeviceBundle *bundle, int nr_classes)
 {
@@ -883,7 +884,12 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 			const bool rescore = rescoreOn() != 0 && !cc;
 			const int cap = rescoreCap();
 			// A0: TF32 cross term needs the exact rescoring window; speed policy on the previous TF32 batch (see ThreadState)
-			int tf = cc ? (a9CcTf32() ? 1 : 0) : ((rescore && a0Tf32() && B <= kA0MaxB) ? 1 : 0);
+			const int computeMajor = accMLO->bundle->compute_capability_major;
+			const bool likeTf32 = !cc && a0Tf32();
+			const bool ccTf32 = cc && a9CcTf32();
+			int tf = requestTf32(computeMajor, cc, rescore, B, likeTf32, ccTf32);
+			if (computeMajor < 8 && requestTf32(8, cc, rescore, B, likeTf32, ccTf32))
+				logOnce(g_log_no_tf32, "device does not support TF32; using the FP32 batched GEMM");
 			if (tf && rescore)
 			{
 				if (ts->a0_pendingB > 0)

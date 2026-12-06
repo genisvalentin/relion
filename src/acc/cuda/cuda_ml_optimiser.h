@@ -37,6 +37,7 @@ public:
 	MlOptimiser *baseMLO;
 
 	int device_id;
+	int compute_capability_major = 0; // Set up before any worker can submit.
 
 	int rank_shared_count;
 

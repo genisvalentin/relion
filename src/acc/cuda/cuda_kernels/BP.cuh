@@ -915,9 +915,16 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_backproject3D_tiled(
 		return;
 
 	const unsigned pixel = blockIdx.x * block_sz + tid;
-	// BB7 (AGG): no early exits below, so that all 32 lanes of every warp reach the warp-aggregated scatter.
+	// Warp match was introduced in Volta. On earlier targets use the existing scalar scatter,
+	// including its early exits, even when the host selected the aggregation template.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 700
+	constexpr bool aggregate = false;
+#else
+	constexpr bool aggregate = AGG;
+#endif
+	// BB7: no early exits when aggregating, so all lanes reach the warp match.
 	bool valid = pixel < img_xy;
-	if (!AGG && !valid)
+	if (!aggregate && !valid)
 		return;
 	const unsigned px = valid ? pixel : 0u;
 
@@ -935,7 +942,7 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_backproject3D_tiled(
 	// (Independent of the weights, so testing it first does not change the result.)
 	if ( ( xp * xp + yp * yp  + zp * zp ) > max_r2_vol)
 	{
-		if (!AGG) return;
+		if (!aggregate) return;
 		valid = false;
 	}
 
@@ -968,7 +975,7 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_backproject3D_tiled(
 		}
 	}
 	valid = valid && (Fweight > (XFLOAT) 0.0);
-	if (!AGG && !valid)
+	if (!aggregate && !valid)
 		return;
 
 	// Only asymmetric half is stored
@@ -1002,7 +1009,7 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_backproject3D_tiled(
 	const unsigned i100 = i000 + mdl_xy;
 	const unsigned i110 = i100 + mdl_x;
 
-	if (!AGG)
+	if (!aggregate)
 	{
 		XFLOAT dd;
 		dd = mfz * mfy * mfx;
@@ -1040,6 +1047,7 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_backproject3D_tiled(
 		return;
 	}
 
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 700
 	// BB7 warp aggregation: lanes of a warp that scatter into the same voxel add their contributions (in ascending
 	// lane order) before one atomic per voxel. Adjacent pixels share voxels, so this removes most atomics. Only the
 	// order of the floating-point additions into each voxel changes, which is already nondeterministic (atomics).
@@ -1073,6 +1081,7 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_backproject3D_tiled(
 			cuda_atomic_add(&g_model_weight[key], sw);
 		}
 	}
+#endif
 }
 
 /*

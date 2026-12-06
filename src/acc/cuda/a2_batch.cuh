@@ -80,6 +80,11 @@ inline float a0Window()  { static const float v = (float)envDouble("RELION_A0_WI
 inline int a9CcBatch()   { static const int v = envInt("RELION_A9_CC_BATCH", 1); return v; }
 // Diagnostic arm: TF32 cross term for the CC GEMM (default 0 = FP32 GEMM, the exact CC sums up to association order).
 inline int a9CcTf32()    { static const int v = envInt("RELION_A9_CC_TF32", 0); return v; }
+// Turing and earlier have no native TF32. Keep FP32 likelihood rescoring unchanged.
+constexpr bool requestTf32(int computeMajor, bool cc, bool rescore, int batch, bool likelihoodTf32, bool ccTf32)
+{
+	return computeMajor >= 8 && (cc ? ccTf32 : (rescore && likelihoodTf32 && batch <= kA0MaxB));
+}
 inline int rescoreCap()  { static const int v = envInt("RELION_A2_RESCORE_CAP", 16384); return v > 0 ? v : 16384; }
 // Orientations per projection-build launch (1D grid; tests use small values to exercise the chunking)
 inline int projChunk()   { static const int v = envInt("RELION_A2_PROJ_CHUNK", 16384); return v > 0 ? v : 16384; }

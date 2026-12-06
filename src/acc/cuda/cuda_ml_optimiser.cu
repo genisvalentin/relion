@@ -96,6 +96,8 @@ void MlDeviceBundle::setupFixedSizedObjects()
 	else
 		HANDLE_ERROR(cudaSetDevice(device_id));
 
+	HANDLE_ERROR(cudaDeviceGetAttribute(&compute_capability_major, cudaDevAttrComputeCapabilityMajor, device_id));
+
 	//Can we pre-generate projector plan and corresponding euler matrices for all particles
 	if (baseMLO->do_skip_align || baseMLO->do_skip_rotate || baseMLO->do_auto_refine || baseMLO->mymodel.orientational_prior_mode != NOPRIOR || baseMLO->mydata.is_tomo)
 		generateProjectionPlanOnTheFly = true;

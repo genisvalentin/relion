@@ -10,7 +10,7 @@ Count gains from code changes. Higher `--j` counts where the code unlocked it; o
 
 ## Now — reduce the cost of the particle loop
 
-[[H7|Particle-pipeline work]] is already in progress with another agent. Keep the focus on reducing GPU work and transfers that actually cost wall time, rather than shifting waits between stages. The recent gains came from doing less work and moving fewer bytes ([[EXP-H13]], [[EXP-H14]]). On the current candidate, `--j 8` is still fastest: higher thread counts slow the global phase and leave the local phase essentially flat. Use that split to decide where the next change can pay off.
+The lead owns [[H7|particle-pipeline work]] and its dependants. Verify the inherited memory-reservation fix before integrating further changes. Then target real GPU work in the fine, coarse and back-projection kernels; earlier wait-shifting and launch-only changes did not improve the local loop. `--j 8` is still fastest on the current candidate. Use new profiles to decide whether remaining global host work merits a separate change.
 
 ## Next — close the remaining gap
 

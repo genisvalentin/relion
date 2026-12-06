@@ -18,7 +18,7 @@ Re-measure the wall-time budget as the particle pipeline changes. On the current
 
 ## Later — verify transfer and release
 
-Check the combined candidate on an independent workload that exercises the changed paths, such as the broad posteriors in [[FIX-TRPV5-50K]] or the larger box in [[FIX-RIB-30K]]. The 10× target is for beta-gal; report the transfer result separately. Tag a release only after qualification and an explicit release decision ([[06-Releases]]). Revisit [[I22|CUDA graphs]] only if the particle pipeline provides a stable batch topology and profiling still shows meaningful submission overhead.
+`opt/int12` passed final-map transfer on broad-posterior [[FIX-TRPV5-50K]] ([[EXP-H6-INT12-TRANSFER]]). Recheck the relevant transfer paths when the 10× candidate is settled. The 10× target is for beta-gal; report transfer separately. Tag a release only after qualification and an explicit release decision ([[06-Releases]]). Revisit [[I22|CUDA graphs]] only if the particle pipeline provides a stable batch topology and profiling still shows meaningful submission overhead.
 
 ## Tracking and review
 

@@ -30,4 +30,4 @@ On the verified `5b724019` build, all three regimes used one iteration and 1,000
 | G3 | 0.9999999939 | 0.9999999938 | 0 | 0 |
 | RE2 | 0.9999999829 | 0.9999999830 | 1 | 1 |
 
-The L2 gate does not establish full-refinement quality, throughput, or integration eligibility. The same-binary BG L3 comparison is scored separately (`qualify-h7-fine-barrier.sh`).
+The sole RE2 count mismatch was the **same particle and same change** in both arms: `002461@subset.mrcs`, 21,355 in the base and 21,354 in both the repeat and candidate. The L2 gate does not establish full-refinement quality, throughput, or integration eligibility. The same-binary BG L3 comparison is scored separately (`qualify-h7-fine-barrier.sh`).

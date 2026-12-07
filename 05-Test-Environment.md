@@ -38,6 +38,12 @@ At the user's request, `/opt/relion-opt-tools` was cleaned from 98% to 72% full:
 - **Datasets:** removed the retired EMPIAR-10256 ([[EXP-FIXTURES]]) and EMPIAR-13510 ([[I32]]) together with their runs. Also removed superseded parent subsets (10k for both, 10097 30k) and download fragments (`ranges/`). The fixture stacks `EMPIAR-10028/30k/subset.mrcs` ([[FIX-RIB-30K]]) and `EMPIAR-10097/50k/subset.mrcs` ([[FIX-HA-50K]]) are self-contained and hash-verified after cleanup; provenance manifests stay.
 - **Builds kept:** `I52` (active), `INT3` (`opt/int3`), `INT2-bench` (`opt/int2`, [[06-Releases#v1 — relion-opt-v1|REL-v1]]), `I21-capture` (`L2-K1-REPLAY`), `baseline-bench` and `baseline-prof` (pristine upstream). The postprocess tool `relion-fixed` and its build tree are also kept. 32 deprecated work-package builds were removed; worktrees and branches are untouched, so any of them can be rebuilt from git.
 
+## Storage cleanup: build intermediates and recovery scratch
+
+Removed 15,862 files (8.44 GiB of allocated blocks) under the testbed lock: CMake objects, static link archives and compiler probes; duplicate build-tree tools already present in the v11 Ada/Pascal installs; and scratch MRCs from the completed reference recovery. No run maps, checkpoint pairs, source trees, or toolkit files were removed. Manifest and removal receipt: `testbed/reports/cleanup-latest/{manifest.json,removed.jsonl,apply.log}`.
+
+All 60 recorded build/install binary hashes still match, as do the v11 archive, canonical ribosome/HA reference receipts and I07/I50 artifact receipts. Use the installed v11 trees for ancillary tools; the pared-down build trees retain the benchmark binaries and receipts but must regenerate removed intermediates before a fresh install.
+
 ## Screening vs claims (2026-11-25)
 
 [[FIX-BG-L3]] run-to-run spread on the current head is low: identical-config arms within ~0.4% ([[EXP-J8]]). **Screen a change with 1–2 alternating pairs** using `tests/l3_pairs.sh` (branch `bench/harness`: env/thread arms on one build, relopt scoring, maps removed after scoring). Extend to ≥ 3 pairs only for a performance claim ([[POL-GATES]]) or when the screen is within the spread. Quality gates apply to every run.

@@ -211,6 +211,8 @@ public:
 	 */
 	void initialiseData(int current_size = -1);
 	void initialiseDataNoInit(int current_size = -1);   // H13-S2: no copy/zero on a size change (caller overwrites all)
+	// Reset to the usual zero-radius logical shape; optionally retain bounded 3D storage.
+	bool resetDataForNextIteration(size_t maxRetainedBytes);
 
 	/*
 	 * Initialise data array to all zeros

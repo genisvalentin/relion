@@ -148,6 +148,9 @@ void Projector::initialiseDataNoInit(int current_size)
 		r_max = current_size / 2;
 	r_max = XMIPP_MIN(r_max, ori_size / 2);
 	pad_size = 2 * (ROUND(padding_factor * r_max) + 1) + 1;
+	if (i49t::reg().enabled && ref_dim == 3 && data.data && data.nzyxdimAlloc > data.nzyxdim &&
+			data.nzyxdimAlloc == getSize())
+		i49t::reg().add("P: reused Fourier host capacity", 0.);
 	switch (ref_dim)
 	{
 	case 2:
@@ -161,6 +164,33 @@ void Projector::initialiseDataNoInit(int current_size)
 	}
 	data.setXmippOrigin();
 	data.xinit=0;
+}
+
+bool Projector::resetDataForNextIteration(size_t maxRetainedBytes)
+{
+	constexpr long x = 2, y = 3, z = 3;
+	if (ref_dim != 3 || !data.destroyData || data.mmapOn || data.data == nullptr ||
+			data.nzyxdimAlloc <= x*y*z || static_cast<size_t>(data.nzyxdimAlloc) > maxRetainedBytes / sizeof(Complex))
+	{
+		initialiseData(0);
+		return false;
+	}
+
+	// Preserve the same prefix that resize copies before changing strides. The
+	// allocation still belongs to data and reshape reuses it on a same-size build.
+	Complex prefix[x*y*z];
+	for (long k = 0; k < z; ++k)
+		for (long i = 0; i < y; ++i)
+			for (long j = 0; j < x; ++j)
+				prefix[k*y*x + i*x + j] = k < data.zdim && i < data.ydim && j < data.xdim
+					? DIRECT_A3D_ELEM(data,k,i,j) : Complex(0.);
+	std::copy(prefix, prefix + x*y*z, data.data);
+	r_max = 0;
+	pad_size = 3;
+	data.setDimensions(x, y, z, 1);
+	data.setXmippOrigin();
+	data.xinit = 0;
+	return true;
 }
 
 long int Projector::getSize()
@@ -620,7 +650,7 @@ void Projector::computeFourierTransformMap(
 								  max_r2, min_r2, normfft, padding_factor, weight,
 								  ~dfourier_mask, fmXsz, fmYsz, fmZsz, do_fourier_mask, ref_dim == 3);
 			ddata.setHostPtr(MULTIDIM_ARRAY(data));
-			ddata.cpToHost();
+			{ I49_SCOPE("P: Fourier model D2H enqueue"); ddata.cpToHost(); }
 			dfourier_mask.freeIfSet();
 		}
 		else

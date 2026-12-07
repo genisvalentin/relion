@@ -2240,6 +2240,23 @@ void MlOptimiserMpi::expectation()
 	// All followers reset the size of their projector to zero to save memory
 	if (!node->isLeader())
 	{
+#ifdef _CUDA_ENABLED
+		// Scope the pilot to the single-reference, three-rank gold-standard path.
+		// CPU/debug paths and the last joined iteration still release the storage.
+		static const bool keepFourierHost = [] {
+			const char *value = std::getenv("RELION_I49_KEEP_FOURIER_HOST");
+			return value != nullptr && value[0] == '1';
+		}();
+		if (keepFourierHost && do_gpu && do_auto_refine && do_split_random_halves && !has_converged &&
+				node->size == 3 && !mydata.is_tomo && !do_keep_debug_reconstruct_files &&
+				mymodel.data_dim == 2 && mymodel.nr_classes == 1 && mymodel.nr_bodies == 1 && mymodel.PPref.size() == 1)
+		{
+			I49_SCOPE("E: bounded Fourier host retention attempt");
+			if (mymodel.PPref[0].resetDataForNextIteration(96U*1024U*1024U))
+				i49t::reg().add("E: retained Fourier host capacity", 0.);
+		}
+		else
+#endif
 		for (int iclass = 0; iclass < mymodel.nr_classes; iclass++)
 			mymodel.PPref[iclass].initialiseData(0);
 	}

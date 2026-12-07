@@ -15,6 +15,7 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 | Release | Tag | Commit | Date | Headline (code-only, beta-gal L3) |
 |---|---|---|---|---|
+| v11 | `relion-opt-v11` | `3701edccc2592562e76692584e1d1fb82933dc52` | 2026-12-07 | Standard CMake source release; H15 fix and Pascal compatibility. No new speedup credited. |
 | v10 | `relion-opt-v10` | `3b5f1654c19226f79a765a97ff484d834c02de19` | 2026-12-07 | 64.2 s twice at n3/j8, 9.36× vs pinned 601.0 s; strict FSC pass |
 | v9 | `relion-opt-v9` | `3aa22d60` (full SHA: `git rev-parse relion-opt-v9^{}`) | 2026-12-04 | v8 + batched cross-correlation first iteration: TRPV5-50K −11.0% vs v7 (first iteration 177 → 35 s), beta-gal L3 −3.3%; resolution matched |
 | v8 | `relion-opt-v8` | `d297a0b1` (full SHA: `git rev-parse relion-opt-v8^{}`) | 2026-12-04 | v7 + allocator polling and packed reference fetch: beta-gal L3 −3.4%, TRPV5 order-6 iteration −6.5%; resolution matched |
@@ -30,7 +31,16 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 ## Unreleased
 
-No newer integrated candidate at the time of the v10 tag. The next work is tracked in [[02-Roadmap]] and [[04-Backlog]].
+The next work is tracked in [[02-Roadmap]] and [[04-Backlog]].
+
+---
+
+## v11 — relion-opt-v11
+
+- **Tag:** annotated `relion-opt-v11` at `3701edccc2592562e76692584e1d1fb82933dc52` in the shared testbed repository; not published to GitHub.
+- **Source download:** `/workspace/projects/relion-opt-releases/relion-opt-v11.tar.gz`; SHA-256 `ea4415e8e22b59b8ccf33ffa7757fc0d1ed803201e2994d50d68cf9d3c45cdc9`. Build and install with standard `cmake -S`, `cmake --build`, and `cmake --install`; the bundled `README-opt.md` documents toolkit and CPU prerequisites.
+- **Changes:** [[H15]] worker-stream lifetime fix; [[C1]] architecture-selected defaults via `-DCUDA_ARCH`, including CUDA 12 `60`/`61`/`62` and mixed lists like `'-DCUDA_ARCH=60;89'`. Pascal stays on the non-GEMM scorer by default; `-DPASCAL_FP32_GEMM=ON` opts in to FP32 coarse GEMM with likelihood rescoring. The opt-in does not affect newer GPUs or enable the unsupported paths on Pascal. The qualified modern defaults require no `RELION_*` environment settings.
+- **Verification:** [[EXP-V11-RELEASE]] lists exact build receipts and limits. The v11 default candidate passed strict beta-gal quality gates against same-session v10 and the pinned reference; no new speedup credited. The tagged opt-in build compiled both native `sm_60` refinement cubins and engaged the FP32 path in an Ada PTX-JIT smoke. No native Pascal runtime, comparison, or speedup claimed.
 
 ---
 

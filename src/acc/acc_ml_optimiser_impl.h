@@ -4,6 +4,7 @@
 #include "src/acc/cuda/h7s10.cuh"
 #include "src/acc/cuda/h14_cache.h"
 #include "src/acc/cuda/h14_wdiff.cuh"
+#include "src/acc/cuda/i07_capture.h"
 #endif
 #include "src/acc/acc_stage_timer.h"
 #include "src/acc/acc_ctf_cache_job.h"
@@ -2792,6 +2793,22 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
                     (sp.iclass_max-sp.iclass_min+1) * sp.nr_dir * sp.nr_psi * sp.nr_trans);
 
 
+#ifdef _CUDA_ENABLED
+            i07::CoarseCapture capture(sizeof(XFLOAT) == 4 && sp.nr_images == 1 &&
+                    baseMLO->mymodel.nr_classes == 1 && baseMLO->mymodel.nr_bodies == 1 &&
+                    ipartMweight.getSize() > 1 && !op.is_tomo,
+                    op.part_id, baseMLO->iter, baseMLO->mydata.getRandomSubset(op.part_id));
+            if (capture)
+            {
+                const auto stream = ipartMweight.getStream();
+                capture.device("score.f32", ~ipartMweight, ipartMweight.getSize(), stream);
+                capture.device("orient.f32", ~pdf_orientation, pdf_orientation.getSize(), stream);
+                capture.device("orientzero.u8", ~pdf_orientation_zeros, pdf_orientation_zeros.getSize(), stream);
+                capture.device("offset.f32", ~pdf_offset, pdf_offset.getSize(), stream);
+                capture.device("offsetzero.u8", ~pdf_offset_zeros, pdf_offset_zeros.getSize(), stream);
+                capture.device("minimum.f64", &accMLO->devScalars->min_diff2, 1, stream);
+            }
+#endif
             AccUtilities::kernel_weights_exponent_coarse(
                     sp.iclass_max-sp.iclass_min+1,
                     pdf_orientation,
@@ -3017,6 +3034,15 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
             }
             else
                 CRITICAL(ERRNEGLENGTH);
+#ifdef _CUDA_ENABLED
+            if (capture)
+            {
+                capture.device("weight.f32", ~ipartMweight, ipartMweight.getSize(), ipartMweight.getStream());
+                capture.host("significant.u8", &op.Mcoarse_significant.data[offset], ipartMweight.getSize());
+                capture.complete(sp.nr_dir, sp.nr_psi, sp.nr_trans, op.sum_weight, op.max_weight,
+                        op.max_index.coarseIdx, baseMLO->adaptive_fraction, baseMLO->maximum_significants);
+            }
+#endif
         }
         else
         {

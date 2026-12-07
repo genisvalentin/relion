@@ -19,6 +19,10 @@
 
 class MlDeviceBundle
 {
+	// A cached block may still name a worker's stream during another worker's
+	// teardown. Keep explicit streams alive until the shared allocator is gone.
+	std::vector<cudaStream_t> workerStreams;
+
 public:
 
 	//The CUDA accelerated projector set
@@ -61,6 +65,21 @@ public:
 		device_id = did;
 	}
 
+	// Called during the serial optimiser setup, with this bundle's device current.
+	cudaStream_t makeWorkerStream()
+	{
+		workerStreams.push_back(nullptr);
+		HANDLE_ERROR(cudaStreamCreate(&workerStreams.back()));
+		return workerStreams.back();
+	}
+
+	cudaStream_t makePriorityWorkerStream(int priority)
+	{
+		workerStreams.push_back(nullptr);
+		HANDLE_ERROR(cudaStreamCreateWithPriority(&workerStreams.back(), cudaStreamDefault, priority));
+		return workerStreams.back();
+	}
+
 	size_t checkFixedSizedObjects(int shares);
 	void setupFixedSizedObjects();
 	void setupTunableSizedObjects(size_t allocationSize);
@@ -78,8 +97,11 @@ public:
 		coarseProjectionPlans.clear();
 		if (a2cache != NULL)
 			a2ReleaseCache();
-		//Delete this lastly
+		// All stream users and the allocator must retire before the streams.
 		delete allocator;
+		for (auto stream : workerStreams)
+			if (stream != nullptr)
+				HANDLE_ERROR(cudaStreamDestroy(stream));
 	}
 
 };
@@ -201,9 +223,6 @@ public:
 
 	~MlOptimiserCuda()
 	{
-		for (int i = 0; i < classStreams.size(); i++)
-			if (classStreams[i] != NULL)
-				HANDLE_ERROR(cudaStreamDestroy(classStreams[i]));
 		if (evFork != NULL)
 			HANDLE_ERROR(cudaEventDestroy(evFork));
 		for (size_t i = 0; i < evJoin.size(); i++)
@@ -215,13 +234,10 @@ public:
 			a2ReleaseThread();
 		if (prepStream != cudaStreamPerThread)
 		{
-			// transformer1 is a member and is destroyed after this body; release its buffers (their deferred
-			// frees record events on prepStream) while the stream still exists, then destroy the stream.
+			// Release transformer1's buffers on the stream that last used them.
+			// The bundle keeps the stream live for allocator cache eviction.
 			HANDLE_ERROR(cudaStreamSynchronize(prepStream));
 			transformer1.clear();
-			transformer1.setStream(cudaStreamPerThread);
-			HANDLE_ERROR(cudaStreamDestroy(prepStream));
-			prepStream = cudaStreamPerThread;
 		}
 	}
 

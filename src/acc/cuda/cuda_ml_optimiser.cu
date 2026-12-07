@@ -243,7 +243,7 @@ void MlOptimiserCuda::resetData()
 
 	classStreams.resize(nr_classes, 0);
 	for (int i = 0; i < nr_classes; i++)
-		HANDLE_ERROR(cudaStreamCreate(&classStreams[i])); //HANDLE_ERROR(cudaStreamCreateWithFlags(&classStreams[i],cudaStreamNonBlocking));
+		classStreams[i] = bundle->makeWorkerStream();
 
 	// Q5-2: persistent timing-disabled events for cross-stream fork/join
 	HANDLE_ERROR(cudaEventCreateWithFlags(&evFork, cudaEventDisableTiming));
@@ -263,7 +263,7 @@ void MlOptimiserCuda::resetData()
 	{
 		int least = 0, greatest = 0;
 		HANDLE_ERROR(cudaDeviceGetStreamPriorityRange(&least, &greatest));
-		HANDLE_ERROR(cudaStreamCreateWithPriority(&prepStream, cudaStreamDefault, greatest));
+		prepStream = bundle->makePriorityWorkerStream(greatest);
 		static std::atomic<bool> announced(false);
 		if (!announced.exchange(true))
 			std::fprintf(stderr, "I56: RELION_PREP_PRIORITY=1, image preparation on a priority-%d stream (range %d..%d)\n",

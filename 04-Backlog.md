@@ -10,6 +10,6 @@ For iteration reduction, start with [[D0]] and see [[02-Roadmap#Next research �
 
 [[D5]] owns the two per-particle `adaptive_fraction` decisions: which parents enter pass 2, and which fine samples enter M-step sums. Compare each selector alone and both together at matched quality. No compute dispatch or default change.
 
-[[H5]] is closed on a qualified branch for narrow order-8+ C1/D2 local priors. See [[EXP-H5-BLOCK-TREE]] for the host-stage gain and live quality coverage. It is outside the v11 tag and does not count toward the beta-gal 10× result.
+[[H5]] is closed on a qualified branch for narrow order-8+ C1/D2 local priors. See [[EXP-H5-BLOCK-TREE]] for the host-stage gain and live quality coverage. It is outside the v11 tag and does not count toward the beta-gal 10× result. The [[EXP-H5-ORDER7|order-7 follow-up]] is testing whether beta-gal can benefit without changing its schedule.
 
 ![[Issues.base]]

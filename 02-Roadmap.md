@@ -4,7 +4,7 @@
 
 Bring end-to-end wall time on [[FIX-BG-L3]] (beta-galactosidase) from the pinned **601.0 s baseline to 60.1 s or less**. Keep the same fixture and postprocessing. Neither corrected masked FSC crossing (0.143 or 0.5) may be more than 0.10 Å coarser than the reference, and stage-level correctness gates still apply ([[POL-GATES]]).
 
-**Current position: 9.06×, with 6.2 s left to cut at the median.** The unreleased `opt/int12` candidate (`3b93b77b`) ran in 66.1–67.1 s (median 66.3 s) at `--j 8`; all three default runs passed strict FSC against the pinned baseline. It adds the image-cache reservation fix, not a new speedup ([[EXP-H14-RESERVE]], [[EXP-I56-INT12]]).
+**Current position: 9.36×, with 4.1 s left to cut.** The unreleased `opt/int13` candidate (`3b5f1654`) ran twice at 64.2 s with `--j 8`; both runs passed strict FSC against the pinned baseline. The fine-scoring change is wall-neutral against its same-session control; the difference from the earlier session is not a code gain ([[EXP-H7-FINE-DEFAULT]]).
 
 Count gains from code changes. Higher `--j` counts where the code unlocked it; other flag changes count only if justified and adopted as defaults. MPS, a different rank layout, or more hardware do not count.
 

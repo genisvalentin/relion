@@ -1,7 +1,7 @@
 ---
 type: "experiment"
 id: "EXP-H14-RESERVE"
-title: "First-expectation image-cache barrier fixes the traced BG crash"
+title: "First-expectation image-cache reservation and initial trace check"
 issues: ["[[H13]]", "[[H7]]"]
 kind: "diagnostic"
 test_layer: "L3"
@@ -25,6 +25,6 @@ artifact_paths: ["runs/H12/chain16.sh", "runs/H12/chain18.sh", "runs/H12/census_
 | `H14b` | Signal 11 at `cudaEventRecord_ptsz`, address `0x11`; child exit 139 at iteration 2 |
 | `H14c` | Child exit 0; export exit 0; full refinement completes with both caches active |
 
-The trace establishes a fix for the observed crash; its wall is not an end-to-end speed comparison. On the successful rank-1 trace, kernels plus copies cover 68.1% of the global it3–10 loop, 89.9% of the local it11–20 loop and 94.1% of iteration 2. Those are per-rank diagnostics and do not set a full-run speedup bound.
+The barrier fixes the ordering defect and this trace passed. It does **not** resolve all traced teardown crashes: `H14c` later exited 139 once, then passed the rerun matrix ([[EXP-INT12-TRACE-RECHECK]]). On this successful rank-1 trace, kernels plus copies cover 68.1% of the global it3–10 loop, 89.9% of the local it11–20 loop and 94.1% of iteration 2. Those are per-rank diagnostics, not full-run speedup bounds.
 
 The later `H14d` (`7cdc9db8`) global-only FD3/packed-only projector bundle is separate. Existing same-binary attribution arms were both 65.9 s at j8, equal to the full-default arm to the displayed precision (`runs/H12/h14dab.out`). G3, L5 and RE2 kept the same poses and offsets, but the two-switch screen recorded a one-sample RE2 significant-count difference (`runs/H12/h14dl2.out`). No isolated speedup, explanation of that difference, or default promotion is claimed for `H14d`.

@@ -42,6 +42,33 @@ The next work is tracked in [[02-Roadmap]] and [[04-Backlog]].
 - **Changes:** [[H15]] worker-stream lifetime fix; [[C1]] architecture-selected defaults via `-DCUDA_ARCH`, including CUDA 12 `60`/`61`/`62` and mixed lists like `'-DCUDA_ARCH=60;89'`. Pascal stays on the non-GEMM scorer by default; `-DPASCAL_FP32_GEMM=ON` opts in to FP32 coarse GEMM with likelihood rescoring. The opt-in does not affect newer GPUs or enable the unsupported paths on Pascal. The qualified modern defaults require no `RELION_*` environment settings.
 - **Verification:** [[EXP-V11-RELEASE]] lists exact build receipts and limits. The v11 default candidate passed strict beta-gal quality gates against same-session v10 and the pinned reference; no new speedup credited. The tagged opt-in build compiled both native `sm_60` refinement cubins and engaged the FP32 path in an Ada PTX-JIT smoke. No native Pascal runtime, comparison, or speedup claimed.
 
+### Build and install on Pascal
+
+Use **CUDA 12.x**, not CUDA 13.x, and a compatible NVIDIA driver and host compiler. Install the [standard RELION build prerequisites](https://relion.readthedocs.io/en/release-5.1/Installation.html) first. From the extracted `relion-opt-v11` source directory, run the following for a Tesla P100 (`sm_60`). Replace `/usr/local/cuda-12.9` with your CUDA 12 installation path. For other Pascal cards, use the card's compute capability (`61` or `62`) instead of `60`.
+
+**Default build (per-particle coarse scoring, no GEMM):**
+
+```sh
+cmake -S . -B build-pascal \
+  -DCUDAToolkit_ROOT=/usr/local/cuda-12.9 -DCUDA_ARCH=60 \
+  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-v11-pascal" -DFETCH_WEIGHTS=OFF
+cmake --build build-pascal --parallel 8
+cmake --install build-pascal
+```
+
+**Experimental build (FP32 coarse GEMM with likelihood rescoring):** use a separate build directory and install prefix so the two builds can be compared without overwriting either one.
+
+```sh
+cmake -S . -B build-pascal-gemm \
+  -DCUDAToolkit_ROOT=/usr/local/cuda-12.9 -DCUDA_ARCH=60 \
+  -DPASCAL_FP32_GEMM=ON \
+  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-v11-pascal-gemm" -DFETCH_WEIGHTS=OFF
+cmake --build build-pascal-gemm --parallel 8
+cmake --install build-pascal-gemm
+```
+
+No runtime tuning variables are needed for either build. `-DFETCH_WEIGHTS=OFF` skips model-weight downloads for an offline build; it does not disable refinement. Add `-DGUI=OFF` if building without FLTK/X11, or `-DRELION_NATIVE_ARCH=OFF` for an x86-64 host older than x86-64-v3. For a single binary targeting both P100 and Ada, use CUDA 12 and pass `'-DCUDA_ARCH=60;89'` as one quoted argument in a fresh build directory.
+
 ---
 
 ## v10 — relion-opt-v10

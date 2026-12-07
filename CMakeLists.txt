@@ -183,15 +183,14 @@ if(CUDA)
         # can pick up /usr/bin/nvcc. We can override this by setting `CMAKE_CUDA_COMPILER`.
         # Another useful variable is `CMAKE_CUDA_HOST_COMPILER`.
         set(CMAKE_CUDA_COMPILER "${CUDAToolkit_BIN_DIR}/nvcc" CACHE FILEPATH "Path to the CUDA compiler (nvcc)")
-        enable_language(CUDA)
 
-        # "-arch=sm_XX" alone is equal to "-arch=compute_XX -code=compute_XX,sm_XX"
-        # compute_XX generates PTX; thus GPUs newer than XX can also use the binary.
-        # See https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/#gpu-architecture-arch.
-        set(CUDA_ARCH "" CACHE STRING "CUDA architecture to use")
+        # CMake generates a separate device image for each target in this list.
+        # Device kernels dispatch via __CUDA_ARCH__; host library calls must
+        # still use the selected GPU's capability in a mixed-architecture build.
+        set(CUDA_ARCH "" CACHE STRING "CUDA targets (CMake architecture list, e.g. 60;61;75)")
         if (CUDA_ARCH STREQUAL "")
-            if (${CUDAToolkit_VERSION} VERSION_LESS "13.0") # Pascal (e.g. 1080)
-                message(STATUS "Setting fallback CUDA_ARCH=50 (Pascal)")
+            if (${CUDAToolkit_VERSION} VERSION_LESS "13.0")
+                message(STATUS "Setting fallback CUDA_ARCH=50 (Maxwell)")
                 set(CMAKE_CUDA_ARCHITECTURES 50)
             else() # CUDA >= 13.0 no longer supports Pascal. 75 = Turing (e.g. 2080)
                 message(STATUS "Setting fallback CUDA_ARCH=75 (Turing)")
@@ -201,6 +200,29 @@ if(CUDA)
             message(STATUS "Using provided CUDA_ARCH=${CUDA_ARCH}")
             set(CMAKE_CUDA_ARCHITECTURES ${CUDA_ARCH})
         endif ()
+
+        # Reject unsupported explicit numeric targets at configure time instead
+        # of during a long build. Leave CMake's special values, non-NVIDIA
+        # compilers and old nvcc without --list-gpu-* to their native checks.
+        execute_process(COMMAND ${CMAKE_CUDA_COMPILER} --list-gpu-code
+            RESULT_VARIABLE _cuda_code_rc OUTPUT_VARIABLE _cuda_code ERROR_QUIET)
+        execute_process(COMMAND ${CMAKE_CUDA_COMPILER} --list-gpu-arch
+            RESULT_VARIABLE _cuda_arch_rc OUTPUT_VARIABLE _cuda_arch ERROR_QUIET)
+        string(REGEX MATCHALL "sm_[0-9]+[a-z]?" _cuda_code "${_cuda_code}")
+        string(REGEX MATCHALL "compute_[0-9]+[a-z]?" _cuda_arch "${_cuda_arch}")
+        foreach(_target IN LISTS CUDA_ARCH)
+            if (_target MATCHES "^([0-9]+)(-real|-virtual)?$")
+                set(_sm "${CMAKE_MATCH_1}")
+                set(_kind "${CMAKE_MATCH_2}")
+                if ((NOT _kind STREQUAL "-virtual" AND _cuda_code_rc STREQUAL "0" AND NOT "sm_${_sm}" IN_LIST _cuda_code)
+                    OR (NOT _kind STREQUAL "-real" AND _cuda_arch_rc STREQUAL "0" AND NOT "compute_${_sm}" IN_LIST _cuda_arch))
+                    message(FATAL_ERROR
+                        "CUDA_ARCH target '${_target}' is not supported by ${CMAKE_CUDA_COMPILER} (CUDA ${CUDAToolkit_VERSION}). "
+                        "For Pascal (60/61), select a CUDA 12.x toolkit; CUDA 13.x removed those targets.")
+                endif ()
+            endif ()
+        endforeach ()
+        enable_language(CUDA)
 
         add_definitions(-D_CUDA_ENABLED)
 

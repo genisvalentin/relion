@@ -12,7 +12,7 @@
 
 - **v10 performance reference:** [[06-Releases#v10 — relion-opt-v10|`relion-opt-v10`]] tags `opt/int13` @ `3b5f1654`, tree-identical to `builds/H7FineDefault` @ `bca0d490` ([[EXP-H7-FINE-DEFAULT]]). BG n3/j8 **64.2 s twice, 9.36×**, strict FSC pass; neutral against the same-session `opt/int12` 63.9/64.0 s. Full [[EXP-H7-INT13-TRPV5|TRPV5]] and [[EXP-H7-INT13-RIB|RIB]] transfer passed strict FSC. [[H7]] and [[I49]] are closed for the shipped scope; host retention was not merged ([[EXP-I49-WARM-REF]]).
 
-- **Outside the release:** [[I07]] owns the production same-call posterior capture that gates [[I50]].
+- **Outside the release:** [[I07]] accepted the calibrated Ada same-call posterior harness ([[EXP-I07-M0-ADA]]); [[I50]] closed the global coarse margin comparison with W = 30 retained ([[EXP-I50-SAME-CALL-MARGIN]]). W = 16 passed the offline holdout but was not promoted. No release or measured speedup changes.
 
 - **Previous head `opt/int12`** @ `3b93b77b` (`builds/H14c`) qualified the reservation-order fix and passed full TRPV5 quality transfer ([[EXP-H14-RESERVE]], [[EXP-H6-INT12-TRANSFER]]). The profiler-only deferred-free crash recurred on that head ([[EXP-INT12-TRACE-RECHECK]]). The packed-only/global-only FD3 trial stays out.
 
@@ -53,7 +53,7 @@ Stage timers (`RELION_STAGE_TIMERS=1`) overstate host cost: CPU time includes th
 
 - **Map comparisons amplify kernel rounding unevenly.** BP8 vs the v6 tiled kernel differs per call by only 1–8× the float floor, yet RE2 iteration maps differ 1.05e-4 (floor 1e-6) and TRPV5 maps 2.3e-3. Replaying all 1000 RE2 calls into summed volumes against a double-precision host reference (`src/wt/BP8/tests/bp8_accum.cu`) showed the **old tiled kernel** carries the error (real part 1.98e-4 vs BP8 3.6e-5): one atomic per contribution into large sums loses precision. Use this harness before attributing any map gap to a new kernel.
 - **Same-seed repeats are lockstep copies**, so their FSC/pose "floor" is a copy floor, not an ambiguity floor ([[D4]], skill schedule section).
-- **TF32 is only safe behind a rigorous rescoring window** (W = 30, [[A0]]); broad posteriors overflow it, so the speed policy falls back to FP32. Whether the window is needed at all is open ([[A8]]).
+- **Keep the A0 rescoring window** (W = 30, [[A0]]). Broad posteriors can overflow the list and trigger the FP32 fallback. Removing rescoring failed the significant-set gate in [[A8]] and [[EXP-I50-SAME-CALL-MARGIN|the same-call M2 holdout]].
 - **Fixture fragility.** TRPV5 needs `--solvent_mask --solvent_correct_fsc` (otherwise stalls ~8 Å). The CaM position stays random (local searches never score the C4 alternatives). One corrupt particle (~1e32 pixels) aborts iteration 2; `build_subset.py` now drops |pixel| ≥ 1e6. PfCRT (EMPIAR-10330) is a documented negative fixture ([[FIX-PFCRT-17K]]).
 - **Gates are one-sided** (finer always passes; coarser ≤ +0.10 Å at 0.143 and 0.5) and need ≥3 alternating pairs for a performance claim ([[POL-GATES]]). The v7 evidence has 2 pairs on BG L3 and 2 TRPV5 runs vs 1 baseline.
 
@@ -62,7 +62,7 @@ Stage timers (`RELION_STAGE_TIMERS=1`) overstate host cost: CPU time includes th
 1. **Is 10× reachable with kernel work alone?** At v7 the order-6 iteration is ~88% GPU-busy and BP8 is near an L1/TEX limit. A 2× needs a different decomposition (e.g. reconstruct by gather on a voxel-owned grid per particle batch, accumulate per-particle 2D slices and insert in batches, or FP32-exact tensor-core gridding), or less work per iteration (schedule/search changes, which carry the quality risks above).
 2. **What fraction of BG L3 wall is still host or launch overhead** on v7? The BG profile ([[EXP-P1]], `runs/HEADPROF/summary.md`) predates H4 and H6; re-profile before choosing.
 3. **Batch the `--firstiter_cc` iteration** ([[A9]]): a cheap, contained gain on every refinement started that way.
-4. **Is the A0 rescoring window necessary** ([[A8]])? If TF32 scores are decision-safe without it, broad-posterior iterations stop falling back to FP32.
+4. **Can a shorter A0 window avoid overflows without changing decisions?** No-rescore is rejected. W = 16 passed the offline G3/RE2 holdout ([[I50]]) but would need wider transfer or a prior-aware bound before a timing or promotion decision.
 5. **Multi-GPU and older GPUs** are untested: only sm_89 / 8 GB / one GPU ([[C1]] for Pascal/Turing).
 
 ## Testbed essentials (not obvious from code)

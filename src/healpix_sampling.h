@@ -32,6 +32,7 @@
 #include <memory>
 #include <mutex>
 #include <cstring>
+#include "src/direction_block_tree.h"
 
 // For the angular searches
 #define NOPRIOR 0
@@ -76,7 +77,8 @@ public:
     // (rmax, radians, rounded up). Used to skip blocks that cannot contain a direction within the prior cutoff.
     struct DirCache { std::vector<RFLOAT> rot, tilt; std::vector<Matrix1D<RFLOAT> > dirs; int nsym;
                       std::vector<double> bx, by, bz; double rmax = 0.; static const int kBlk = 64;
-                      std::vector<double> xyz; };   // H7-S7: XX/YY/ZZ of dirs[k] at xyz[3k..3k+2] (same values)
+                      std::vector<double> xyz;     // H7-S7: XX/YY/ZZ of dirs[k] at xyz[3k..3k+2]
+                      DirectionBlockTree block_tree; };
     std::shared_ptr<const DirCache> getDirCache();
     std::shared_ptr<const DirCache> dir_cache;
     // BB1: E-step epoch. MlOptimiser calls beginDirCacheEpoch() before each multi-threaded E-step section, during which

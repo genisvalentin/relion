@@ -698,6 +698,12 @@ void HealpixSampling::beginDirCacheEpoch()
 	dir_cache_epoch = (dir_cache_epoch < 0) ? 0 : dir_cache_epoch + 1;
 }
 
+static bool h5BlockTreeEnabled()
+{
+	static const bool enabled = !(getenv("RELION_H5_TREE") && getenv("RELION_H5_TREE")[0] == '0');
+	return enabled;
+}
+
 std::shared_ptr<const HealpixSampling::DirCache> HealpixSampling::getDirCache()
 {
 	std::lock_guard<std::mutex> lock(*dir_cache_mutex);
@@ -760,6 +766,10 @@ std::shared_ptr<const HealpixSampling::DirCache> HealpixSampling::getDirCache()
 				c->bx[k] = sx; c->by[k] = sy; c->bz[k] = sz;
 			}
 		c->rmax = rmax;
+		// Initially qualify only C1 and D2, with enough work to amortize the tree.
+		if (h5BlockTreeEnabled() && healpix_order >= 8 && nb >= 1024 && rmax < PI / 8 &&
+		    ((pgGroup == pg_CN && pgOrder == 1) || (pgGroup == pg_DN && pgOrder == 2)))
+			c->block_tree.build(c->bx, c->by, c->bz, stride);
 	}
 	dir_cache = c;
 	dir_cache_validated_epoch = dir_cache_epoch;
@@ -810,14 +820,49 @@ void HealpixSampling::selectOrientationsWithNonZeroPriorProbability(
 		static const char *s7e = getenv("RELION_H7_S7_DOT");
 		static const bool s7_dot = !(s7e != NULL && s7e[0] == '0');
 		static const bool s7_dot_check = (s7e != NULL && s7e[0] == '2');
-		auto scan = [&](bool cull, std::vector<int> &ptr, std::vector<RFLOAT> &pri, RFLOAT &sumprior, long int &best_idir)
+		const bool tree = bb1 && !dc->block_tree.empty() && healpix_order >= 8 && cull_ang < PI / 8;
+		std::vector<long int> blocks;
+		if (tree)
+		{
+			if (bb1_check)
+			{
+				static thread_local bool reported = false;
+				if (!reported)
+				{
+					std::cerr << "H5_TREE_CHECK coarse_order=" << healpix_order << " blocks=" << dc->bx.size() / stride << '\n';
+					reported = true;
+				}
+			}
+			dc->block_tree.visit(px, py, pz, cos_cull, [&](size_t b)
+			{
+				for (int m = 0; m < stride; ++m)
+				{
+					const size_t k = b * stride + m;
+					if ((px * dc->bx[k] + py * dc->by[k] + pz * dc->bz[k]) >= cos_cull)
+					{
+						blocks.push_back(b * DirCache::kBlk);
+						break;
+					}
+				}
+			});
+		}
+		auto scan = [&](auto indexed, bool cull, std::vector<int> &ptr, std::vector<RFLOAT> &pri, RFLOAT &sumprior, long int &best_idir)
 		{
 			const int B = HealpixSampling::DirCache::kBlk;
 			RFLOAT best_dot_all = -9999.;
 			sumprior = 0.; best_idir = -999;
+			size_t next = 0;
 			for (long int idir = 0; idir < ndir; idir++)
 			{
-				if (cull && (idir % B) == 0)
+				if constexpr (decltype(indexed)::value)
+				{
+					if ((idir % B) == 0)
+					{
+						if (next == blocks.size()) break;
+						idir = blocks[next++];
+					}
+				}
+				else if (cull && (idir % B) == 0)
 				{
 					const long int b = idir / B;
 					bool keep = false;
@@ -888,13 +933,16 @@ void HealpixSampling::selectOrientationsWithNonZeroPriorProbability(
 			}
 		};
 		RFLOAT sumprior; long int best_idir;
-		scan(bb1, pointer_dir_nonzeroprior, directions_prior, sumprior, best_idir);
+		if (tree)
+			scan(std::true_type{}, true, pointer_dir_nonzeroprior, directions_prior, sumprior, best_idir);
+		else
+			scan(std::false_type{}, bb1, pointer_dir_nonzeroprior, directions_prior, sumprior, best_idir);
 		if (bb1 && directions_prior.empty())
-			scan(false, pointer_dir_nonzeroprior, directions_prior, sumprior, best_idir);   // exact best_idir
+			scan(std::false_type{}, false, pointer_dir_nonzeroprior, directions_prior, sumprior, best_idir);   // exact best_idir
 		if (bb1_check && bb1)
 		{
 			std::vector<int> p2; std::vector<RFLOAT> d2; RFLOAT s2; long int b2;
-			scan(false, p2, d2, s2, b2);
+			scan(std::false_type{}, false, p2, d2, s2, b2);
 			if (p2 != pointer_dir_nonzeroprior || d2.size() != directions_prior.size() ||
 			    (d2.size() && std::memcmp(d2.data(), directions_prior.data(), d2.size() * sizeof(RFLOAT)) != 0) ||
 			    std::memcmp(&s2, &sumprior, sizeof(RFLOAT)) != 0 || (d2.empty() && b2 != best_idir))

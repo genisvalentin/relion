@@ -9,15 +9,17 @@
 #include <vector>
 
 namespace i07 {
-// Calibration pilot: first eight particle IDs, likelihood coarse pass only.
+// Calibration pilot: first eight particle IDs, likelihood passes only.
 // Each record uses the producing stream and never replaces the GPU buffers.
-class CoarseCapture
+class Capture
 {
     std::string prefix;
 public:
-    CoarseCapture(bool eligible, long particle, int iteration, int half)
+    Capture(bool eligible, long particle, int iteration, int half, bool fine = false)
     {
-        static const char *dir = std::getenv("RELION_I07_CAPTURE_DIR");
+        static const char *coarse_dir = std::getenv("RELION_I07_CAPTURE_DIR");
+        static const char *fine_dir = std::getenv("RELION_I07_FINE_CAPTURE_DIR");
+        const char *dir = fine ? fine_dir : coarse_dir;
         if (!dir || !*dir || !eligible || particle < 0 || particle >= 8)
             return;
         const char *rank = std::getenv("OMPI_COMM_WORLD_RANK");
@@ -46,13 +48,20 @@ public:
         host(name, data.data(), data.size());
     }
     void complete(size_t directions, size_t psi, size_t trans, double sum, double max,
-                  size_t argmax, double fraction, long long cap) const
+                  size_t argmax, double fraction, long long cap, size_t count = 0,
+                  size_t jobs = 0, size_t rot_children = 0, size_t trans_children = 0,
+                  double cutoff = 0, bool local_prior = false) const
     {
         // Written last: readers require this completion receipt.
         std::ofstream out(prefix + ".json");
         out << std::setprecision(17) << "{\"directions\":" << directions << ",\"psi\":" << psi
             << ",\"translations\":" << trans << ",\"sum\":" << sum << ",\"max\":" << max
-            << ",\"argmax\":" << argmax << ",\"fraction\":" << fraction << ",\"cap\":" << cap << "}\n";
+            << ",\"argmax\":" << argmax << ",\"fraction\":" << fraction << ",\"cap\":" << cap;
+        if (count)
+            out << ",\"count\":" << count << ",\"jobs\":" << jobs << ",\"rot_children\":" << rot_children
+                << ",\"trans_children\":" << trans_children << ",\"cutoff\":" << cutoff
+                << ",\"local_prior\":" << (local_prior ? "true" : "false");
+        out << "}\n";
         out.close();
         if (!out)
             REPORT_ERROR("I07 cannot write completion receipt " + prefix);

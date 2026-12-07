@@ -2794,7 +2794,7 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
 
 
 #ifdef _CUDA_ENABLED
-            i07::CoarseCapture capture(sizeof(XFLOAT) == 4 && sp.nr_images == 1 &&
+            i07::Capture capture(sizeof(XFLOAT) == 4 && sp.nr_images == 1 &&
                     baseMLO->mymodel.nr_classes == 1 && baseMLO->mymodel.nr_bodies == 1 &&
                     ipartMweight.getSize() > 1 && !op.is_tomo,
                     op.part_id, baseMLO->iter, baseMLO->mydata.getRandomSubset(op.part_id));
@@ -3069,6 +3069,11 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
                 if ((baseMLO->mymodel.pdf_class[exp_iclass] > 0.) && (FPCMasks[exp_iclass].weightNum > 0))
                     nr_active_fine_classes++;
             const bool fine_max_on_device = scalarBatchEnabled() && nr_active_fine_classes == 1;
+            i07::Capture fine_capture(sizeof(XFLOAT) == 4 && sizeof(size_t) == 8 && sp.nr_images == 1 &&
+                    baseMLO->mymodel.nr_classes == 1 && baseMLO->mymodel.nr_bodies == 1 &&
+                    nr_active_fine_classes == 1 && PassWeights.weights.getSize() == FPCMasks[0].weightNum &&
+                    baseMLO->adaptive_oversampling != 0 && !op.is_tomo,
+                    op.part_id, baseMLO->iter, baseMLO->mydata.getRandomSubset(op.part_id), true);
 #endif
 
             for (unsigned long exp_iclass = sp.iclass_min; exp_iclass <= sp.iclass_max; exp_iclass++) // TODO could use classStreams
@@ -3100,6 +3105,27 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
 
                     thisClassPassWeights.weights.setStream(accMLO->classStreams[exp_iclass]);
 
+#ifdef _CUDA_ENABLED
+                    if (fine_capture)
+                    {
+                        // The producer's fork above places prior, score and job
+                        // buffers before these reads on this exact class stream.
+                        const auto stream = thisClassPassWeights.weights.getStream();
+                        const size_t n = thisClassPassWeights.weights.getSize();
+                        const size_t jobs = FPCMasks[exp_iclass].jobNum;
+                        fine_capture.device("score.f32", ~thisClassPassWeights.weights, n, stream);
+                        fine_capture.device("orient.f32", ~pdf_orientation_class, pdf_orientation_class.getSize(), stream);
+                        fine_capture.device("orientzero.u8", ~pdf_orientation_zeros_class, pdf_orientation_zeros_class.getSize(), stream);
+                        fine_capture.device("offset.f32", ~pdf_offset_class, pdf_offset_class.getSize(), stream);
+                        fine_capture.device("offsetzero.u8", ~pdf_offset_zeros_class, pdf_offset_zeros_class.getSize(), stream);
+                        fine_capture.device("minimum.f64", &accMLO->devScalars->min_diff2, 1, stream);
+                        fine_capture.device("rot.u64", ~thisClassPassWeights.rot_id, n, stream);
+                        fine_capture.device("trans.u64", ~thisClassPassWeights.trans_idx, n, stream);
+                        fine_capture.device("origin.u64", ~FPCMasks[exp_iclass].jobOrigin, jobs, stream);
+                        fine_capture.device("extent.u64", ~FPCMasks[exp_iclass].jobExtent, jobs, stream);
+                        fine_capture.host("hidden.u64", &PassWeights.ihidden_overs[0], n);
+                    }
+#endif
                     AccUtilities::kernel_exponentiate_weights_fine(
                             ~pdf_orientation_class,
                             ~pdf_orientation_zeros_class,
@@ -3288,6 +3314,18 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
             {
                 my_significant_weight = sorted.getAccValueAt(0);
             }
+#ifdef _CUDA_ENABLED
+            if (fine_capture)
+            {
+                // Fine stores a cutoff rather than a Boolean mask. Weighted
+                // sums use the inclusive weight >= cutoff predicate.
+                fine_capture.device("weight.f32", ~PassWeights.weights, weightSize, PassWeights.weights.getStream());
+                fine_capture.complete(sp.nr_dir, sp.nr_psi, sp.nr_trans, op.sum_weight, op.max_weight,
+                        op.max_index.fineIdx, baseMLO->adaptive_fraction, 0, weightSize, FPCMasks[0].jobNum,
+                        sp.nr_oversampled_rot, sp.nr_oversampled_trans, my_significant_weight,
+                        baseMLO->mymodel.orientational_prior_mode != NOPRIOR);
+            }
+#endif
         }
         CTOC(accMLO->timer,"sumweight1");
     }

@@ -2252,7 +2252,7 @@ void MlOptimiserMpi::expectation()
 				mymodel.data_dim == 2 && mymodel.nr_classes == 1 && mymodel.nr_bodies == 1 && mymodel.PPref.size() == 1)
 		{
 			I49_SCOPE("E: bounded Fourier host retention attempt");
-			if (mymodel.PPref[0].resetDataForNextIteration(96U*1024U*1024U))
+			if (mymodel.PPref[0].resetDataForNextIteration(96U*1024U*1024U) && i49t::reg().enabled)
 				i49t::reg().add("E: retained Fourier host capacity", 0.);
 		}
 		else

@@ -7,12 +7,14 @@ kind: "comparison"
 test_layer: "L3"
 fixture_id: "FIX-BG-L3"
 policy_id: "POL-GATES"
-execution_state: "running"
-quality_verdict: "host same-call exactness passes; CUDA/MPI gates in progress"
-performance_verdict: "host-stage gain; no full-refinement timing verdict yet"
+execution_state: "complete"
+quality_verdict: "exact same-call selector; pose replay within expanded repeat spread; all 12 full BG runs strict pass"
+performance_verdict: "qualified warmed host-stage gain; no attributable 10x or full-refinement performance credit"
 provenance: "measured"
+paired_n: 3
+wall_delta_pct: -0.90
 source_shas: ["3701edccc2592562e76692584e1d1fb82933dc52", "188268102e45f6148724f326f46ec271522dd186", "c9ba5551c0455c9bfc77c78644af31d5f2ad9de4"]
-artifact_paths: ["runs/H5/order7/host.py", "runs/H5/order7/red/C1-7-check.txt", "runs/H5/order7/host-r1/summary.json", "runs/H5/order7/host-r1/inputs.json", "runs/H5/order7/build.sh", "builds/H5Order7/source.sha", "builds/H5Order7/executables.sha256", "runs/H5/order7/check-small.sh", "runs/H5/order7/l3.sh", "runs/H5/order7/report.py"]
+artifact_paths: ["runs/H5/order7/host.py", "runs/H5/order7/red/C1-7-check.txt", "runs/H5/order7/host-r1/summary.json", "runs/H5/order7/host-r1/inputs.json", "runs/H5/order7/build.sh", "builds/H5Order7/source.sha", "builds/H5Order7/executables.sha256", "runs/H5/order7/check-small.sh", "runs/H5/order7/mpi-r1/high-order-parity.json", "runs/H5/order7/mpi-r1/fsc.log", "runs/H5/order7/check-repeat.sh", "runs/H5/order7/mpi-repeat-r1/pose.json", "runs/H5/order7/l3.sh", "runs/H5/order7/report.py", "runs/H5/order7/l3-r1/summary.json", "runs/H5/order7/l3-r1/check/engagement.txt", "runs/H5/order7/l3-r1/gate-pinned.txt", "runs/H5/order7/l3-r1/reports", "runs/H5/order7/l3-r1/deleted.tsv"]
 ---
 
 # H5 at coarse order 7
@@ -32,4 +34,20 @@ Against stock the paired selector-time savings are 32.9–46.5% (C1) and 5.5–7
 
 ## CUDA/MPI and 10× goal
 
-Native sm_89 serial and MPI executables built and passed SHA-256 receipts. Both 1,000-particle C1/D2 two-update trials engaged coarse order 7, passed the same-call check, and passed strict masked FSC (both crossings agree to printed 0.00001 Å precision). One of 1,000 D2 poses changed at iteration 2 (rot +0.176° and tilt +0.169° in absolute magnitude) against zero in the first off repeat. Its paired reconstruction has minimum per-half-map FSC 0.9999999968, and significant counts matched. The original pose gate is retained as failed pending four further same-seed off controls; do not conflate production replay noise with selector parity. The complete matched D2 beta-gal on/off campaign is running. Historically the normal trajectory invokes the order-7 selector only in the last three numbered updates plus the joined pass. At the isolated D2 flat cost, deleting the entire selector for all four passes corresponds to about 0.68 s of serial host work (not a measured live-path bound); deleting only the measured tree delta corresponds to ~0.05 s before host concurrency and construction. The historical gap from 64.2 s to 60.1 s is 4.1 s. Count only the forthcoming complete, quality-gated launcher timings toward the goal.
+Native sm_89 serial and MPI executables built and passed SHA-256 receipts. Both 1,000-particle C1/D2 two-update trials engaged coarse order 7, passed the same-call check, and passed strict masked FSC (both crossing deltas round to 0.00000 Å). The initial two-update gate exited 1: one D2 pose changed in update 2 (rot 0.176°, tilt 0.169°) against zero in the first off repeat. Significant counts matched and minimum D2 update-2 cross-arm half-map FSC was 0.9999999968. Four more independently executed same-seed off controls reproduced the exact changed pose for the same particle; the five off controls had 0/2/1/2/1 differing poses against the original off run. The expanded production gate passed both updates. Retain the initial failure and its resolution; neither production repeat variation nor matched FSC replaces the exact same-call gate.
+
+All full D2 beta-gal arms ran 21 expectations on AC with matched coarse/fine schedules. The untimed same-call check confirmed H5 dispatch at coarse order 7 (771 blocks); this is updates 18–20 and the final joined pass. No check-arm timing is counted. At j8 the three scored pairs had 6.76–8.37 start load, 53–57 °C GPU temperature during sampling and no sampled cgroup CPU throttling. Both FSC crossings and the shell-band mean passed strict in all five pairs and all 12 runs against the frozen reference.
+
+| Pair | Threads per rank | Flat wall (s) | Tree wall (s) | Δ wall (s) | Δ E-step in updates 18–20 (s) |
+|---|---:|---:|---:|---:|---:|
+| 1 | 8 | 66.9 | 66.3 | −0.6 | −0.023 |
+| 2 | 8 | 67.9 | 66.6 | −1.3 | −0.043 |
+| 3 | 8 | 66.9 | 66.4 | −0.5 | −0.157 |
+| screen | 12 | 67.8 | 68.2 | +0.4 | +0.022 |
+| screen | 16 | 70.4 | 70.3 | −0.1 | +0.077 |
+
+The j8 paired median wall change is −0.90%, within the 1.0 s flat repeat range. The smaller order-7 E-step deltas and variable joined-pass and pre-order-7 timings do not support attributing the full observed wall delta to H5. The tree's 66.4 s median is **9.05×** against 601.0 s, **6.3 s short** of the 60.1 s goal in this session; the historical 64.2 s best remains unchanged. Deleting even the whole flat selector at the isolated D2 host cost would correspond to about 0.68 s of serial work across those four passes, not a measured wall bound. Use the host gain and exactness to qualify the guarded order-7 branch, not as a new full-refinement speedup or a release change. The j12/j16 single pairs do not change the j8 layout decision.
+
+Per-iteration reports for all 12 arms and FSC curves are under `runs/H5/order7/l3-r1/reports`; the joined pass has no printed expectation timer and is excluded from the E-step column. The report generator initially failed on an optional `angular_step` field; it was corrected to use actual sampling records and regenerated from the preserved runs without rerunning refinements.
+
+![[h5-order7-fsc.svg]]

@@ -4,6 +4,8 @@ Imported results are prior records, not new validation. A positive scientific ga
 
 **Latest diagnostic:** [[EXP-X10-PROFILE]] (v7 runtime budget, round-trip census, `--j` sweep, microbenchmarks; source of the [[02-Roadmap#Path to 10× — X10 audit (2026-12-04)|10× plan]]; no performance claim).
 
+**Order-7 H5 check:** [[EXP-H5-ORDER7]] measured a real selector gain (C1 43–50%, D2 5–11%) but no attributable full-refinement gain on D2 beta-gal. Matched default-on j8 median 66.4 s, strict FSC pass, 9.05× versus 601.0 s; no change to the 10× ledger or release.
+
 **Fast paths:** [[EXP-A2-S1]] (batched global coarse SGEMM, default-on: RIB −25.1%, BG L3 −5%); [[EXP-DEF1]] (combined defaults −5.4% on top of −21.4%); [[EXP-Q6-O3]]; [[EXP-I55]] (−1.8%, opt-in); [[EXP-I54]] (−21.4% vs head); [[EXP-Q5B-S1]] (−3.34% vs v2); [[EXP-Q6-BG]] vs [[EXP-Q6-RIB]] vs [[EXP-Q6-GRID]]; [[EXP-Q5-CORRECT]]; [[EXP-T1-ACCURACY]]; [[EXP-S-COMBINED]], [[EXP-S1-RIB]], [[EXP-S2-RIB]]; [[06-Releases#v1 — relion-opt-v1|REL-v1]].
 
 ![[Experiments.base]]

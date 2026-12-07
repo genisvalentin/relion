@@ -8,7 +8,7 @@
 
 ## Where we are
 
-- **Current head:** `opt/int13` @ `3b5f1654`, tree-identical to `builds/H7FineDefault` @ `bca0d490` ([[EXP-H7-FINE-DEFAULT]]). Fine-scoring barrier elision is on by default (`RELION_H7_FINE_ELIDE_BARRIERS=0` opts out). BG n3/j8 **64.2 s twice, 9.36×**, strict FSC pass; neutral against the same-session `opt/int12` 63.9/64.0 s. No release tag. The lead owns [[H7]]. [[I49]] has a narrower proposal based on the transfer census.
+- **Current head:** `opt/int13` @ `3b5f1654`, tree-identical to `builds/H7FineDefault` @ `bca0d490` ([[EXP-H7-FINE-DEFAULT]]). Fine-scoring barrier elision is on by default (`RELION_H7_FINE_ELIDE_BARRIERS=0` opts out). BG n3/j8 **64.2 s twice, 9.36×**, strict FSC pass; neutral against the same-session `opt/int12` 63.9/64.0 s. No release tag. Full [[H7]] transfer is the remaining qualification gate. [[I49]] closed its landed M-step scope; host retention was not merged ([[EXP-I49-WARM-REF]]).
 
 - **Previous head `opt/int12`** @ `3b93b77b` (`builds/H14c`) qualified the reservation-order fix and passed full TRPV5 quality transfer ([[EXP-H14-RESERVE]], [[EXP-H6-INT12-TRANSFER]]). The profiler-only deferred-free crash recurred once and did not repeat in the follow-up matrix ([[EXP-INT12-TRACE-RECHECK]]); no teardown fix is claimed. The packed-only/global-only FD3 trial stays out.
 

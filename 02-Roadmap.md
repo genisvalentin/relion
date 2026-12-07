@@ -14,7 +14,7 @@ The lead owns [[H7|particle-pipeline work]] and its dependants. With the reserva
 
 ## Next — close the remaining gap
 
-Re-measure the wall-time budget as the particle pipeline changes. On the current candidate, about 16 s lie outside the reported E-step timings; that is a budget, not a savings estimate. The reconstruction-to-reference handoff ([[I49]]) is an independent avenue if the updated profile shows it is still worth pursuing. Integrate changes with their applicable correctness checks, then use matched full-refinement runs to verify that their combined wall time reaches 60.1 s without a quality regression beyond the gate. Apply [[POL-INTEGRATION]] when deciding whether to keep a local improvement; only measured end-to-end gains count toward 10×.
+Re-measure the wall-time budget before choosing the next change. About 16 s lie outside the reported E-step timings, but that is not a savings estimate. [[I49]] closed the qualified M-step work; the remaining reference handoff did not yield a repeatable gain. Use the latest timings to look for another attributable cost. Integrate with stage-level checks, then verify 60.1 s at matched final-map quality in full, paired refinements. Apply [[POL-INTEGRATION]]; only measured end-to-end gains count toward 10×.
 
 ## Later — verify transfer and release
 

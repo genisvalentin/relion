@@ -1704,6 +1704,37 @@ void getAllSquaredDifferencesCoarse(
 						op.local_Minvsigma2.zdim,
 						op.local_Minvsigma2.xdim-1);
 
+#if defined(_CUDA_ENABLED) && !defined(PROJECTOR_NO_TEXTURES) && !defined(ACC_DOUBLE_PRECISION)
+                static const bool coarse_score_probe = std::getenv("RELION_I07_COARSE_SCORING") != nullptr;
+                i07::Capture coarse_scoring = coarse_score_probe ? i07::Capture(!do_CC && !accMLO->dataIs3D &&
+                        d2c_scratch_ptr != nullptr && d2c_tiled::impl() == 1 && !d2c_tiled::dbgMode() &&
+                        projKernel.mdlCplx && projKernel.mdlZ > 0 && sizeof(unsigned long) == 8 &&
+                        sp.nr_images == 1 && baseMLO->mymodel.nr_classes == 1 &&
+                        baseMLO->mymodel.nr_bodies == 1 && !op.is_tomo,
+                        op.part_id, baseMLO->iter, baseMLO->mydata.getRandomSubset(op.part_id)) : i07::Capture();
+                if (coarse_scoring)
+                {
+                    const auto stream = accMLO->classStreams[iclass];
+                    auto &plan = projectorPlans[iclass*sp.nr_images + img_id];
+                    const auto mx = projKernel.mdlX, my = projKernel.mdlXY / mx, mz = projKernel.mdlZ;
+                    coarse_scoring.packedTexture(projKernel.mdlCplx, mx, my, mz, stream);
+                    coarse_scoring.device("image-re.f32", &(~Fimg_)[img_re_offset], image_size, stream);
+                    coarse_scoring.device("image-im.f32", &(~Fimg_)[img_im_offset], image_size, stream);
+                    coarse_scoring.device("corr.f32", ~corr_img, image_size, stream);
+                    coarse_scoring.device("tx.f32", &(~trans_xyz)[trans_x_offset], translation_num, stream);
+                    coarse_scoring.device("ty.f32", &(~trans_xyz)[trans_y_offset], translation_num, stream);
+                    coarse_scoring.device("euler.f32", ~plan.eulers, 9 * plan.orientation_num, stream);
+                    coarse_scoring.device("coarse-orient.u64", ~plan.iorientclasses, plan.orientation_num, stream);
+                    std::ostringstream geometry;
+                    geometry << std::setprecision(17) << projKernel.imgX << ' ' << projKernel.imgY << ' '
+                            << projKernel.maxR << ' ' << projKernel.maxR2_padded << ' ' << projKernel.padding_factor << ' '
+                            << mx << ' ' << my << ' ' << mz << ' ' << projKernel.mdlInitY << ' ' << projKernel.mdlInitZ << ' '
+                            << plan.orientation_num << ' ' << translation_num << ' '
+                            << static_cast<XFLOAT>(op.highres_Xi2_img[img_id] / 2.);
+                    const auto text = geometry.str();
+                    coarse_scoring.host("geometry", text.data(), text.size());
+                }
+#endif
                 runDiff2KernelCoarse(
 						projKernel,
 						&(~trans_xyz)[trans_x_offset], //~trans_x,
@@ -1722,6 +1753,12 @@ void getAllSquaredDifferencesCoarse(
 						do_CC,
 						accMLO->dataIs3D,
 						d2c_scratch_ptr ? d2c_scratch_ptr + d2c_per_class * (size_t)(iclass - sp.iclass_min) : nullptr);
+#if defined(_CUDA_ENABLED) && !defined(PROJECTOR_NO_TEXTURES) && !defined(ACC_DOUBLE_PRECISION)
+                if (coarse_scoring)
+                    coarse_scoring.device("coarse-kernel.f32", &(~allWeights)[allWeights_pos],
+                            projectorPlans[iclass*sp.nr_images + img_id].orientation_num * translation_num,
+                            accMLO->classStreams[iclass]);
+#endif
 #if !defined(_SYCL_ENABLED) || defined(USE_ONEDPL)
 				if (img_id == sp.nr_images - 1)
                     mapAllWeightsToMweights(

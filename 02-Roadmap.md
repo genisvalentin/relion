@@ -8,17 +8,17 @@ Bring end-to-end wall time on [[FIX-BG-L3]] (beta-galactosidase) from the pinned
 
 Count gains from code changes. Higher `--j` counts where the code unlocked it; other flag changes count only if justified and adopted as defaults. MPS, a different rank layout, or more hardware do not count.
 
-## Now — reduce the cost of the particle loop
+## Now — identify where the remaining wall time goes
 
-The lead owns [[H7|particle-pipeline work]] and its dependants. With the reservation fix integrated, target GPU work in fine and coarse scoring and back-projection; earlier wait-shifting and launch-only changes did not improve the local loop. `--j 8` is still fastest on the current candidate. Use current profiles to decide whether remaining global host work merits a separate change.
+[[H7|Particle-pipeline work]] and [[I49|M-step work]] are closed for the changes that landed. Re-measure the wall-time budget on the qualified head before choosing the next change. Start with actual GPU work in the particle loop and compare it with the remaining serial work. Earlier wait-shifting and launch-only changes did not improve the local loop; host-buffer retention did not yield a repeatable gain.
 
 ## Next — close the remaining gap
 
-Re-measure the wall-time budget before choosing the next change. About 16 s lie outside the reported E-step timings, but that is not a savings estimate. [[I49]] closed the qualified M-step work; the remaining reference handoff did not yield a repeatable gain. Use the latest timings to look for another attributable cost. Integrate with stage-level checks, then verify 60.1 s at matched final-map quality in full, paired refinements. Apply [[POL-INTEGRATION]]; only measured end-to-end gains count toward 10×.
+Prioritize changes that remove a measured cost. Integrate with stage-level checks, then verify 60.1 s or less at matched final-map quality in full, paired refinements. Apply [[POL-INTEGRATION]]; only measured end-to-end gains count toward 10×.
 
 ## Later — verify transfer and release
 
-`opt/int12` passed final-map transfer on broad-posterior [[FIX-TRPV5-50K]] ([[EXP-H6-INT12-TRANSFER]]). Recheck the relevant transfer paths when the 10× candidate is settled. The 10× target is for beta-gal; report transfer separately. Tag a release only after qualification and an explicit release decision ([[06-Releases]]). Revisit [[I22|CUDA graphs]] only if the particle pipeline provides a stable batch topology and profiling still shows meaningful submission overhead.
+`opt/int13` passed strict final-map transfer on [[EXP-H7-INT13-TRPV5|TRPV5-50K]] and [[EXP-H7-INT13-RIB|RIB-30K]]. Repeat the relevant transfer checks when the 10× candidate is settled. The speed target is for beta-gal; report transfer separately. Tag a release only after qualification and an explicit release decision ([[06-Releases]]).
 
 ## Tracking and review
 

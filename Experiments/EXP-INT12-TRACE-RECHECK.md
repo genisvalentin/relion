@@ -2,7 +2,7 @@
 type: "experiment"
 id: "EXP-INT12-TRACE-RECHECK"
 title: "opt/int12 CUDA trace recurrence and Fourier reference handoff census"
-issues: ["[[H7]]", "[[I49]]"]
+issues: ["[[H7]]", "[[I49]]", "[[H15]]"]
 kind: "diagnostic"
 test_layer: "L3"
 fixture_id: "FIX-BG-L3"
@@ -19,6 +19,8 @@ artifact_paths: ["runs/BacklogReview-20261206/probe-event-teardown.sh", "runs/Ba
 # opt/int12 CUDA trace recurrence and Fourier reference handoff census
 
 ## Teardown crash not resolved
+
+Open follow-up: [[H15]].
 
 Despite the valid reservation ordering change and earlier successful trace ([[EXP-H14-RESERVE]]), rank 1 of `H14c` (`3b93b77b`, n3/j8) again exited 139 in the iteration-2 teardown with Nsight Systems CUDA/NVTX and `RELION_MSTEP_TIMERS=1`. The exporter and wrapper exited 0; the refinement log did not. Resolve the PIE offsets against the SHA-verified binary: `cudaEventRecord_ptsz → CudaCustomAllocator::deferFree → deferFreeCached → ~MlOptimiserCuda → MlOptimiserMpi::expectation`. Recorded event-create calls in the partial trace all report success; the trace is incomplete and does not prove the handle or stream was valid at the failed call.
 

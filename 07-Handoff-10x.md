@@ -8,9 +8,9 @@
 
 ## Where we are
 
-- **Current head:** `opt/int13` @ `3b5f1654`, tree-identical to `builds/H7FineDefault` @ `bca0d490` ([[EXP-H7-FINE-DEFAULT]]). Fine-scoring barrier elision is on by default (`RELION_H7_FINE_ELIDE_BARRIERS=0` opts out). BG n3/j8 **64.2 s twice, 9.36×**, strict FSC pass; neutral against the same-session `opt/int12` 63.9/64.0 s. No release tag. Full [[H7]] transfer is the remaining qualification gate. [[I49]] closed its landed M-step scope; host retention was not merged ([[EXP-I49-WARM-REF]]).
+- **Current head:** `opt/int13` @ `3b5f1654`, tree-identical to `builds/H7FineDefault` @ `bca0d490` ([[EXP-H7-FINE-DEFAULT]]). Fine-scoring barrier elision is on by default (`RELION_H7_FINE_ELIDE_BARRIERS=0` opts out). BG n3/j8 **64.2 s twice, 9.36×**, strict FSC pass; neutral against the same-session `opt/int12` 63.9/64.0 s. Full [[EXP-H7-INT13-TRPV5|TRPV5]] and [[EXP-H7-INT13-RIB|RIB]] transfer passed strict FSC; [[H7]] closed for the delivered scope. [[I49]] closed its landed M-step scope; host retention was not merged ([[EXP-I49-WARM-REF]]). No release tag.
 
-- **Previous head `opt/int12`** @ `3b93b77b` (`builds/H14c`) qualified the reservation-order fix and passed full TRPV5 quality transfer ([[EXP-H14-RESERVE]], [[EXP-H6-INT12-TRANSFER]]). The profiler-only deferred-free crash recurred once and did not repeat in the follow-up matrix ([[EXP-INT12-TRACE-RECHECK]]); no teardown fix is claimed. The packed-only/global-only FD3 trial stays out.
+- **Previous head `opt/int12`** @ `3b93b77b` (`builds/H14c`) qualified the reservation-order fix and passed full TRPV5 quality transfer ([[EXP-H14-RESERVE]], [[EXP-H6-INT12-TRANSFER]]). The profiler-only deferred-free crash recurred once and did not repeat in the follow-up matrix ([[EXP-INT12-TRACE-RECHECK]]). It remains open as [[H15]]; no teardown fix is claimed. The packed-only/global-only FD3 trial stays out.
 
 - **Update 2026-12-05 (night, round 6):** integration candidate **`opt/int11` @ `442e4d98`** (worktree `src/wt/H14` on `wp/H14`, stacked on `wp/H13`; A/B build `testbed/builds/H14a` @ `84125f47`) = `opt/int10` + [[H13]] work packages H13-S1..S4, H14-S1, H14-S2. FIX-BG-L3 **66.1-66.4 s at --j 8 (9.07x)**, j12 67.3 s, j16 70.4 s ([[EXP-H13]], [[EXP-H14]]).
 

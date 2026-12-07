@@ -128,5 +128,16 @@ Check `src/apps/CMakeFiles/relion_gpu_util.dir/flags.make`: `CUDA_FLAGS` must co
 
 Builds before this date (`builds/I52`, `builds/Q5b`, …) all have `-O0` host code in their `.cu` units. They are valid relative to each other, but not as controls for post-I54 work.
 
+## CUDA architecture build matrix ([[C1]])
+
+Use a fresh build directory for each toolkit. Pass `CUDA_ARCH` as one quoted CMake list; it supplies CMake's per-target CUDA device images before compiler configuration. Do not set a second, conflicting architecture list in `CMAKE_CUDA_ARCHITECTURES`.
+
+| Toolkit | `CUDAToolkit_ROOT` | `CUDA_ARCH` |
+|---|---|---|
+| CUDA 12.9.1 (Pascal/Turing, GCC 14) | `/opt/relion-opt-tools/testbed/toolchains/cuda-12.9.1` | `60;61;75` |
+| CUDA 13.2 (Turing/Ampere/Ada) | `/opt/cuda/current` | `75;86;89` |
+
+Build with `cmake -S "$source" -B "$build" -DCUDAToolkit_ROOT="$toolkit" -DCUDA_ARCH="$arches" -DCMAKE_BUILD_TYPE=Benchmarking -DALTCPU=OFF -DDoublePrec_ACC=OFF -DFETCH_WEIGHTS=OFF`, then `cmake --build "$build" --target refine refine_mpi`. The testbed `runs/C1/build-matrix-entry.sh` takes the benchmark lock and records source and executable receipts. The CUDA 12 recipe uses NVIDIA's pinned redistributables (`runs/C1/stage-cuda-12.py`) without changing the driver or `/opt/cuda/current`. Check both executables' cubins and the actual BB7 instructions with `runs/C1/check-bb7-codegen.py`. Native execution and scientific qualification must still run on the corresponding GPU, not just on a newer GPU with PTX JIT.
+
 ## Ribosome regime fixture v2 (2026-12-02)
 The v1 inputs of `fixtures/regimes/common_rib.sh` (reference `runs/EMPIAR-10028/baseline-30k-r1/run_class001.mrc`) and `RE2.sh` (`fixtures/rib_it001_half1.mrc`) were lost on 2026-11-27 and are not bitwise rebuildable. v2: `fixtures/rib_ref_v2.mrc` (byte copy of the native RIB-30K final map `runs/D4/global/trunk/rib`, builds/D4P3g, 3.779 Å) and `fixtures/rib_it001_half1_v2.mrc` (it001 half-1 of a native RIB-30K auto-refine on builds/I56 = `opt/int3` src, `runs/A2w/fixture_v2`). sha256 in `fixtures/rib_v2.sha256`, provenance `fixtures/rib_v2_PROVENANCE.md`. Ribosome regime numbers on v2 are not comparable with v1 head-golden/replay numbers.

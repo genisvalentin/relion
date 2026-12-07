@@ -10,4 +10,6 @@ For iteration reduction, start with [[D0]] and see [[02-Roadmap#Next research â€
 
 [[D5]] owns the two per-particle `adaptive_fraction` decisions: which parents enter pass 2, and which fine samples enter M-step sums. Compare each selector alone and both together at matched quality. No compute dispatch or default change.
 
+[[H5]] is ready for a host-only screen of order-8+ local prior selection. It is not a beta-gal 10Ã— dependency and does not authorize a production change or GPU campaign.
+
 ![[Issues.base]]

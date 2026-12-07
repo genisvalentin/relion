@@ -31,7 +31,7 @@ For the sampled-pose arm of [[E0]] only, M1 compares deterministic and probabili
 [[A6-BIN]] measures sharing in stage-matched backprojection replay supplied by [[I51]], not legacy coarse replay. Effective transforms and destination backprojectors must match; orientation labels alone do not establish sharing.
 
 ### M6 — Certified support reuse
-[[R1]] requires a defensible cross-iteration certificate that survives sampling changes; otherwise this avenue stays parked.
+[[R1]] rejected the proposed cross-iteration support certificate. Any new support-reuse design still needs a bound on omitted mass over the current iteration's candidate support, including poses introduced by sampling changes.
 
 ### M7 — Schedule replay
 [[D2]] owns saved-state replay and the prediction of where the proposed triggers would alter the refinement schedule.

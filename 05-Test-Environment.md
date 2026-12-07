@@ -128,9 +128,9 @@ Check `src/apps/CMakeFiles/relion_gpu_util.dir/flags.make`: `CUDA_FLAGS` must co
 
 Builds before this date (`builds/I52`, `builds/Q5b`, …) all have `-O0` host code in their `.cu` units. They are valid relative to each other, but not as controls for post-I54 work.
 
-## CUDA architecture build matrix ([[C1]])
+## CUDA architecture build matrix
 
-Use a fresh build directory for each toolkit. Pass `CUDA_ARCH` as one quoted CMake list; it supplies CMake's per-target CUDA device images before compiler configuration. Do not set a second, conflicting architecture list in `CMAKE_CUDA_ARCHITECTURES`.
+For [[C1]], use a fresh build directory for each toolkit. Pass `CUDA_ARCH` as one quoted CMake list; it supplies CMake's per-target CUDA device images before compiler configuration. Do not set a second, conflicting architecture list in `CMAKE_CUDA_ARCHITECTURES`.
 
 | Toolkit | `CUDAToolkit_ROOT` | `CUDA_ARCH` |
 |---|---|---|

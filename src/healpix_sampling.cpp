@@ -704,6 +704,12 @@ static bool h5BlockTreeEnabled()
 	return enabled;
 }
 
+static bool h5BlockTreeEligibleOrder(int order)
+{
+	static const char *option = getenv("RELION_H5_ORDER7");
+	return order >= 8 || (order == 7 && !(option && option[0] == '0'));
+}
+
 std::shared_ptr<const HealpixSampling::DirCache> HealpixSampling::getDirCache()
 {
 	std::lock_guard<std::mutex> lock(*dir_cache_mutex);
@@ -766,8 +772,9 @@ std::shared_ptr<const HealpixSampling::DirCache> HealpixSampling::getDirCache()
 				c->bx[k] = sx; c->by[k] = sy; c->bz[k] = sz;
 			}
 		c->rmax = rmax;
-		// Initially qualify only C1 and D2, with enough work to amortize the tree.
-		if (h5BlockTreeEnabled() && healpix_order >= 8 && nb >= 1024 && rmax < PI / 8 &&
+		// Trial at order 7 includes the 771-block D2 grid. Keep the order-8+ policy.
+		const size_t min_blocks = healpix_order == 7 ? 768 : 1024;
+		if (h5BlockTreeEnabled() && h5BlockTreeEligibleOrder(healpix_order) && nb >= min_blocks && rmax < PI / 8 &&
 		    ((pgGroup == pg_CN && pgOrder == 1) || (pgGroup == pg_DN && pgOrder == 2)))
 			c->block_tree.build(c->bx, c->by, c->bz, stride);
 	}
@@ -820,7 +827,7 @@ void HealpixSampling::selectOrientationsWithNonZeroPriorProbability(
 		static const char *s7e = getenv("RELION_H7_S7_DOT");
 		static const bool s7_dot = !(s7e != NULL && s7e[0] == '0');
 		static const bool s7_dot_check = (s7e != NULL && s7e[0] == '2');
-		const bool tree = bb1 && !dc->block_tree.empty() && healpix_order >= 8 && cull_ang < PI / 8;
+		const bool tree = bb1 && !dc->block_tree.empty() && cull_ang < PI / 8 && h5BlockTreeEligibleOrder(healpix_order);
 		std::vector<long int> blocks;
 		if (tree)
 		{

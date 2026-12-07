@@ -124,7 +124,8 @@ void runBackProjectKernel(
 		bool data_is_3D,
 		bool do_grad,
 		bool ctf_premultiplied,
-		deviceStream_t optStream);
+		deviceStream_t optStream,
+		int cudaComputeMajor);
 
 template< typename T>
 void deviceInitComplexValue(AccPtr<T> &data, XFLOAT value)

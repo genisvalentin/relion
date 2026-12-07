@@ -4237,7 +4237,13 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 					accMLO->dataIs3D,
 					(baseMLO->do_grad),
 					ctf_premultiplied,
-					accMLO->classStreams[iclass]);
+					accMLO->classStreams[iclass],
+#ifdef _CUDA_ENABLED
+					accMLO->bundle->compute_capability_major
+#else
+					0
+#endif
+					);
 
 				CTOC(accMLO->timer,"backproject");
 

@@ -27,6 +27,7 @@
 // cublasSetWorkspace, single-precision accelerated code: the SGEMMs are CUDA_R_32F). Otherwise A2_COMPILED is 0,
 // batchSize() is 0 and the task block size stays 1.
 #include <cuda_runtime.h>
+#include "src/acc/cuda/architecture_policy.h"
 #if defined(RELION_A2_BATCH_ENABLED) && !defined(ACC_DOUBLE_PRECISION) && defined(CUDART_VERSION) && CUDART_VERSION >= 11010
 #define A2_COMPILED 1
 #else
@@ -83,7 +84,7 @@ inline int a9CcTf32()    { static const int v = envInt("RELION_A9_CC_TF32", 0); 
 // Turing and earlier have no native TF32. Keep FP32 likelihood rescoring unchanged.
 constexpr bool requestTf32(int computeMajor, bool cc, bool rescore, int batch, bool likelihoodTf32, bool ccTf32)
 {
-	return computeMajor >= 8 && (cc ? ccTf32 : (rescore && likelihoodTf32 && batch <= kA0MaxB));
+	return relion_cuda::allowsTf32(computeMajor) && (cc ? ccTf32 : (rescore && likelihoodTf32 && batch <= kA0MaxB));
 }
 inline int rescoreCap()  { static const int v = envInt("RELION_A2_RESCORE_CAP", 16384); return v > 0 ? v : 16384; }
 // Orientations per projection-build launch (1D grid; tests use small values to exercise the chunking)

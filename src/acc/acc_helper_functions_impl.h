@@ -13,6 +13,7 @@
 #include "src/error.h"
 */
 #ifdef _CUDA_ENABLED
+#include "src/acc/cuda/architecture_policy.h"
 #include "src/acc/cuda/cuda_kernels/diff2_coarse_tiled.cuh"
 	using deviceStream_t = cudaStream_t;
 #elif _HIP_ENABLED
@@ -526,7 +527,8 @@ void runBackProjectKernel(
 		bool data_is_3D,
 		bool do_grad,
 		bool ctf_premultiplied,
-		deviceStream_t optStream)
+		deviceStream_t optStream,
+		[[maybe_unused]] int cudaComputeMajor)
 {
 
 	if(BP.mdlZ==1)
@@ -1005,7 +1007,9 @@ void runBackProjectKernel(
 						dim3 grid((imgX*imgY + BP_TILED_BLOCK_SIZE - 1) / BP_TILED_BLOCK_SIZE, imageCount);
 						size_t smem = 3*translation_num*sizeof(XFLOAT);
 						// BB7: warp-aggregated scatter (RELION_BB7_BPAGG=0 = per-pixel atomics)
-						static const bool bb7 = !(std::getenv("RELION_BB7_BPAGG") != nullptr && std::getenv("RELION_BB7_BPAGG")[0] == '0');
+						static const bool bb7_requested = !(std::getenv("RELION_BB7_BPAGG") != nullptr && std::getenv("RELION_BB7_BPAGG")[0] == '0');
+						// Keep the Pascal path on the scalar tiled kernel, including when BP8 was requested.
+						const bool bb7 = relion_cuda::allowsVoltaPaths(cudaComputeMajor) && bb7_requested;
 						// BP8: orientation-looped kernel with a shared-memory voxel accumulator (RELION_BP8=0 = BB7/K2 kernel)
 						static const bool bp8 = !(std::getenv("RELION_BP8") != nullptr && std::getenv("RELION_BP8")[0] == '0');
 						if (bp8 && bb7)

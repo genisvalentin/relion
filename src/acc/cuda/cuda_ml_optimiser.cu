@@ -301,7 +301,7 @@ void MlOptimiserCuda::doThreadExpectationSomeParticles(int thread_id)
 		CTIC(timer,"oneTask");
 #if A2_COMPILED
 		// A2 (RELION_A2_BATCH=B > 1): staged block driver with a batched global coarse pass
-		if (a2::batchSize() > 1)
+		if (relion_cuda::allowsBatchedScoring(bundle->compute_capability_major) && a2::batchSize() > 1)
 		{
 			if (last_ipart > first_ipart)
 			{

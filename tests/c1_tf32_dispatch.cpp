@@ -4,11 +4,9 @@
 
 int main()
 {
-    using relion_cuda::allowsVoltaPaths;
-    static_assert(!allowsVoltaPaths(6));
-    static_assert(allowsVoltaPaths(7) != relion_cuda::pascalOnly);
-    static_assert(allowsVoltaPaths(8) != relion_cuda::pascalOnly);
-    static_assert(!a2::requestTf32(8, false, true, 8, true, true) == relion_cuda::pascalOnly);
+    // TF32 is not allowed even on a newer physical device when the build is
+    // explicitly capped to a legacy or Volta/Turing profile (PTX JIT).
+    constexpr bool canBuildTf32 = relion_cuda::buildMajor == 0 || relion_cuda::buildMajor >= 8;
     struct Case { int major; bool cc, rescore; int batch; bool likelihood, ccTf32, want; };
     const Case cases[] = {
         {6, false, true, 8, true, true, false},  // Pascal likelihood
@@ -27,7 +25,7 @@ int main()
     {
         const Case c = cases[i];
         if (a2::requestTf32(c.major, c.cc, c.rescore, c.batch, c.likelihood, c.ccTf32) !=
-            (c.want && !relion_cuda::pascalOnly))
+            (c.want && canBuildTf32))
         {
             std::fprintf(stderr, "TF32 dispatch failed for case %u\n", i);
             return 1;

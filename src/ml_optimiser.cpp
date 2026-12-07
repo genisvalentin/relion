@@ -53,6 +53,8 @@
 #include "src/ml_optimiser.h"
 #include "src/h13_host.h"
 #ifdef _CUDA_ENABLED
+    #include <algorithm>
+    #include "src/acc/cuda/architecture_policy.h"
     #include "src/acc/cuda/cuda_ml_optimiser.h"
     #ifdef CUDA_PROFILING
         #include <nvtx3/nvToolsExt.h>
@@ -4468,7 +4470,7 @@ void MlOptimiser::expectationSomeParticles(long int my_first_part_id, long int m
     {
         // GPU and traditional CPU case - use RELION's built-in task manager to
         // process multiple particles at once
-        // A2 (RELION_A2_BATCH=B, default 0 = off): hand out blocks of B particles per thread when this
+        // A2 (RELION_A2_BATCH=B, default 8 on eligible CUDA GPUs): hand out blocks of B particles when this
         // iteration can use the batched global coarse pass (the CUDA driver re-checks every condition).
         // The block is clamped to the assignment (MPI followers get short final assignments; the task distributor
         // rejects bSize > nTasks) and to ceil(n / nr_threads) so short assignments still use every thread.
@@ -4483,7 +4485,10 @@ void MlOptimiser::expectationSomeParticles(long int my_first_part_id, long int m
             const bool cc_iter = (iter == 1 && do_firstiter_cc) || do_always_cc;
             if (a2_env > 1 && do_gpu && mymodel.nr_bodies == 1 && mymodel.ref_dim == 3 && mymodel.data_dim == 2 &&
                 mymodel.orientational_prior_mode == NOPRIOR && !mydata.is_tomo && !do_helical_refine &&
-                (!cc_iter || a9_env != 0) && !do_skip_align && !do_skip_rotate && !do_only_sample_tilt)
+                (!cc_iter || a9_env != 0) && !do_skip_align && !do_skip_rotate && !do_only_sample_tilt &&
+                std::any_of(accDataBundles.begin(), accDataBundles.end(), [](const void *bundle) {
+                    return relion_cuda::allowsBatchedScoring(static_cast<const MlDeviceBundle *>(bundle)->compute_capability_major);
+                }))
             {
                 const size_t per_thread = (a2_ntasks + (size_t)nr_threads - 1) / (size_t)XMIPP_MAX(1, nr_threads);
                 a2_block = XMIPP_MAX((size_t)1, XMIPP_MIN((size_t)a2_env, XMIPP_MIN(per_thread, a2_ntasks)));

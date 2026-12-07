@@ -241,7 +241,7 @@ if(CUDA)
         if (_cuda_profile_major EQUAL 0)
             message(STATUS "RELION CUDA profile: runtime device dispatch; set CUDA_ARCH explicitly for native images")
         elseif (_cuda_profile_major LESS 7)
-            message(STATUS "RELION CUDA profile: legacy (per-particle coarse scoring; no GEMM; scalar tiled backprojection)")
+            message(STATUS "RELION CUDA profile: legacy (scalar tiled backprojection, no TF32)")
         elseif (_cuda_profile_major LESS 8)
             message(STATUS "RELION CUDA profile: up to Volta/Turing (FP32 batched coarse scoring; no TF32)")
         else ()
@@ -251,12 +251,18 @@ if(CUDA)
         # A2: default-on batched global coarse scorer on eligible GPUs/workloads. Needs cuBLAS with
         # cublasSetWorkspace (CUDA >= 11.1 here) and single-precision accelerated code (FP32 SGEMM).
         option(A2_BATCH "Compile the A2 batched global coarse scorer (cuBLAS) for supported profiles" ON)
+        option(PASCAL_FP32_GEMM "Opt in to experimental FP32 batched coarse scoring on Pascal" OFF)
         set(RELION_A2_BATCH_ENABLED OFF)
         if (A2_BATCH AND NOT DoublePrec_ACC AND TARGET CUDA::cublas AND TARGET CUDA::cublasLt
             AND CUDAToolkit_VERSION VERSION_GREATER_EQUAL "11.1"
-            AND (_cuda_profile_major EQUAL 0 OR _cuda_profile_major GREATER_EQUAL 7))
+            AND (_cuda_profile_major EQUAL 0 OR _cuda_profile_major GREATER_EQUAL 7
+                OR (PASCAL_FP32_GEMM AND _cuda_profile_major EQUAL 6)))
             set(RELION_A2_BATCH_ENABLED ON)
             add_definitions(-DRELION_A2_BATCH_ENABLED)
+            if (PASCAL_FP32_GEMM)
+                add_definitions(-DRELION_PASCAL_FP32_GEMM)
+                message(STATUS "Pascal experimental FP32 GEMM enabled for eligible coarse batches")
+            endif ()
             message(STATUS "A2 batched coarse scorer compiled in (automatic on eligible devices and workloads)")
         else()
             message(STATUS "A2 batched coarse scorer compiled out (profile major=${_cuda_profile_major}, A2_BATCH=${A2_BATCH}, DoublePrec_ACC=${DoublePrec_ACC}, CUDA ${CUDAToolkit_VERSION})")

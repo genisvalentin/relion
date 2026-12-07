@@ -17,9 +17,13 @@ constexpr bool allows(int deviceMajor, int minimumMajor)
 
 constexpr bool allowsBatchedScoring(int computeMajor)
 {
-    // There is no native Pascal evidence that staging, GEMM and rescoring
-    // beat the per-particle coarse scorer. Do not stage A2 on pre-Volta GPUs.
+    // Pascal SGEMM is experimental and must be enabled at configure time.
+    // This does not lower the capability floors of TF32 or Volta paths.
+#ifdef RELION_PASCAL_FP32_GEMM
+    return allows(computeMajor, 6);
+#else
     return allows(computeMajor, 7);
+#endif
 }
 
 constexpr bool allowsVoltaPaths(int computeMajor)

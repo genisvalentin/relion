@@ -1,6 +1,6 @@
 # RELION CUDA optimization v11
 
-This is a source release of the optimized RELION 5.1.1 fork, not an upstream RELION release. The same source builds all supported GPU profiles. v11 carries the v10 optimization defaults and the H15 CUDA stream-lifetime fix, and replaces the experimental Pascal GEMM handoff with the previous non-GEMM scorer. No `RELION_*` tuning variables or custom build scripts are needed.
+This is a source release of the optimized RELION 5.1.1 fork, not an upstream RELION release. The same source builds all supported GPU profiles. v11 carries the v10 optimization defaults and the H15 CUDA stream-lifetime fix. On Pascal it defaults to the non-GEMM scorer, with experimental FP32 GEMM available as a CMake opt-in. No `RELION_*` tuning variables or custom build scripts are needed.
 
 ## Build and install
 
@@ -20,12 +20,14 @@ For an RTX 40-series GPU (Ada, `sm_89`), choose `-DCUDA_ARCH=89` and a toolkit s
 
 | CUDA target | Automatic scoring and backprojection profile |
 | --- | --- |
-| `60`, `61`, `62` (Pascal) | Per-particle non-GEMM coarse scoring and scalar tiled backprojection when eligible. A Pascal-only build omits the A2 batched scorer and its cuBLAS/cuBLASLt links. Requires a toolkit that supports the target; use CUDA 12, not CUDA 13. |
+| `60`, `61`, `62` (Pascal) | Per-particle non-GEMM coarse scoring by default and scalar tiled backprojection when eligible. By default, a Pascal-only build omits the A2 batched scorer and its cuBLAS/cuBLASLt links. Requires a toolkit that supports the target; use CUDA 12, not CUDA 13. |
 | `70`, `75` (Volta/Turing) | FP32 batched coarse scoring on eligible workloads. No TF32; Volta-class backprojection paths are eligible. |
 | `80`, `86`, `89`, `90`, or newer supported targets | Batched scoring with TF32 for eligible likelihood cross-terms and FP32 rescoring. Cross-correlation stays FP32. Volta-class backprojection paths are eligible. |
 
-A mixed build uses the actual worker GPU to select the profile; a Pascal worker never uses A2 or the Volta-class backprojection paths. A numeric list also caps the newer paths if PTX is JIT-compiled on a newer device. `-real` and `-virtual` have their CMake meanings. `native` (CMake 3.24+) selects the GPUs visible **at configure time**, so use a numeric list when distributing to other machines. With no architecture specified, RELION retains its generic image fallback; specify the deployment architecture for native code. `-DA2_BATCH=OFF` remains a build-time opt-out for eligible non-Pascal builds.
+A mixed build uses the actual worker GPU to select the profile; a Pascal worker never uses TF32 or the Volta-class backprojection paths. A numeric list also caps the newer paths if PTX is JIT-compiled on a newer device. `-real` and `-virtual` have their CMake meanings. `native` (CMake 3.24+) selects the GPUs visible **at configure time**, so use a numeric list when distributing to other machines. With no architecture specified, RELION retains its generic image fallback; specify the deployment architecture for native code. `-DA2_BATCH=OFF` disables the batched scorer for all GPUs, overriding the Pascal opt-in.
 
 ### Why Pascal uses the non-GEMM scorer
 
-Pascal can run ordinary FP32 SGEMM efficiently on CUDA cores, especially for large dense matrices. It has no Tensor Cores or TF32. A standalone SGEMM throughput figure does not predict RELION's coarse E-step: the batched scorer also stages projections and particles, writes dense intermediates, and for likelihood may rescore candidates after forming the distance from separate terms. There is no native Pascal A/B showing those costs are repaid. The release therefore uses the previous per-particle scorer, not because FP32 GEMM is unsupported, but because the full batched scoring path has not earned the default on Pascal.
+Pascal can run ordinary FP32 SGEMM efficiently on CUDA cores, especially for large dense matrices. It has no Tensor Cores or TF32. A standalone SGEMM throughput figure does not predict RELION's coarse E-step: the batched scorer also stages projections and particles, writes dense intermediates, and for likelihood may rescore candidates after forming the distance from separate terms. There is no native Pascal A/B showing those costs are repaid, so Pascal defaults to the per-particle scorer.
+
+To compare on a Pascal GPU, configure a separate build with the same options plus `-DPASCAL_FP32_GEMM=ON`. This enables FP32 GEMM for eligible coarse batches (with likelihood rescoring unchanged). It does not enable TF32, cuBLASLt tuning, BB7 warp aggregation, or BP8 on Pascal and does not change the defaults on newer GPUs. No runtime environment variable is needed to activate the opt-in build.

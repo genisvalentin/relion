@@ -406,7 +406,7 @@ static __global__ void cuda_kernel_shift_images_2d_list(
 	g_shifted[o + 1] = shifted_imag;
 }
 
-template<int block_sz, int chunk_sz>
+template<int block_sz, int chunk_sz, bool elidePassBarriers = false>
 __global__ void cuda_kernel_diff2_fine_pre(
 		XFLOAT *g_eulers,
 		const XFLOAT * __restrict__ g_shifted,
@@ -478,8 +478,12 @@ __global__ void cuda_kernel_diff2_fine_pre(
 					s[itrans*block_sz + tid] += (diff_real * diff_real + diff_imag * diff_imag) * (XFLOAT)0.5 * __ldg(&g_corr_img[pixel]);
 				}
 			}
-			__syncthreads();
+			if (!elidePassBarriers)
+				__syncthreads();
 		}
+		// Each thread writes only its own column until the first reduction step.
+		if (elidePassBarriers)
+			__syncthreads();
 		for(int j=(block_sz/2); j>0; j/=2)
 		{
 			if(tid<j)
@@ -509,7 +513,7 @@ __global__ void cuda_kernel_diff2_fine_pre(
  * in cuda_kernel_diff2_fine_pre (same per-thread pixel order, same shared-memory tree, same final addition), so the
  * results are bitwise identical; only the assignment of translations to blocks changes.
  */
-template<int block_sz, int chunk_sz>
+template<int block_sz, int chunk_sz, bool elidePassBarriers = false>
 __global__ void __launch_bounds__(block_sz) cuda_kernel_diff2_fine_pre_g(
 		const XFLOAT * __restrict__ g_eulers,
 		const XFLOAT * __restrict__ g_shifted,
@@ -571,8 +575,12 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_diff2_fine_pre_g(
 				s[itrans*block_sz + tid] += (diff_real * diff_real + diff_imag * diff_imag) * (XFLOAT)0.5 * corr;
 			}
 		}
-		__syncthreads();
+		if (!elidePassBarriers)
+			__syncthreads();
 	}
+	// s_t is read-only after initialization; only the reduction shares s across threads.
+	if (elidePassBarriers)
+		__syncthreads();
 	for (int j = (block_sz/2); j > 0; j /= 2)
 	{
 		if (tid < j)

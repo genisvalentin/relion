@@ -2005,6 +2005,26 @@ void runDiff2KernelCoarse(
 }
 
 
+#ifdef _CUDA_ENABLED
+template<bool elidePassBarriers>
+static inline void launchFinePre(long unsigned jobs, cudaStream_t stream, int fd3_chunk,
+		XFLOAT *eulers, const XFLOAT *shifted, const AccProjectorKernel &projector,
+		XFLOAT *corr, XFLOAT *scores, unsigned pixels, XFLOAT seed, long unsigned *rot,
+		long unsigned *translations, long unsigned *jobOrigin, long unsigned *jobCount)
+{
+	constexpr int block = D2F_BLOCK_SIZE_REF3D;
+	if (fd3_chunk > 16)
+		cuda_kernel_diff2_fine_pre_g<block,32,elidePassBarriers><<<jobs,block,0,stream>>>(
+			eulers, shifted, projector, corr, scores, pixels, seed, rot, translations, jobOrigin, jobCount);
+	else if (fd3_chunk > 0)
+		cuda_kernel_diff2_fine_pre_g<block,16,elidePassBarriers><<<jobs,block,0,stream>>>(
+			eulers, shifted, projector, corr, scores, pixels, seed, rot, translations, jobOrigin, jobCount);
+	else
+		cuda_kernel_diff2_fine_pre<block,D2F_CHUNK_REF3D,elidePassBarriers><<<jobs,block,0,stream>>>(
+			eulers, shifted, projector, corr, scores, pixels, seed, rot, translations, jobOrigin, jobCount);
+}
+#endif
+
 void runDiff2KernelFine(
 		AccProjectorKernel &projector,
 		XFLOAT *corr_img,
@@ -2065,21 +2085,20 @@ void runDiff2KernelFine(
 					job_num,
 					stream);
 #ifdef _CUDA_ENABLED
-			else if(projector.mdlZ!=0 && shifted != nullptr && fd3_chunk > 0)
+			else if (projector.mdlZ != 0 && shifted != nullptr)
 			{
-				if (fd3_chunk > 16)
-					cuda_kernel_diff2_fine_pre_g<D2F_BLOCK_SIZE_REF3D,32><<<block_dim,D2F_BLOCK_SIZE_REF3D,0,stream>>>(
-						eulers, shifted, projector, corr_img, diff2s, (unsigned)image_size,
-						(XFLOAT)(op.highres_Xi2_img[img_id] / 2.), rot_idx, trans_idx, job_idx, job_num);
+				static const bool elide = [] {
+					const char *flag = std::getenv("RELION_H7_FINE_ELIDE_BARRIERS");
+					return flag == nullptr || flag[0] == '\0' || flag[0] == '1';
+				}();
+				const XFLOAT seed = (XFLOAT)(op.highres_Xi2_img[img_id] / 2.);
+				if (elide)
+					launchFinePre<true>(block_dim, stream, fd3_chunk, eulers, shifted, projector, corr_img,
+						diff2s, (unsigned)image_size, seed, rot_idx, trans_idx, job_idx, job_num);
 				else
-					cuda_kernel_diff2_fine_pre_g<D2F_BLOCK_SIZE_REF3D,16><<<block_dim,D2F_BLOCK_SIZE_REF3D,0,stream>>>(
-						eulers, shifted, projector, corr_img, diff2s, (unsigned)image_size,
-						(XFLOAT)(op.highres_Xi2_img[img_id] / 2.), rot_idx, trans_idx, job_idx, job_num);
+					launchFinePre<false>(block_dim, stream, fd3_chunk, eulers, shifted, projector, corr_img,
+						diff2s, (unsigned)image_size, seed, rot_idx, trans_idx, job_idx, job_num);
 			}
-			else if(projector.mdlZ!=0 && shifted != nullptr)
-				cuda_kernel_diff2_fine_pre<D2F_BLOCK_SIZE_REF3D,D2F_CHUNK_REF3D><<<block_dim,D2F_BLOCK_SIZE_REF3D,0,stream>>>(
-					eulers, shifted, projector, corr_img, diff2s, (unsigned)image_size,
-					(XFLOAT)(op.highres_Xi2_img[img_id] / 2.), rot_idx, trans_idx, job_idx, job_num);
 #endif
 			else if(projector.mdlZ!=0)
 				AccUtilities::diff2_fine<true,false,D2F_BLOCK_SIZE_REF3D,D2F_CHUNK_REF3D>(

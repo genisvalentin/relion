@@ -2283,6 +2283,35 @@ void getAllSquaredDifferencesFine(
 				// Use the constructed mask to construct a partial class-specific input
 				IndexedDataArray thisClassFinePassWeights(FinePassWeights,FPCMasks[iclass]);
 
+#if defined(_CUDA_ENABLED) && !defined(PROJECTOR_NO_TEXTURES)
+				static const bool score_probe = std::getenv("RELION_I07_FINE_SCORING") != nullptr;
+				if (score_probe && use_fd1 && projKernel.mdlCplxProj && sizeof(XFLOAT) == 4 &&
+					sp.nr_images == 1 && baseMLO->mymodel.nr_classes == 1 && baseMLO->mymodel.nr_bodies == 1 && !op.is_tomo)
+				{
+					i07::Capture scoring(true, op.part_id, baseMLO->iter, baseMLO->mydata.getRandomSubset(op.part_id), true);
+					if (scoring)
+					{
+						const auto stream = accMLO->classStreams[iclass];
+						const auto mx = projKernel.mdlX, my = projKernel.mdlXY / mx, mz = projKernel.mdlZ;
+						scoring.packedTexture(projKernel.mdlCplxProj, mx, my, mz, stream);
+						scoring.device("image-re.f32", &(~Fimg_)[img_re_offset], image_size, stream);
+						scoring.device("image-im.f32", &(~Fimg_)[img_im_offset], image_size, stream);
+						scoring.device("corr.f32", ~corr_img, image_size, stream);
+						scoring.device("tx.f32", &(~trans_xyz)[trans_x_offset], translation_num, stream);
+						scoring.device("ty.f32", &(~trans_xyz)[trans_y_offset], translation_num, stream);
+						scoring.device("euler.f32", ~eulers[iclass - sp.iclass_min], 9 * orientation_num, stream);
+						scoring.device("scoring-rot.u64", ~thisClassFinePassWeights.rot_idx, significant_num, stream);
+						scoring.device("initial.f32", ~thisClassFinePassWeights.weights, significant_num, stream);
+						std::ostringstream geometry;
+						geometry << std::setprecision(17) << projKernel.imgX << ' ' << projKernel.imgY << ' '
+							<< projKernel.maxR << ' ' << projKernel.maxR2_padded << ' ' << projKernel.padding_factor << ' '
+							<< mx << ' ' << my << ' ' << mz << ' ' << projKernel.mdlInitY << ' ' << projKernel.mdlInitZ << ' '
+							<< orientation_num << ' ' << translation_num << ' ' << static_cast<XFLOAT>(op.highres_Xi2_img[img_id] / 2.);
+						const auto text = geometry.str();
+						scoring.host("geometry", text.data(), text.size());
+					}
+				}
+#endif
 #ifdef _CUDA_ENABLED
 				if (use_fd3 && fd3_mode == 2)
 				{

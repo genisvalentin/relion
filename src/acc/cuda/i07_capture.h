@@ -5,11 +5,12 @@
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
+#include <sstream>
 #include <string>
 #include <vector>
 
 namespace i07 {
-// Calibration pilot: first eight particle IDs, likelihood passes only.
+// Calibration pilot: eight consecutive particle IDs, likelihood passes only.
 // Each record uses the producing stream and never replaces the GPU buffers.
 class Capture
 {
@@ -20,7 +21,11 @@ public:
         static const char *coarse_dir = std::getenv("RELION_I07_CAPTURE_DIR");
         static const char *fine_dir = std::getenv("RELION_I07_FINE_CAPTURE_DIR");
         const char *dir = fine ? fine_dir : coarse_dir;
-        if (!dir || !*dir || !eligible || particle < 0 || particle >= 8)
+        static const long first = []() {
+            const char *s = std::getenv("RELION_I07_FIRST_PARTICLE");
+            return s ? std::strtol(s, nullptr, 10) : 0L;
+        }();
+        if (!dir || !*dir || !eligible || first < 0 || particle < first || particle - first >= 8)
             return;
         const char *rank = std::getenv("OMPI_COMM_WORLD_RANK");
         prefix = std::string(dir) + "/r" + (rank ? rank : "0") + "_it" + std::to_string(iteration)
@@ -46,6 +51,22 @@ public:
         HANDLE_ERROR(cudaMemcpyAsync(data.data(), p, data.size(), cudaMemcpyDeviceToHost, stream));
         HANDLE_ERROR(cudaStreamSynchronize(stream));
         host(name, data.data(), data.size());
+    }
+    void packedTexture(cudaTextureObject_t tex, int x, int y, int z, cudaStream_t stream) const
+    {
+        cudaResourceDesc desc{};
+        HANDLE_ERROR(cudaGetTextureObjectResourceDesc(&desc, tex));
+        if (desc.resType != cudaResourceTypeArray)
+            REPORT_ERROR("I07 expected a packed 3D CUDA array");
+        std::vector<float2> values(static_cast<size_t>(x) * y * z);
+        cudaMemcpy3DParms p{};
+        p.srcArray = desc.res.array.array;
+        p.dstPtr = make_cudaPitchedPtr(values.data(), x * sizeof(float2), x * sizeof(float2), y);
+        p.extent = make_cudaExtent(x, y, z);
+        p.kind = cudaMemcpyDeviceToHost;
+        HANDLE_ERROR(cudaMemcpy3DAsync(&p, stream));
+        HANDLE_ERROR(cudaStreamSynchronize(stream));
+        host("packed.f32", values.data(), values.size());
     }
     void complete(size_t directions, size_t psi, size_t trans, double sum, double max,
                   size_t argmax, double fraction, long long cap, size_t count = 0,

@@ -1,0 +1,31 @@
+# RELION CUDA optimization v11
+
+This is a source release of the optimized RELION 5.1.1 fork, not an upstream RELION release. The same source builds all supported GPU profiles. v11 carries the v10 optimization defaults and the H15 CUDA stream-lifetime fix, and replaces the experimental Pascal GEMM handoff with the previous non-GEMM scorer. No `RELION_*` tuning variables or custom build scripts are needed.
+
+## Build and install
+
+Use [RELION's standard prerequisites](https://relion.readthedocs.io/en/release-5.1/Installation.html): a compatible NVIDIA driver, CUDA toolkit and host compiler, CMake 3.21 or later, MPI, FFTW, TIFF and PNG development libraries, and FLTK/X11 for the optional GUI. Use a fresh build directory when changing CUDA toolkits. For an offline build, install the dependencies beforehand and pass `-DFETCH_WEIGHTS=OFF` to skip the usual model-weight downloads; that option does not change refinement. Use `-DGUI=OFF` for a headless install if FLTK/X11 are unavailable.
+
+For a Pascal P100 (`sm_60`), with the CUDA 12 toolkit in `/usr/local/cuda-12.9`:
+
+```sh
+cmake -S . -B build-p100 \
+  -DCUDAToolkit_ROOT=/usr/local/cuda-12.9 -DCUDA_ARCH=60 \
+  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v11" -DFETCH_WEIGHTS=OFF
+cmake --build build-p100 --parallel 8
+cmake --install build-p100
+```
+
+For an RTX 40-series GPU (Ada, `sm_89`), choose `-DCUDA_ARCH=89` and a toolkit supporting it. To distribute one build for both devices, use CUDA 12, a fresh build directory and `'-DCUDA_ARCH=60;89'`. Pass the actual architecture(s) of the deployment GPU(s), not those of the build machine. The default CMake build type is `Release`.
+
+| CUDA target | Automatic scoring and backprojection profile |
+| --- | --- |
+| `60`, `61`, `62` (Pascal) | Per-particle non-GEMM coarse scoring and scalar tiled backprojection when eligible. A Pascal-only build omits the A2 batched scorer and its cuBLAS/cuBLASLt links. Requires a toolkit that supports the target; use CUDA 12, not CUDA 13. |
+| `70`, `75` (Volta/Turing) | FP32 batched coarse scoring on eligible workloads. No TF32; Volta-class backprojection paths are eligible. |
+| `80`, `86`, `89`, `90`, or newer supported targets | Batched scoring with TF32 for eligible likelihood cross-terms and FP32 rescoring. Cross-correlation stays FP32. Volta-class backprojection paths are eligible. |
+
+A mixed build uses the actual worker GPU to select the profile; a Pascal worker never uses A2 or the Volta-class backprojection paths. A numeric list also caps the newer paths if PTX is JIT-compiled on a newer device. `-real` and `-virtual` have their CMake meanings. `native` (CMake 3.24+) selects the GPUs visible **at configure time**, so use a numeric list when distributing to other machines. With no architecture specified, RELION retains its generic image fallback; specify the deployment architecture for native code. `-DA2_BATCH=OFF` remains a build-time opt-out for eligible non-Pascal builds.
+
+### Why Pascal uses the non-GEMM scorer
+
+Pascal can run ordinary FP32 SGEMM efficiently on CUDA cores, especially for large dense matrices. It has no Tensor Cores or TF32. A standalone SGEMM throughput figure does not predict RELION's coarse E-step: the batched scorer also stages projections and particles, writes dense intermediates, and for likelihood may rescore candidates after forming the distance from separate terms. There is no native Pascal A/B showing those costs are repaid. The release therefore uses the previous per-particle scorer, not because FP32 GEMM is unsupported, but because the full batched scoring path has not earned the default on Pascal.

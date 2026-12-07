@@ -1,0 +1,15 @@
+# An explicit list caps the host-side profile even when PTX runs on a newer GPU.
+# CMake's dynamic selectors (native, all, all-major, OFF) defer to the runtime device.
+function(relion_cuda_profile_major targets output)
+    set(highest 0)
+    foreach(target IN LISTS targets)
+        if(NOT target MATCHES "^([1-9][0-9]*)[0-9](-real|-virtual)?$")
+            set(highest 0)
+            break()
+        endif()
+        if(CMAKE_MATCH_1 GREATER highest)
+            set(highest "${CMAKE_MATCH_1}")
+        endif()
+    endforeach()
+    set(${output} "${highest}" PARENT_SCOPE)
+endfunction()

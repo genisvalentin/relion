@@ -62,7 +62,7 @@ void MlOptimiserCuda::a2ReleaseThread()
 		a2::stats().rescore_entries_total += h[2];
 		a2::stats().rescore_negative += h[3];
 	}
-	if (!relion_cuda::pascalOnly && ts->lt != nullptr)
+	if (ts->lt != nullptr)
 		cublasLtDestroy(ts->lt);
 	if (ts->a0_hcnt != nullptr)
 		cudaFreeHost(ts->a0_hcnt);
@@ -951,8 +951,6 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 				const a7::Key k2{B, (int)O, (int)Pk, (int)Pk, (int)Pk, B};
 				const size_t a7ws = (size_t)4 << 20;   // the handle's workspace (threadState), same stream
 				auto a7gemm = [&](const a7::Key &k, const float *A, const float *Bm, float *C) {
-				if (relion_cuda::pascalOnly)
-					return a7::gemmDefault(ts->h, k, A, Bm, C);
 					a7::Entry *en = nullptr, *ex = nullptr;
 					const a7::Plan p = ts->lt == nullptr ? a7::Plan::Default : a7::plan(k, en, ex);
 					switch (p)
@@ -976,7 +974,7 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 					}
 				};
 				cublasStatus_t s1;
-				if (!relion_cuda::pascalOnly && tf)
+				if (tf)
 				{
 					const float one = 1.f, zero = 0.f;
 					s1 = cublasGemmEx(ts->h, CUBLAS_OP_T, CUBLAS_OP_N, k1.m, k1.n, k1.k, &one, d_rhs, CUDA_R_32F, k1.lda,

@@ -12,6 +12,9 @@ Comprehensive documentation of RELION and tutorials are stored [here](https://re
 
 ## Installation
 
+For the CUDA-optimized distribution and architecture-specific defaults, see
+[RELION CUDA optimization v11](README-opt.md).
+
 See our [installation instructions](https://relion.readthedocs.io/en/release-5.1/Installation.html).
 
 You will have to set up a Python environment to use Python modules (e.g. Blush, ModelAngelo and DynaMight).

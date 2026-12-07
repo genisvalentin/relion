@@ -134,10 +134,13 @@ For [[C1]], use a fresh build directory for each toolkit. Pass `CUDA_ARCH` as on
 
 | Toolkit | `CUDAToolkit_ROOT` | `CUDA_ARCH` |
 |---|---|---|
+| CUDA 12.9.1 (Pascal-only offline handoff) | `/opt/relion-opt-tools/testbed/toolchains/cuda-12.9.1-glibc241` | `60` |
 | CUDA 12.9.1 (Pascal/Turing, local glibc 2.41 compatibility copy) | `/opt/relion-opt-tools/testbed/toolchains/cuda-12.9.1-glibc241` | `60;61;75` |
 | CUDA 13.2 (Turing/Ampere/Ada) | `/opt/cuda/current` | `75;86;89` |
 
 Build with `cmake -S "$source" -B "$build" -DCUDAToolkit_ROOT="$toolkit" -DCUDA_ARCH="$arches" -DCMAKE_BUILD_TYPE=Benchmarking -DALTCPU=OFF -DDoublePrec_ACC=OFF -DFETCH_WEIGHTS=OFF`, then `cmake --build "$build" --target refine refine_mpi`. The testbed `runs/C1/build-matrix-entry.sh` takes the benchmark lock and records source and executable receipts. The CUDA 12 recipe uses NVIDIA's pinned redistributables (`runs/C1/stage-cuda-12.py`) without changing the driver or `/opt/cuda/current`. Check both executables' cubins and the actual BB7 instructions with `runs/C1/check-bb7-codegen.py`. Native execution and scientific qualification must still run on the corresponding GPU, not just on a newer GPU with PTX JIT.
+
+For the dedicated Pascal build, use `CUDA_ARCH=60` and optionally `-DRELION_NATIVE_ARCH=OFF` for older host CPUs (as in the offline package). CMake should print `CUDA Pascal-only compatibility: FP32 GEMM, scalar tiled backprojection`. Builds with an explicit Pascal-only list enforce that policy even if tested on newer hardware via PTX. Mixed builds use actual device capability for host dispatch. See [[EXP-C1-PASCAL60]] for the tested package, hashes and dispatch evidence.
 
 Unmodified CUDA 12.9.1 fails compiler identification on this Debian/glibc 2.41 host: four new C23 `sinpi`/`cospi` declarations disagree with its CUDA headers. `runs/C1/prepare-glibc241.py` creates a distinct, checksum-checked test copy matching those four host exception specifiers, leaving the NVIDIA archives, stock headers and all library binaries unchanged. The redistributable `lib/` also needs the local `lib64` alias expected by nvcc's link recipe. Prefer stock CUDA 12 on an NVIDIA-supported host distribution for actual deployment.
 

@@ -2089,7 +2089,7 @@ void runDiff2KernelFine(
 			{
 				static const bool elide = [] {
 					const char *flag = std::getenv("RELION_H7_FINE_ELIDE_BARRIERS");
-					return flag != nullptr && flag[0] == '1';
+					return flag == nullptr || flag[0] == '\0' || flag[0] == '1';
 				}();
 				const XFLOAT seed = (XFLOAT)(op.highres_Xi2_img[img_id] / 2.);
 				if (elide)

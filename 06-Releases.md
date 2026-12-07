@@ -15,6 +15,7 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 | Release | Tag | Commit | Date | Headline (code-only, beta-gal L3) |
 |---|---|---|---|---|
+| v10 | `relion-opt-v10` | `3b5f1654c19226f79a765a97ff484d834c02de19` | 2026-12-07 | 64.2 s twice at n3/j8, 9.36× vs pinned 601.0 s; strict FSC pass |
 | v9 | `relion-opt-v9` | `3aa22d60` (full SHA: `git rev-parse relion-opt-v9^{}`) | 2026-12-04 | v8 + batched cross-correlation first iteration: TRPV5-50K −11.0% vs v7 (first iteration 177 → 35 s), beta-gal L3 −3.3%; resolution matched |
 | v8 | `relion-opt-v8` | `d297a0b1` (full SHA: `git rev-parse relion-opt-v8^{}`) | 2026-12-04 | v7 + allocator polling and packed reference fetch: beta-gal L3 −3.4%, TRPV5 order-6 iteration −6.5%; resolution matched |
 | v7 | `relion-opt-v7` | `a2456f26` (full SHA: `git rev-parse relion-opt-v7^{}`) | 2026-12-04 | v6 + broad-posterior back-projection/fine pass: beta-gal L3 −6%, TRPV5-50K −14%; resolution matched |
@@ -29,7 +30,34 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 ## Unreleased
 
-`opt/int6` @ `0e678133` = v9 + [[I49]] S0/S1 (GPU double-precision reconstruct, default on, opt-out `RELION_I49_RECON=0`; solvent-mask cache, opt-out `RELION_I49_MASKCACHE=0`; serial-phase timers `RELION_MSTEP_TIMERS=1`). Build receipt `testbed/builds/I49` (tree-identical). FIX-BG-L3 −13.1% (ABBA, strict FSC pass), L2 at the floor ([[EXP-I49-S1]]). Candidate for v10 after the remaining I49 slices and a TRPV5/RIB transfer run.
+No newer integrated candidate at the time of the v10 tag. The next work is tracked in [[02-Roadmap]] and [[04-Backlog]].
+
+---
+
+## v10 — relion-opt-v10
+
+- **Tag:** `relion-opt-v10`, annotated (2026-12-07) in the shared testbed Git repository, on `opt/int13` at `3b5f1654c19226f79a765a97ff484d834c02de19`. Descends from v9; not published to GitHub.
+- **Build receipt:** `testbed/builds/H7FineDefault` (`source.sha` = `bca0d4902e7a69d68285e1650ff2ddab2f587e12`, Git tree `6aeea25ecf95c437a79e6cb81cce2ea662b3ee6d`, identical to the tag). Both executable hashes verified; both report RELION 5.1.1 with double base precision and single CUDA-ACC precision. Benchmarking build, CUDA 13.2, RTX 2000 Ada (`sm_89`).
+
+### Release notes
+
+v10 reduces GPU allocation and transfer overhead and speeds up the reconstruction and reference-build stages. The changes below are on by default in their applicable CUDA paths; no feature flags are needed to enable them.
+
+- **Reconstruction and M-step ([[I49]], [[I59]]).** GPU double-precision reconstruction and eligible device symmetrisation, solvent-mask reuse, leaner reference-volume setup, and asynchronous writes of per-iteration half maps. Parallel initial noise estimation and, when safe, overlap of the angular-accuracy estimate with the particle loop. Key opt-outs: `RELION_I49_RECON=0`, `RELION_I49_SYMM=0`, `RELION_I49_REFBUILD=0`, `RELION_I49_ASYNCWRITE=0`, `RELION_I59_ACCASYNC=0`.
+- **GPU and MPI coordination ([[H7]], [[H8]], [[H10]], [[H11]]).** Cache per-thread allocations and cuFFT plans, stage selected readbacks, and keep eligible particle transforms and CTF data on the device. The two followers sharing a GPU take turns in both global and local iterations; the MPI leader sleeps between polls. Key opt-outs: `RELION_H7_S10=0`, `RELION_H7_FFTCACHE=0`, `RELION_H8_TCACHE=0`, `RELION_H10_TURNS=0`, `RELION_H11_LEADER_SLEEP=0`.
+- **Fine scoring and remaining host work ([[H7]], [[H13]]).** Group supported fine-scoring jobs, compute only their required shifted images, remove redundant pixel-pass barriers, parallelise selected host loops, cache eligible preread images on device, and sum per-shell residuals there. The image-cache reservation barrier makes pool sizing account for both followers' reservations. Key opt-outs: `RELION_H7_FINE_ELIDE_BARRIERS=0`, `RELION_H13_FD3=0`, `RELION_H13_SHIFTLIST=0`, `RELION_H13_HOSTPAR=0`, `RELION_H14_IMGCACHE=0`, `RELION_H14_WDIFF=0`.
+
+| Qualification | Result | Corrected masked FSC 0.143 / 0.5 |
+|---|---|---|
+| Beta-gal L3, n3/j8 | **64.2 / 64.2 s**; 9.36× vs the pinned 601.0 s baseline, **4.1 s above the 60.1 s goal** | Strict pass in both runs vs pinned baseline; Δ −0.00205 / −0.00281 Å and −0.00198 / −0.00069 Å |
+| TRPV5-50K, n3/j4 | Full from-scratch refinement; quality transfer only | Strict pass vs `opt/int12` (Δ +0.00759 / −0.00824 Å) and frozen v9 (Δ +0.01005 / −0.01079 Å) |
+| RIB-30K, n3/j4 | Full from-scratch refinement; quality transfer only | Strict pass vs frozen RIB reference; Δ −0.00084 / +0.00495 Å |
+
+### Evidence and limitations
+
+- Qualification: [[EXP-H7-FINE-DEFAULT]] · [[EXP-H7-INT13-TRPV5]] · [[EXP-H7-INT13-RIB]]. Release preflight reran the L5, G3 and RE2 L2 parity screen (`testbed/runs/REL-V10-l2`) and re-scored the retained L3 FSC outputs.
+- The fine-barrier default was wall-neutral against the two same-session `opt/int12` controls (63.9 / 64.0 s). There is no new matched v9 wall comparison, and the two larger fixtures were qualified for quality, not speed. The 9.36× figure is relative to the pinned historical baseline, not a per-component or universal speedup.
+- [[H7]] and [[I49]] are closed for the delivered work. Not shipped: the I49 host Fourier-buffer retention pilot ([[EXP-I49-WARM-REF]]), further particle-pipeline redesigns that did not qualify, or [[C1]] legacy GPU work. [[H15]] remains open: the intermittent CUDA/NVTX profiling teardown crash is not claimed fixed. No compatibility claim beyond the tested Ada configuration.
 
 ---
 

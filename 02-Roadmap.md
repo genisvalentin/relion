@@ -4,7 +4,7 @@
 
 Bring end-to-end wall time on [[FIX-BG-L3]] (beta-galactosidase) from the pinned **601.0 s baseline to 60.1 s or less**. Keep the same fixture and postprocessing. Neither corrected masked FSC crossing (0.143 or 0.5) may be more than 0.10 Å coarser than the reference, and stage-level correctness gates still apply ([[POL-GATES]]).
 
-**Current position: 9.36×, with 4.1 s left to cut.** The unreleased `opt/int13` candidate (`3b5f1654`) ran twice at 64.2 s with `--j 8`; both runs passed strict FSC against the pinned baseline. The fine-scoring change is wall-neutral against its same-session control; the difference from the earlier session is not a code gain ([[EXP-H7-FINE-DEFAULT]]).
+**Current position: 9.36×, with 4.1 s left to cut.** [[06-Releases#v10 — relion-opt-v10|v10]] (`opt/int13`, `3b5f1654`) ran twice at 64.2 s with `--j 8`; both runs passed strict FSC against the pinned baseline. The fine-scoring change is wall-neutral against its same-session control ([[EXP-H7-FINE-DEFAULT]]).
 
 Count gains from code changes. Higher `--j` counts where the code unlocked it; other flag changes count only if justified and adopted as defaults. MPS, a different rank layout, or more hardware do not count.
 
@@ -18,7 +18,7 @@ Prioritize changes that remove a measured cost. Integrate with stage-level check
 
 ## Later — verify transfer and release
 
-`opt/int13` passed strict final-map transfer on [[EXP-H7-INT13-TRPV5|TRPV5-50K]] and [[EXP-H7-INT13-RIB|RIB-30K]]. Repeat the relevant transfer checks when the 10× candidate is settled. The speed target is for beta-gal; report transfer separately. Tag a release only after qualification and an explicit release decision ([[06-Releases]]).
+v10 passed strict final-map transfer on [[EXP-H7-INT13-TRPV5|TRPV5-50K]] and [[EXP-H7-INT13-RIB|RIB-30K]]. Repeat the relevant transfer checks when the 10× candidate is settled. The speed target is for beta-gal; report transfer separately. Tag the next release only after qualification and an explicit release decision ([[06-Releases]]).
 
 ## Tracking and review
 

@@ -23,7 +23,7 @@
 - [[05-Test-Environment]] — subagent launch and scoring guide; [[POL-GATES]] for the pinned rules.
 - [[POL-INTEGRATION]] — measured kernel or stage wins can justify merging even when full-refinement wall time is flat.
 - [[01-Architecture]] — RELION execution context; source citations there are baseline observations, not live task status.
-- [[06-Releases]] — release list with exact commits and user-readable release notes (currently v1 only).
+- [[06-Releases]] — release list with exact commits and user-readable release notes.
 - `tools/` — `check_vault.py` (run before each vault commit) and the stdlib `relopt` toolkit: RELION log and artifact parsers, paired and iteration-matched comparisons, nsys summaries, JSON schemas, experiment-note and Bases editing. See `tools/README.md`.
 - [[Legacy-IDs]] · [[Archive]] — source history, redirects and superseded approaches.
 - [[Migration-check]] — static checks and the independent fresh-agent handoff.

@@ -1000,6 +1000,24 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 							combine_cc_kernel<<<grid, 256, 0, st>>>(d_X, d_R, out, (int)O, (int)T, B, b, (XFLOAT)D2C_BLOCK_SIZE_REF3D);
 						else
 							combine_kernel<<<grid, 256, 0, st>>>(d_X, d_R, d_I, out, (int)O, (int)T, B, b, (int)P, m.seed, d_u, tf);
+						static const bool margin_capture = std::getenv("RELION_I50_CAPTURE") != nullptr;
+						i07::Capture scores = margin_capture && tf && rescore && nr_classes == 1 && sizeof(unsigned long) == 8
+							? i07::Capture(true, m.part_id, baseMLO->iter, baseMLO->mydata.getRandomSubset(m.part_id))
+							: i07::Capture();
+						if (scores)
+						{
+							scores.device("i50-tf32.f32", out, OT, st);
+							scores.device("i50-r.f32", d_R, (size_t)O * B, st);
+							scores.device("i50-i.f32", d_I + b*T, T, st);
+							scores.device("i50-upper.u32", d_u + b, 1, st);
+							auto &plan = m.projectorPlans[c * m.sp.nr_images];
+							scores.device("i50-orient.u64", ~plan.iorientclasses, O, st);
+							std::ostringstream metadata;
+							metadata << std::setprecision(17) << O << ' ' << T << ' ' << P << ' ' << B << ' ' << b
+									 << ' ' << m.seed << ' ' << std::max(rescoreWindow(), a0Window());
+							const auto text = metadata.str();
+							scores.host("i50-geometry", text.data(), text.size());
+						}
 						if (rescore)
 						{
 							const XFLOAT *scr = ~m.d2c_scratch + m.d2c_per_class * (size_t)(c - m.sp.iclass_min);
@@ -1009,6 +1027,26 @@ void stageB(MlClass *accMLO, std::vector<std::unique_ptr<Member>> &M, AccPtrFact
 									tf ? std::max(rescoreWindow(), a0Window()) : rescoreWindow(), d_u, d_cnt, d_list, cap, ts->dstats, tf);
 							rescore_kernel<<<128, 256, 0, st>>>(pe->proj, pe->kmap, (int)Pk, img_t, fp, out, (int)O, (int)T, (int)P, b, m.seed,
 									d_cnt, d_list, cap, ts->dstats);
+						if (scores)
+						{
+							// Whole-slice direct form, using the identical projections and
+							// prepared image. Never touch the production scores or counters.
+							Workspace probe;
+							const size_t align2 = (OT + 1) & ~size_t(1);
+							const size_t count2 = (size_t(B) + 1) & ~size_t(1);
+							if (!probe.get(ts->allocator,
+									align2*sizeof(XFLOAT) + count2*sizeof(unsigned int) + 4*sizeof(unsigned long long), 0, st))
+								REPORT_ERROR("I50 cannot allocate whole-slice diagnostic output");
+							auto *exact = probe.ptr<XFLOAT>();
+							auto *all_count = reinterpret_cast<unsigned int *>(exact + align2);
+							auto *probe_stats = reinterpret_cast<unsigned long long *>(all_count + count2);
+							HANDLE_ERROR(cudaMemsetAsync(all_count, 0xff, sizeof(unsigned int) * B, st));
+							HANDLE_ERROR(cudaMemsetAsync(probe_stats, 0, 4 * sizeof(unsigned long long), st));
+							rescore_kernel<<<128, 256, 0, st>>>(pe->proj, pe->kmap, (int)Pk, img_t, fp, exact,
+									(int)O, (int)T, (int)P, b, m.seed, all_count, nullptr, cap, probe_stats);
+							LAUNCH_HANDLE_ERROR(cudaGetLastError());
+							scores.device("i50-exact.f32", exact, OT, st);
+						}
 						}
 						if (dumpDir())
 							dumpSlice(baseMLO->iter, m.part_id, c, out, (size_t)O * T, st);

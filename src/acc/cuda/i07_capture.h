@@ -16,6 +16,7 @@ class Capture
 {
     std::string prefix;
 public:
+    Capture() = default;
     Capture(bool eligible, long particle, int iteration, int half, bool fine = false)
     {
         static const char *coarse_dir = std::getenv("RELION_I07_CAPTURE_DIR");

@@ -15,4 +15,12 @@ For iteration reduction, start with [[D0]] and see [[02-Roadmap#Next research �
 - [[I60]] — completed: log the actual coarse and fine Fourier windows per iteration and optics group. [[EXP-I60-FOURIER-BOX-LOG]] verifies serial CPU/CUDA, mixed optics and all 21 MPI beta-gal updates.
 - [[I61]] — separate backlog item: an inherited CUDA abort with zero oversampling on the small likelihood fixture.
 
+### Multi-body ribosome refinement
+
+Start with [[I62|a frozen ribosome fixture]] and [[I63|a v11 stage and dispatch census]]. The numbers in [[03-Results]] for consensus refinement are not a multi-body baseline. The source reviewed is `relion-opt-v11` (`3701edcc`), except for the separate I60 logging branch and H5 donor explicitly named in their issues.
+
+- **Already eligible; qualify rather than re-port:** [[I64|BB7/BP8]] and [[I65|FD3 and related fine-path policies]]. [[I70|I60 logging]] needs a multi-body regression test; [[I71|thread and split crossover]] needs its own measured settings.
+- **Needs body-aware work:** [[I66|BB1/H5 for body priors]], [[I67|I49-S2 reference preparation]], [[I68|H7-S10 scoring-input residency]] and [[I69|H14 raw-image reuse]]. [[I74|A2 batching]] and [[I76|I59 accuracy overlap]] keep current fallbacks unless the census justifies revisiting them.
+- **New subtraction work:** [[I72|CUDA ordered subtraction]], [[I73|exact within-particle slice reuse]] and [[I75|omit GPU uploads of host-only overlap variants]]. The issues preserve the stock in-place target-body order and `pointer_body_overlap` semantics; none has been benchmarked.
+
 ![[Issues.base]]

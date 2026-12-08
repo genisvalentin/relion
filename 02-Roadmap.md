@@ -20,6 +20,10 @@ Prioritize changes that remove a measured cost. Integrate with stage-level check
 
 v10 passed strict final-map transfer on [[EXP-H7-INT13-TRPV5|TRPV5-50K]] and [[EXP-H7-INT13-RIB|RIB-30K]]. Repeat the relevant transfer checks when the 10× candidate is settled. The speed target is for beta-gal; report transfer separately. Tag the next release only after qualification and an explicit release decision ([[06-Releases]]).
 
+## Multi-body ribosome refinement
+
+Freeze a split-half ribosome fixture with real body overlap, then measure the v11 critical path. Qualify shared scoring kernels in parallel once the fixture exists; use the census to decide between ordered CUDA subtraction, exact reuse, and setup/transfer reductions. Preserve per-body masked FSC and the existing body-update order. Track this separately from the beta-gal 10× goal; see [[04-Backlog#Multi-body ribosome refinement]].
+
 ## Tracking and review
 
 Use [[04-Backlog]] and the owning issue notes for priorities within a theme, assignments, prerequisites and work packages. Use [[03-Results]] for evidence and [[07-Handoff-10x]] for session context. Review this roadmap at integration or release milestones, or when new evidence changes the order of the initiatives.

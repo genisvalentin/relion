@@ -14,7 +14,7 @@ provenance: "measured"
 paired_n: 3
 wall_delta_pct: -0.90
 source_shas: ["3701edccc2592562e76692584e1d1fb82933dc52", "188268102e45f6148724f326f46ec271522dd186", "c9ba5551c0455c9bfc77c78644af31d5f2ad9de4"]
-artifact_paths: ["runs/H5/order7/host.py", "runs/H5/order7/red/C1-7-check.txt", "runs/H5/order7/host-r1/summary.json", "runs/H5/order7/host-r1/inputs.json", "runs/H5/order7/build.sh", "builds/H5Order7/source.sha", "builds/H5Order7/executables.sha256", "runs/H5/order7/check-small.sh", "runs/H5/order7/mpi-r1/high-order-parity.json", "runs/H5/order7/mpi-r1/fsc.log", "runs/H5/order7/check-repeat.sh", "runs/H5/order7/mpi-repeat-r1/pose.json", "runs/H5/order7/l3.sh", "runs/H5/order7/report.py", "runs/H5/order7/l3-r1/summary.json", "runs/H5/order7/l3-r1/check/engagement.txt", "runs/H5/order7/l3-r1/gate-pinned.txt", "runs/H5/order7/l3-r1/reports", "runs/H5/order7/l3-r1/deleted.tsv"]
+artifact_paths: ["runs/H5/order7/host.py", "runs/H5/order7/red/C1-7-check.txt", "runs/H5/order7/host-r1/summary.json", "runs/H5/order7/host-r1/inputs.json", "runs/H5/order7/build.sh", "builds/H5Order7/source.sha", "builds/H5Order7/executables.sha256", "runs/H5/order7/check-small.sh", "runs/H5/order7/mpi-r1/high-order-parity.json", "runs/H5/order7/mpi-r1/fsc.log", "runs/H5/order7/check-repeat.sh", "runs/H5/order7/mpi-repeat-r1/pose.json", "runs/H5/order7/l3.sh", "runs/H5/order7/report.py", "runs/H5/order7/l3-r1/summary.json", "runs/H5/order7/l3-r1/check/engagement.txt", "runs/H5/order7/l3-r1/gate-pinned.txt", "runs/H5/order7/l3-r1/reports", "runs/H5/order7/l3-r1/deleted.tsv", "runs/H5/order7/probe-breadth.py", "runs/H5/order7/breadth-r1/inputs.json", "runs/H5/order7/breadth-r1/summary.json"]
 ---
 
 # H5 at coarse order 7
@@ -51,3 +51,16 @@ The j8 paired median wall change is −0.90%, within the 1.0 s flat repeat range
 Per-iteration reports for all 12 arms and FSC curves are under `runs/H5/order7/l3-r1/reports`; the joined pass has no printed expectation timer and is excluded from the E-step column. The report generator initially failed on an optional `angular_step` field; it was corrected to use actual sampling records and regenerated from the preserved runs without rerunning refinements.
 
 ![[h5-order7-fsc.svg]]
+
+## Prior-width follow-up
+
+`runs/H5/order7/probe-breadth.py` reuses the same real selector source from `c9ba5551` on 96 fixed centres per case. It varies only the angular prior width: one coarse step, and effective BB1 caps at 90%, 99%, and 101% of the existing π/8 H5 limit. Exact ordered selection passed against the same-call full scan in all 16 cases; the 101% cases never entered H5. The timings are warmed, on AC, three alternating flat/tree pairs on performance core 4, and exclude tree construction. Some nominally non-engaging timing deltas were large (D2 order 7 had −10.7% median with neither arm taking H5); do not declare a regression or benefit of that size from a marginal screen cell. See `runs/H5/order7/breadth-r1/{inputs.json,summary.json}` and its individual process logs.
+
+| Symmetry | Coarse order | One-step median H5 vs flat | Median at 90% cap | Median at 99% cap | Leaf block fraction visited at 90% |
+|---|---:|---:|---:|---:|---:|
+| C1 | 7 | −53.9% | −9.8% | +1.3% | 10.68% |
+| D2 | 7 | −3.7% | +3.0% | −2.9% | 42.30% |
+| C1 | 8 | −75.0% | −6.1% | −3.6% | 6.96% |
+| D2 | 8 | −21.1% | −4.9% | −10.9% | 28.10% |
+
+The guard is on the angular prior/window geometry **before scoring**. A broad posterior inside a tight cap cannot enlarge H5's traversal. H5 can do more work for a wider prior even before it hits the cap fallback; the margin shrinks as a bigger fraction of the tree survives. Near-cap differences at order 7 are not robust enough to choose a runtime policy. At order 8 a real narrow-prior win is established, not a guarantee for every workload or machine. Decision: keep the existing narrow order-8+ candidate, keep the order-7 trial branch unpromoted, and don't add a per-pass timer to select these marginal cases.

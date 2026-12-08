@@ -80,7 +80,7 @@ Mean wall t30 130.5 s, tn 130.0 s (−0.4%, within spread).
 - **Broad posteriors (the user's first case): confirmed.** Errors of ~0.005 nats move many significance-edge entries, but those carry ~1e-6 of the mass; no pose changes on RE2, ≈ 10 of 50,000 on TRPV5 iteration 2, maps within 2e-5 in FSC.
 - **Sharp posteriors (second case): mostly, not always.** For 99.6–99.8% of particles the edge is far from any error. For the rest a second region sits within ~0.05 nats of the coarse 0.999-mass edge, and the error decides whether it is fine-sampled. These flips are deterministic and mostly lose likelihood, so L2 parity fails.
 - **The payoff is small.** Rescoring costs nothing measurable where posteriors are sharp (G3, RG3, BG L3) and ~6% of GPU kernel time (≈ 3% of wall) in the broadest global iteration measured (TRPV5 iteration 2), where the window overflows and forces whole-slice rescoring plus the FP32 fallback. Estimated ceiling ≈ 1–1.5% of a TRPV5 run.
-- The FP32 near-minimum rescoring of [[A2]] is not needed for decisions (errors ≤ 2e-3 nats, no set changes) but also costs about nothing.
+- FP32 expanded scores without near-minimum direct rescoring had maximum errors ≤ 2e-3 nats here. The significant set was unchanged except for one RE2 particle (see the census). This is not evidence that FP32 likelihood rescoring is redundant; the separate norm and cross-term arithmetic can lose relative accuracy near the minimum even without TF32. The campaign did not establish a speed benefit from removing the FP32 guard.
 
 ## Decision
 

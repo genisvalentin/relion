@@ -17,7 +17,7 @@ For iteration reduction, start with [[D0]] and see [[02-Roadmap#Next research â€
 
 ### Haswell/P100: unchanged iteration time despite lower GEMM utilization
 
-Start with [[I81|native phase and rank attribution]] and the user report/source review in [[EXP-I81-P100-HOST]]. CPU options are [[I82|ordered sparse/SIMD fine-job setup]] and [[I85|reuse of inverse-noise grids]]; GPU options are [[I84|generate CTF directly on device]] and [[I83|keep the coarse-to-fine job handoff on device]]. Promote only the cuts supported by matched global/local measurements; keep GEMM defaults, rescoring and the sampling policy unchanged during attribution. [[C1]] owns portability, not these optimizations.
+Start locally with [[I85|reuse of inverse-noise grids]], then [[I82|ordered sparse/SIMD fine-job setup]] if the local census shows material list work. [[I81|Production-only handoff]] does not require dedicated cluster profiling: the target is a normal 600 px, ~500k-particle ribosome refinement on a qualified native candidate, with timing and engagement in the usual log. Defer the larger [[I84|device CTF]] and [[I83|device coarse-to-fine handoff]] changes until the evidence justifies them. Keep GEMM settings, rescoring, sampling and layout fixed; [[EXP-I81-P100-HOST]] is the source review, not a performance result. [[C1]] owns portability.
 
 ### Multi-body ribosome refinement
 

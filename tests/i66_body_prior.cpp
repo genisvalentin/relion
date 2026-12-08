@@ -24,6 +24,7 @@ int main(int argc, char **argv)
 			HealpixSampling s;
 			s.clear();
 			s.fn_sym = sym;
+			s.fn_sym_relax = "";   // clear() sets "C1", which turns on symmetry relaxation (stock-only path)
 			s.healpix_order = order;
 			s.psi_step = -1.;
 			s.offset_range = 2.;

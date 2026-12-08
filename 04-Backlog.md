@@ -15,6 +15,10 @@ For iteration reduction, start with [[D0]] and see [[02-Roadmap#Next research �
 - [[I60]] — completed: log the actual coarse and fine Fourier windows per iteration and optics group. [[EXP-I60-FOURIER-BOX-LOG]] verifies serial CPU/CUDA, mixed optics and all 21 MPI beta-gal updates.
 - [[I61]] — separate backlog item: an inherited CUDA abort with zero oversampling on the small likelihood fixture.
 
+### Haswell/P100: unchanged iteration time despite lower GEMM utilization
+
+Start with [[I81|native phase and rank attribution]] and the user report/source review in [[EXP-I81-P100-HOST]]. CPU options are [[I82|ordered sparse/SIMD fine-job setup]] and [[I85|reuse of inverse-noise grids]]; GPU options are [[I84|generate CTF directly on device]] and [[I83|keep the coarse-to-fine job handoff on device]]. Promote only the cuts supported by matched global/local measurements; keep GEMM defaults, rescoring and the sampling policy unchanged during attribution. [[C1]] owns portability, not these optimizations.
+
 ### Multi-body ribosome refinement
 
 The accepted [[FIX-RIB-MB6K|6k three-body ribosome fixture]] and two native baseline repeats are in [[I62]] and [[EXP-I62-BASELINE-288]]. The [[I63|stage and dispatch census]] is complete ([[EXP-I63-MB-CENSUS]]); the numbers in [[03-Results]] for consensus refinement are not a multi-body baseline. The I62 timing receipts used CPU fallback reconstructions ([[I79]]). The source reviewed is `relion-opt-v11` (`3701edcc`), except for the separate I60 logging branch and H5 donor explicitly named in their issues.

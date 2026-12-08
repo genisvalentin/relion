@@ -24,6 +24,7 @@
  *      Author: scheres
  */
 
+#include "src/i63_census.h"
 #include "src/i49_timer.h"
 #include "src/backprojector.h"
 #include "src/h13_host.h"
@@ -1510,6 +1511,7 @@ void BackProjector::reconstruct(MultidimArray<RFLOAT> &vol_out,
 			bool served;
 			// mode 1 writes straight into vol_out (its allocation is reused when the size is unchanged)
 			{ I49_SCOPE("rc: GPU chain (I49)"); served = i49::reconstructGpu(data, weight, tau2, rp, i49_check ? vol_gpu : vol_out, &gpu_ms); }
+			if (served) I63_COUNT(C_I49_RECON_GPU, 1); else I63_COUNT(C_I49_RECON_CPU, 1);
 			if (served)
 			{
 				if (!i49_check)
@@ -2439,6 +2441,7 @@ void BackProjector::applyPointGroupSymmetry(int threads)
 #endif
 
 	int rmax2 = ROUND(r_max * padding_factor) * ROUND(r_max * padding_factor);
+	if (SL.SymsNo() == 0) I63_COUNT(C_I49_SYMM_NONE, 1);   // I63: no symmetry operators: neither the GPU nor the host loop runs
 #ifdef _CUDA_ENABLED
 	// I49-S3: device symmetrisation, bitwise identical to the loop below (RELION_I49_SYMM=0 keeps the host loop)
 	static thread_local bool i49_symm_busy = false;   // re-entry from check mode runs the host loop

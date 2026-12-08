@@ -11,6 +11,7 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include "src/i63_census.h"
 
 namespace i49t {
 struct Registry {
@@ -38,8 +39,14 @@ struct Registry {
 inline Registry &reg() { static Registry r; return r; }
 struct Scope {
 	const char *name; bool on; std::chrono::steady_clock::time_point t0;
-	explicit Scope(const char *n) : name(n), on(reg().enabled) { if (on) t0 = std::chrono::steady_clock::now(); }
-	~Scope() { if (on) reg().add(name, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count()); }
+	explicit Scope(const char *n) : name(n), on(reg().enabled || i63::enabled()) { if (on) t0 = std::chrono::steady_clock::now(); }
+	~Scope()
+	{
+		if (!on) return;
+		const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+		if (reg().enabled) reg().add(name, s);
+		i63::phase_add(name, s);   // I63: per iteration and body tag (no-op unless RELION_I63_CENSUS=1)
+	}
 };
 } // namespace i49t
 

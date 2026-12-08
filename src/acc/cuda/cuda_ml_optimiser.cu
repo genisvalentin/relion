@@ -1,4 +1,5 @@
 #undef ALTCPU
+#include "src/i63_census.h"
 #include <sys/time.h>
 #include <stdio.h>
 #include <time.h>
@@ -119,6 +120,8 @@ void MlDeviceBundle::setupFixedSizedObjects()
 
 	for (int imodel = 0; imodel < nr_proj; imodel++)
 	{
+		// I63: per PPref entry (>= nr_bodies: overlap variant read only by the host subtraction)
+		I63_PHASE("E: projector setMdlDim + initMdl (upload)", imodel);
 		projectors[imodel].setMdlDim(
 				baseMLO->mymodel.PPref[imodel].data.xdim,
 				baseMLO->mymodel.PPref[imodel].data.ydim,
@@ -129,7 +132,17 @@ void MlDeviceBundle::setupFixedSizedObjects()
 				baseMLO->mymodel.PPref[imodel].padding_factor);
 
 		projectors[imodel].initMdl(baseMLO->mymodel.PPref[imodel].data.data);
-
+		if (i63::enabled())
+		{
+			// device bytes: two float component arrays + the interleaved float2 array (K1, default) = 16 B per voxel
+			const unsigned long long vox = (unsigned long long) baseMLO->mymodel.PPref[imodel].data.xdim *
+					baseMLO->mymodel.PPref[imodel].data.ydim * std::max(1L, (long) baseMLO->mymodel.PPref[imodel].data.zdim);
+			I63_COUNT_B(C_PROJ_VOXELS, imodel, vox);
+			// same predicate as AccProjector::initMdl (K1 interleaved float2 copy unless RELION_D2C_IMPL=0 / RELION_D2C_TEX2=0)
+			static const bool i63_cplx = [] { const char *e = getenv("RELION_D2C_IMPL"), *t = getenv("RELION_D2C_TEX2");
+				return !(e && *e && atoi(e) == 0) && !(t && *t && atoi(t) == 0); }() && sizeof(XFLOAT) == 4;
+			I63_COUNT_B(C_PROJ_UPLOAD_BYTES, imodel, vox * (i63_cplx ? 16ull : 8ull));
+		}
 	}
 
 	for (int imodel = 0; imodel < nr_bproj; imodel++)
@@ -144,6 +157,8 @@ void MlDeviceBundle::setupFixedSizedObjects()
 				baseMLO->wsum_model.BPref[imodel].padding_factor);
 
 		backprojectors[imodel].initMdl();
+		I63_COUNT_B(C_BPROJ_BYTES, imodel, (unsigned long long) baseMLO->wsum_model.BPref[imodel].data.xdim *
+				baseMLO->wsum_model.BPref[imodel].data.ydim * std::max(1L, (long) baseMLO->wsum_model.BPref[imodel].data.zdim) * 3ull * sizeof(XFLOAT));
 	}
 
 	/*======================================================

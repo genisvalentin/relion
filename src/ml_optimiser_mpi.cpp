@@ -17,6 +17,7 @@
  * source code. Additional authorship citations may be added, but existing
  * author citations must be preserved.
  ***************************************************************************/
+#include "src/i63_census.h"
 #include "src/acc/acc_stage_timer.h"
 #include "src/i49_timer.h"
 #include "src/i49_writer.h"
@@ -1167,7 +1168,8 @@ static void h11SleepyRecv(void *buf, int count, MPI_Datatype type, int source, i
 	if (rc != MPI_SUCCESS)
 		REPORT_ERROR("H11: MPI_Irecv failed");
 	int done = 0;
-	for (int k = 0; ; k++)
+	int k = 0;
+	for (k = 0; ; k++)
 	{
 		MPI_Test(&rq, &done, &status);
 		if (done)
@@ -1175,12 +1177,29 @@ static void h11SleepyRecv(void *buf, int count, MPI_Datatype type, int source, i
 		if (k >= 32)
 			usleep(100);
 	}
+	I63_COUNT(C_H11_RECV, 1);
+	I63_COUNT(C_H11_SLEEPS, k > 32 ? k - 32 : 0);
 }
 
 static void h10PassTurn(int dst)
 {
 	int tok = 1;
 	MPI_Send(&tok, 1, MPI_INT, dst, MPITAG_H10_TURN, MPI_COMM_WORLD);
+}
+
+// I63 (RELION_I63_CENSUS=1): host RSS/peak and, on GPU followers, device free/total at a named point
+static void i63MemNote(const char *where, bool gpu)
+{
+	if (!i63::enabled()) return;
+	long long f = -1, t = -1;
+#ifdef _CUDA_ENABLED
+	if (gpu)
+	{
+		size_t ff = 0, tt = 0;
+		if (cudaMemGetInfo(&ff, &tt) == cudaSuccess) { f = (long long) ff; t = (long long) tt; }
+	}
+#endif
+	i63::mem_note(where, f, t);
 }
 
 void MlOptimiserMpi::expectation()
@@ -1294,6 +1313,7 @@ void MlOptimiserMpi::expectation()
 			if (node->rank == 1) i59_defer = i59SamplingUpdateNeedsAccuracy() ? 0 : 1;
 			node->relion_MPI_Bcast(&i59_defer, 1, MPI_INT, 1, MPI_COMM_WORLD);
 		}
+		i63::note("i59\tdefer=%d\taccasync=%d", i59_defer, i59_accasync);
 		if (i59_defer)
 		{
 			i59_acc_check = (i59_accasync == 2) ? 1 : 0;
@@ -1346,6 +1366,18 @@ void MlOptimiserMpi::expectation()
 	if (mymodel.nr_bodies > 1)
 		for (int ibody=0; ibody < mymodel.nr_bodies; ibody++)
 			node->relion_MPI_Bcast(&mymodel.keep_fixed_bodies[ibody], 1, MPI_INT, first_follower, MPI_COMM_WORLD);
+	if (i63::enabled())
+	{
+		for (int ibody = 0; ibody < mymodel.nr_bodies; ibody++)
+			i63::note("body_state\tbody=%d\tfixed=%d\tsigma_tilt=%g\tsigma_psi=%g\tsigma_offset=%g", ibody,
+			          mymodel.nr_bodies > 1 ? mymodel.keep_fixed_bodies[ibody] : 0,
+			          mymodel.nr_bodies > 1 ? mymodel.sigma_tilt_bodies[ibody] : 0., mymodel.nr_bodies > 1 ? mymodel.sigma_psi_bodies[ibody] : 0.,
+			          mymodel.nr_bodies > 1 ? mymodel.sigma_offset_bodies[ibody] : 0.);
+		i63::note("estep\tcurrent_size=%d\thealpix_order=%d\tpsi_step=%g\toffset_step=%g\toffset_range=%g\th10_turns_this_iter=%d\th10_prev=%d\th10_next=%d\thas_converged=%d\th13_host_threads=%d",
+		          mymodel.current_size, sampling.healpix_order, sampling.psi_step, sampling.offset_step, sampling.offset_range,
+		          h10TurnsThisIter, h10TurnPrev, h10TurnNext, (int) has_converged, h13HostThreads());
+		i63MemNote("E-step start", do_gpu && !node->isLeader());
+	}
 
 	// Feb15,2016 - Shaoda - copy the following variables to the leader
 	if ( (do_helical_refine) && (!(helical_sigma_distance < 0.)) )
@@ -1432,6 +1464,8 @@ void MlOptimiserMpi::expectation()
 			}
 		}
 		h14::imageCacheReserve(sizes, gpuDeviceShares.empty() ? 1 : gpuDeviceShares[0], node->rank);
+		i63::note("h14_imgcache\tactive=%d\tpreread=%d\tnr_bodies=%d\tgpus=%d", (int) h14::imageCache().active(), (int) do_preread_images,
+		          mymodel.nr_bodies, (int) gpuDevices.size());
 	}
 	else if (do_gpu && !node->isLeader() && h14::imageCache().active())
 	{
@@ -1532,6 +1566,9 @@ void MlOptimiserMpi::expectation()
 			printf("INFO: Free memory for Custom Allocator of device bundle %d of rank %d is %d MB\n", i, node->rank, (int) ( ((float)allocationSize)/1000000.0 ) );
 #endif
 			allocationSizes.push_back(allocationSize);
+			i63::note("pool\tbundle=%d\tthreads_on_device=%u\tfree_share_MiB=%.0f\trequired_free_MiB=%.0f\tpool_MiB=%.0f\tppref_entries=%d\tbpref_entries=%d",
+			          i, threadcountOnDevice[i], free / 1048576., required_free / 1048576., allocationSize / 1048576.,
+			          (int) mymodel.PPref.size(), (int) wsum_model.BPref.size());
 		}
 	}
 
@@ -1543,6 +1580,7 @@ void MlOptimiserMpi::expectation()
 		for (int i = 0; i < accDataBundles.size(); i ++)
 			((MlDeviceBundle*)accDataBundles[i])->setupTunableSizedObjects(allocationSizes[i]);
 	}
+	i63MemNote("after pool set-up", do_gpu && !node->isLeader());
 #ifdef _CUDA_ENABLED
 	// H8-S3 diagnostic (RELION_H8_MEMPROBE=1): device memory left outside the pools once every follower has set up
 	// (compare with free memory at teardown: the difference is what the worker threads used outside the pool).
@@ -2008,6 +2046,7 @@ void MlOptimiserMpi::expectation()
 #if defined _CUDA_ENABLED || defined _HIP_ENABLED
 			if (do_gpu)
 			{
+				i63MemNote("before E-step teardown", true);
 				for (int i = 0; i < accDataBundles.size(); i ++)
 				{
 #ifdef TIMING
@@ -2727,9 +2766,13 @@ void MlOptimiserMpi::maximization()
 	// First reconstruct all classes in parallel
 	for (int ibody = 0; ibody < mymodel.nr_bodies; ibody++)
 	{
+		i63::BodyTag _i63_body(ibody);   // I63: reconstruct/BP phases below carry this body
 
 		if (mymodel.nr_bodies > 1 && mymodel.keep_fixed_bodies[ibody] > 0)
+		{
+			I63_COUNT(C_MSTEP_BODY_FIXED, 1);
 			continue;
+		}
 
 		for (int iclass = 0; iclass < mymodel.nr_classes; iclass++)
 		{
@@ -3557,9 +3600,13 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 
 	for (int ibody = 0; ibody< mymodel.nr_bodies; ibody++ )
 	{
+		i63::BodyTag _i63_body(ibody);   // I63
 
 		if (mymodel.nr_bodies > 1 && mymodel.keep_fixed_bodies[ibody] > 0)
+		{
+			I63_COUNT(C_MSTEP_BODY_FIXED, 1);
 			continue;
+		}
 
 		int reconstruct_rank1 = 2 * (ibody % ( (node->size - 1)/2 ) ) + 1;
 		int reconstruct_rank2 = 2 * (ibody % ( (node->size - 1)/2 ) ) + 2;
@@ -4295,6 +4342,7 @@ void MlOptimiserMpi::iterate()
 
 	for (iter = iter + 1; iter <= nr_iter; iter++)
     {
+		i63::set_iter(iter);   // I63: everything until the next iteration is attributed to this one
 #ifdef TIMING
 		timer.tic(TIMING_EXP);
 #endif
@@ -4537,7 +4585,9 @@ void MlOptimiserMpi::iterate()
 		timer.tic(TIMING_MAX);
 #endif
 
+		i63MemNote("before maximization", do_gpu && !node->isLeader());
 		{ I49_SCOPE("it: maximization()"); maximization(); }
+		i63MemNote("after maximization", do_gpu && !node->isLeader());
 
 		// Make sure all nodes have the same resolution, set the data_vs_prior array from half1 also for half2
 		// Because there is an if-statement on ave_Pmax to set the image size, also make sure this one is the same for both halves

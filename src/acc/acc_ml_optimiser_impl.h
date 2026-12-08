@@ -457,6 +457,13 @@ void getFourierTransformsAndCtfs(long int part_id,
         }
         else if (hc.active())
             hc.other++;
+        if (i63::enabled())
+        {
+            if (!hc.active()) I63_COUNT(C_H14_IMG_INACTIVE, 1);
+            else if (h14src != NULL) I63_COUNT(C_H14_IMG_HIT, 1);
+            else if (h14fill != NULL) I63_COUNT(C_H14_IMG_FILL, 1);
+            else I63_COUNT(C_H14_IMG_OTHER, 1);
+        }
     }
 #endif
 
@@ -753,6 +760,11 @@ void getFourierTransformsAndCtfs(long int part_id,
                 s10pd->cy = (int) current_size_y;
                 s10pd->cx = (int) current_size_x;
                 s10pd->hostValid = !h7s10::skipHost();
+            }
+            if (img_id == 0)
+            {
+                if (s10pd != NULL) I63_COUNT(C_H7S10_ON, 1);
+                else I63_COUNT(C_H7S10_OFF, 1);
             }
 #endif
             AccUtilities::normalizeAndTransformImage<MlClass>(	 d_img,		// input  acc-side  Array
@@ -1192,6 +1204,9 @@ void getFourierTransformsAndCtfs(long int part_id,
 		// If we're doing multibody refinement, now subtract projections of the other bodies from both the masked and the unmasked particle
 		if (baseMLO->mymodel.nr_bodies > 1)
 		{
+			// I63: sub-stage scopes (projection / shift+sum / CTF / unmasked / mask FFT pair / final) and counters
+			delete _fts; _fts = new acc_stage_timer::Scope(acc_stage_timer::SUB_PROJ);
+			I63_COUNT(C_SUB_TARGET_IMG, 1);
 			MultidimArray<Complex> Fsum_obody;
 			Fsum_obody.initZeros(Fimg);
 
@@ -1229,7 +1244,17 @@ void getFourierTransformsAndCtfs(long int part_id,
 					FTo.initZeros(Fimg);
 					// The following line gets the correct pointer to account for overlap in the bodies
 					int oobody = DIRECT_A2D_ELEM(baseMLO->mymodel.pointer_body_overlap, ibody, obody);
+					if (i63::enabled())
+					{
+						double i63A[9];
+						for (int i63r = 0; i63r < 3; i63r++)
+							for (int i63c = 0; i63c < 3; i63c++)
+								i63A[3 * i63r + i63c] = (double) MAT_ELEM(Abody, i63r, i63c);
+						i63::sub_request(oobody, obody, baseMLO->mymodel.nr_bodies, baseMLO->mymodel.keep_fixed_bodies[obody] > 0,
+								XSIZE(FTo), YSIZE(FTo), ZSIZE(FTo), i63A);
+					}
 					baseMLO->mymodel.PPref[oobody].get2DFourierTransform(FTo, Abody);
+					delete _fts; _fts = new acc_stage_timer::Scope(acc_stage_timer::SUB_SHIFT);
 
 					/********************************************************************************
 					 * Currently CPU-memory for projectors is not deallocated when doing multibody
@@ -1265,12 +1290,14 @@ void getFourierTransformsAndCtfs(long int part_id,
 
 					// Sum the Fourier transforms of all the obodies
 					Fsum_obody += Faux;
+					delete _fts; _fts = new acc_stage_timer::Scope(acc_stage_timer::SUB_PROJ);
 
 				} // end if obody != ibody
 			} // end for obody
 
 			// Now that we have all the summed projections of the obodies, apply CTF, masks etc
 			// Apply the CTF to this reference projection
+			delete _fts; _fts = new acc_stage_timer::Scope(acc_stage_timer::SUB_CTF);
 			if (baseMLO->do_ctf_correction)
 			{
 				FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(Fsum_obody)
@@ -1287,10 +1314,15 @@ void getFourierTransformsAndCtfs(long int part_id,
 			// Subtract the other-body FT from the current image FT
 			// First the unmasked one, which will be used for reconstruction
 			// Only do this if the flag below is true. Otherwise, use the original particles for reconstruction
+			delete _fts; _fts = new acc_stage_timer::Scope(acc_stage_timer::SUB_UNMASK);
 			if (baseMLO->do_reconstruct_subtracted_bodies)
+			{
+				I63_COUNT(C_SUB_UNMASKED, 1);
 				op.Fimg_nomask.at(img_id) -= Fsum_obody;
+			}
 
 			// For the masked one, have to mask outside the circular mask to prevent negative values outside the mask in the subtracted image!
+			delete _fts; _fts = new acc_stage_timer::Scope(acc_stage_timer::SUB_MASKFFT);
 			CenterFFTbySign(Fsum_obody);
 			windowFourierTransform(Fsum_obody, Faux, baseMLO->image_full_size[optics_group]);
 			accMLO->transformer.inverseFourierTransform(Faux, img());
@@ -1301,8 +1333,11 @@ void getFourierTransformsAndCtfs(long int part_id,
 			accMLO->transformer.FourierTransform(img(), Faux);
 			windowFourierTransform(Faux, Fsum_obody, baseMLO->image_current_size[optics_group]);
 			CenterFFTbySign(Fsum_obody);
+			I63_COUNT(C_SUB_MASKFFT, 1);
+			I63_COUNT(C_SUB_MASKFFT_PIX, NZYXSIZE(img()));
 
 			// Subtract the other-body FT from the masked exp_Fimgs
+			delete _fts; _fts = new acc_stage_timer::Scope(acc_stage_timer::SUB_FINAL);
 			op.Fimg.at(img_id) -= Fsum_obody;
 
 			// 23jul17: NEW: as we haven't applied the (nonROUNDED!!)  my_refined_ibody_offset yet, do this now in the FourierTransform
@@ -1314,6 +1349,7 @@ void getFourierTransformsAndCtfs(long int part_id,
 			shiftImageInFourierTransform(Faux, op.Fimg_nomask.at(img_id), (RFLOAT)baseMLO->image_full_size[optics_group],
 					XX(my_refined_ibody_offset), YY(my_refined_ibody_offset),
                     (accMLO->shiftsIs3D) ? ZZ(my_refined_ibody_offset) : 0);
+			delete _fts; _fts = new acc_stage_timer::Scope(acc_stage_timer::FT_REST);
 		} // end if mymodel.nr_bodies > 1
 
 
@@ -2028,6 +2064,12 @@ void getAllSquaredDifferencesFine(
 		static const int fd3_chunk_env = [] { const char *e = std::getenv("RELION_H13_FD3_CHUNK"); return (e && *e) ? atoi(e) : 16; }();
 		const bool use_fd3 = use_fd1 && fd3_mode != 0;
 		const int fd3_chunk = use_fd3 ? (fd3_chunk_env > 16 ? 32 : 16) : 0;
+		if (i63::enabled())
+		{
+			if (use_fd1) I63_COUNT(C_FD1, 1); else I63_COUNT(C_FD_OFF, 1);
+			if (use_shiftlist) I63_COUNT(C_FD1_SHIFTLIST, 1);
+			if (use_fd3) I63_COUNT(C_FD3, 1);
+		}
 		const size_t n_cls = (size_t)(sp.iclass_max - sp.iclass_min + 1);
 		std::vector< AccPtr<size_t> > fd3_ref_origin(use_fd3 && fd3_mode == 2 ? n_cls : 0, ptrFactory.make<size_t>());
 		std::vector< AccPtr<size_t> > fd3_ref_extent(use_fd3 && fd3_mode == 2 ? n_cls : 0, ptrFactory.make<size_t>());
@@ -3950,6 +3992,7 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 			h14::ShellMap *h14sm = (h14::wdiffMode() != 0) ?
 					h14::shellMap(accMLO->h14shells, optics_group, MULTIDIM_ARRAY(baseMLO->Mresol_fine[optics_group]),
 							(size_t) MULTIDIM_SIZE(baseMLO->Mresol_fine[optics_group]), image_size, ptrFactory) : NULL;
+			if (h14sm != NULL) I63_COUNT(C_H14_WDIFF_ON, 1); else I63_COUNT(C_H14_WDIFF_OFF, 1);
 			if (h14sm != NULL && h14::wdiffMode() != 2)
 				wdiff2s.accAlloc();
 			else
@@ -4606,6 +4649,8 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
                 {
                     if (bb3_sparse)
                     {
+                        I63_COUNT(C_BB3_TOUCHED, bb3_touched[n].size());
+                        I63_COUNT(C_BB3_DENSE, bb3_ndir);
                         for (long k : bb3_touched[n])
                             DIRECT_MULTIDIM_ELEM(baseMLO->wsum_model.pdf_direction[n], k) += bb3_val[n][k];
                     }
@@ -4696,10 +4741,14 @@ void accDoExpectationOneParticle(MlClass *myInstance, unsigned long part_id_sort
 			sp.iclass_min = sp.iclass_max = baseMLO->exp_random_class_some_particles[idx];
 		}
 	}
+    // I63 census (RELION_I63_CENSUS=1): optics-group tag and per-particle other-body request list
+    i63::OgTag _i63_og(i63::enabled() ? baseMLO->mydata.getOpticsGroup(part_id) : 0);
+    i63::sub_reset();
     // Loop over all bodies of the multi-body refinement
     // Basically, subsequently align and store weighted sums for each body
     for (int ibody = 0; ibody < baseMLO->mymodel.nr_bodies; ibody++)
     {
+    	i63::BodyTag _i63_body(ibody);   // I63: stages and counters below are attributed to this body
 
     	OptimisationParamters op(sp.nr_images, part_id, baseMLO->mydata.is_tomo);
 		if (baseMLO->mydata.is_3D)
@@ -4707,7 +4756,12 @@ void accDoExpectationOneParticle(MlClass *myInstance, unsigned long part_id_sort
 
 		// Skip this body if keep_fixed_bodies[ibody] or if it's angular accuracy is worse than 1.5x the sampling rate
     	if ( baseMLO->mymodel.nr_bodies > 1 && baseMLO->mymodel.keep_fixed_bodies[ibody] > 0)
+		{
+			I63_COUNT(C_PART_BODY_FIXED, 1);
 			continue;
+		}
+		I63_COUNT(C_PART_BODY, 1);
+		acc_stage_timer::BodyRange _i63_range(ibody);   // I63: NVTX "body N" when RELION_NVTX_STAGES=1
 
 		// Global exp_metadata array has metadata of all particles. Where does part_id start?
 		for (long int iori = baseMLO->exp_my_first_part_id; iori <= baseMLO->exp_my_last_part_id; iori++)
@@ -4811,6 +4865,9 @@ baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_B);
             if (ipass == 0)
 			{
 				unsigned long weightsPerPart(baseMLO->mymodel.nr_classes * sp.nr_dir * sp.nr_psi * sp.nr_trans * sp.nr_oversampled_rot * sp.nr_oversampled_trans);
+				I63_COUNT(C_COARSE_SAMPLES, weightsPerPart);
+				I63_COUNT(C_COARSE_DIRPSI, (unsigned long) sp.nr_dir * sp.nr_psi);
+				I63_COUNT(C_COARSE_TRANS, sp.nr_trans);
 
 				op.Mweight.resizeNoCp(1,1,1, weightsPerPart);
 
@@ -4866,6 +4923,8 @@ baseMLO->timer.tic(baseMLO->TIMING_ESP_DIFF2_D);
                 //set a maximum possible size for all weights (to be reduced by significance-checks)
                 // SHWS 6Jul2022: assume dataSize of FineProjectionData is the same for all img_id
                 size_t dataSize = FineProjectionData.orientationNumAllClasses*sp.nr_trans*sp.nr_oversampled_trans;
+                I63_COUNT(C_FINE_ORIENT, FineProjectionData.orientationNumAllClasses);
+                I63_COUNT(C_FINE_SAMPLES, dataSize);
 #ifdef _SYCL_ENABLED
 				FinePassWeights.setStreamAccType_all(myInstance->getSyclDevice(), accSYCL);
 				FinePassWeights.ihidden_overs.setAccType(accCPU);

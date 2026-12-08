@@ -31,6 +31,7 @@
         #define RCTOC(timer,label)
 #endif
 
+#include "src/i63_census.h"
 #include <sstream>
 #include "src/i49_timer.h"
 #include "src/i49_writer.h"
@@ -5696,7 +5697,11 @@ void MlOptimiser::solventFlatten()
 
     // If we're doing multibody refinement: don't do solvent flattening anymore. This is already done per body
     if (mymodel.nr_bodies > 1)
+    {
+        static bool i63_noted = false;
+        if (!i63_noted) { i63::note("i49_maskcache\tnot reached: solventFlatten returns before the cache for nr_bodies>1"); i63_noted = true; }
         return;
+    }
 
     // First read solvent mask from disc, or pre-calculate it
     Image<RFLOAT> Isolvent, Isolvent2, Ilowpass;
@@ -9609,6 +9614,7 @@ void MlOptimiser::i59CalculateExpectedAngularErrors(long int my_first_part_id, l
             continue;
         }
 
+        I63_PHASE("acc: estimate per body/class", iclass);   // I63 (RELION_I63_CENSUS=1)
         // Initialise the orientability arrays that will be written out in the model.star file
         // These are for the user's information only: nothing will be actually done with them
 #ifdef DEBUG_CHECKSIZES
@@ -9628,6 +9634,7 @@ void MlOptimiser::i59CalculateExpectedAngularErrors(long int my_first_part_id, l
         std::vector<RFLOAT> acc_rot_p(nr_particles, 0.), acc_trans_p(nr_particles, 0.);
         std::vector<MultidimArray<RFLOAT> > orient_p(nr_particles);
         const bool reuse_class = reuse_nominal && !mydata.is_tomo && mymodel.data_dim == 2 && mymodel.ref_dim == 3;
+        if (reuse_class) I63_COUNT_B(C_ACC_REUSE_ON, iclass, 1); else I63_COUNT_B(C_ACC_REUSE_OFF, iclass, 1);
         const int h1_threads = (getenv("RELION_ACC_SERIAL") != NULL) ? 1 : XMIPP_MAX(1, nr_threads);
         #pragma omp parallel for num_threads(h1_threads) schedule(dynamic, 1)
         for (long int h1_ip = 0; h1_ip < nr_particles; h1_ip++)

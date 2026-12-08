@@ -18,6 +18,7 @@
  * author citations must be preserved.
  ***************************************************************************/
 
+#include "src/i63_census.h"
 #include "src/i49_timer.h"
 #include "src/i49_writer.h"
 #include "src/ml_model.h"
@@ -1469,6 +1470,16 @@ void MlModel::initialiseBodies(FileName fn_masks, FileName fn_root_out, bool als
 			}
 		}
 	}
+	if (i63::enabled())   // I63: which PPref entry each (target, source) subtraction reads
+	{
+		i63::note("bodies	nr_bodies=%d	ppref_entries=%d	norm_body_mask_overlap=%d", nr_bodies, (int) PPref.size(), (int) norm_body_mask_overlap);
+		for (int ibody = 0; ibody < nr_bodies; ibody++)
+			for (int obody = 0; obody < nr_bodies; obody++)
+				if (ibody != obody)
+					i63::note("overlap	target=%d	source=%d	ppref=%d	variant=%d", ibody, obody,
+					          (int) DIRECT_A2D_ELEM(pointer_body_overlap, ibody, obody),
+					          (int) (DIRECT_A2D_ELEM(pointer_body_overlap, ibody, obody) >= nr_bodies));
+	}
 }
 
 
@@ -1537,6 +1548,7 @@ void MlModel::setFourierTransformMaps(bool update_tau2_spectra, int nr_threads, 
 	// These only exist in PPref form, they are not needed for reconstructions, only for subtractions in getFourierTransformsAndCtfs
 	for (int iclass = 0; iclass < PPref.size(); iclass++)
 	{
+		i63::BodyTag _i63_pp(iclass);   // I63: PPref index (>= nr_bodies: overlap variant used only for subtraction)
 
 		MultidimArray<RFLOAT> Irefp;
 		// I49-S2: single-body models hand Iref over directly (no 256^3 copy); computeFourierTransformMap(keep_input)
@@ -1545,6 +1557,7 @@ void MlModel::setFourierTransformMaps(bool update_tau2_spectra, int nr_threads, 
 		const bool use_direct = (nr_bodies == 1 && i49_nocopy);
 		if (nr_bodies > 1)
 		{
+			I63_PHASE("P: body mask x Iref + selfTranslate (host)", iclass);
 			// ibody deals with overlapping bodies here, as iclass can be larger than nr_bodies when bodies overlap,
 			// but there are only nr_bodies Iref; ibody is the number of the original body (max nr_bodies)
 			int ibody = pointer_body_overlap_inv[iclass];

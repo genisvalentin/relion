@@ -1,6 +1,7 @@
 /*
 #undef ALTCPU
 #ifdef _CUDA_ENABLED
+#include "src/i63_census.h"
 #include <cuda_runtime.h>
 #include "src/acc/cuda/cuda_settings.h"
 #include "src/acc/cuda/cuda_kernels/BP.cuh"
@@ -907,6 +908,16 @@ void runBackProjectKernel(
 		}
 		else
 		{
+			if (i63::enabled())   // I63: back-projection calls by path (BP8 and BB7 are counted in their branches)
+			{
+				I63_COUNT(C_BP_CALLS_K2, 1);   // all calls on this path ("bp_calls_total")
+				I63_COUNT(C_BP_ORIENT, imageCount);
+				I63_COUNT(C_BP_TRANS, translation_num);
+#ifdef _CUDA_ENABLED
+				if (!data_is_3D && (accUseOrigBackprojectKernel() || imageCount > ACC_TILED_MAX_ORIENTATIONS || translation_num > ACC_TILED_MAX_TRANSLATIONS))
+					I63_COUNT(C_BP_CALLS_ORIG, 1);
+#endif
+			}
 			if(data_is_3D)
 #ifdef _CUDA_ENABLED
 				if(ctf_premultiplied)
@@ -1081,6 +1092,8 @@ void runBackProjectKernel(
 							if (ny > imageCount) ny = std::max(1ul, imageCount);
 							if (ny < 1) ny = 1;
 							const dim3 nblk(npxb, ny);
+							I63_COUNT(C_BP_CALLS_BP8, 1);
+							I63_COUNT(C_BP_SPLIT, ny);
 							if(ctf_premultiplied)
 								cuda_kernel_backproject3D_bp8<true><<<nblk,BP8_THREADS,0,optStream>>>(
 									d_img_real, d_img_imag, trans_x, trans_y,
@@ -1102,6 +1115,7 @@ void runBackProjectKernel(
 						}
 						else if (bb7 && (BP_TILED_BLOCK_SIZE % 32) == 0)
 						{
+							I63_COUNT(C_BP_CALLS_BB7, 1);
 							if(ctf_premultiplied)
 								cuda_kernel_backproject3D_tiled<true, BP_TILED_BLOCK_SIZE, true><<<grid,BP_TILED_BLOCK_SIZE,smem,optStream>>>(
 									d_img_real, d_img_imag, trans_x, trans_y,
@@ -2096,6 +2110,7 @@ void runDiff2KernelFine(
 					return flag == nullptr || flag[0] == '\0' || flag[0] == '1';
 				}();
 				const XFLOAT seed = (XFLOAT)(op.highres_Xi2_img[img_id] / 2.);
+				if (elide) I63_COUNT(C_FINE_ELIDE, 1); else I63_COUNT(C_FINE_NOELIDE, 1);
 				if (elide)
 					launchFinePre<true>(block_dim, stream, fd3_chunk, eulers, shifted, projector, corr_img,
 						diff2s, (unsigned)image_size, seed, rot_idx, trans_idx, job_idx, job_num);

@@ -12,6 +12,7 @@
 #include <vector>
 #include "src/acc/cuda/i49_recon.h"
 #include "src/i49_timer.h"
+#include "src/i63_census.h"
 
 namespace i49 {
 
@@ -375,6 +376,13 @@ bool reconstructGpu(const MultidimArray<Complex> &data, const MultidimArray<RFLO
 		phase("i49: D2H (map)", st);
 	}
 done:
+	if (!ok && i63::enabled())   // I63: why the GPU chain fell back (the error line above names the failing call)
+	{
+		size_t f63 = 0, t63 = 0;
+		cudaMemGetInfo(&f63, &t63);
+		i63::note("i49_recon_fallback\tN=%d\tplan_N=%d\tneed_MiB=%.0f\tdev_free_MiB=%.0f\tdev_total_MiB=%.0f", N, g_plan.N,
+		          need / 1048576., f63 / 1048576., t63 / 1048576.);
+	}
 	if (d_data) cudaFree(d_data);
 	if (d_w) cudaFree(d_w);
 	if (d_tau2) cudaFree(d_tau2);

@@ -17,6 +17,7 @@
  * source code. Additional authorship citations may be added, but existing
  * author citations must be preserved.
  ***************************************************************************/
+#include "src/i63_census.h"
 #include "src/healpix_sampling.h"
 //#define DEBUG_SAMPLING
 //#define DEBUG_CHECKSIZES
@@ -782,6 +783,19 @@ void HealpixSampling::selectOrientationsWithNonZeroPriorProbability(
 	// testbed H2 fast path: identical arithmetic to the generic loop below (same Matrix1D ops, same dotProduct),
 	// but with precomputed direction/symmetry-mate vectors and no per-direction allocations. Disable with RELION_H2_OFF=1.
 	bool h2_done = false;
+	// I63 (RELION_I63_CENSUS=1): path, grid size and survivors of this call, recorded when the function returns
+	struct I63PriorCensus {
+		const bool &h2; const std::vector<int> &dirs; const std::vector<int> &psis; long ndir;
+		~I63PriorCensus()
+		{
+			if (!i63::enabled()) return;
+			I63_COUNT(C_PRIOR_CALLS, 1);
+			if (h2) I63_COUNT(C_PRIOR_H2, 1); else I63_COUNT(C_PRIOR_STOCK, 1);
+			I63_COUNT(C_PRIOR_NDIR_GRID, ndir);
+			I63_COUNT(C_PRIOR_DIRS, dirs.size());
+			I63_COUNT(C_PRIOR_PSIS, psis.size());
+		}
+	} i63_prior_census{h2_done, pointer_dir_nonzeroprior, pointer_psi_nonzeroprior, (long) rot_angles.size()};
 	static const bool h2_off = (getenv("RELION_H2_OFF") != NULL);
 	if (!h2_off && is_3D && sigma_rot > 0. && sigma_tilt > 0. && !isRelax && !(sigma_tilt_from_ninety > 0.) && !do_bimodal_search_psi)
 	{

@@ -18,6 +18,8 @@
  * author citations must be preserved.
  ***************************************************************************/
 #include "src/healpix_sampling.h"
+#include <atomic>
+#include <cstring>
 //#define DEBUG_SAMPLING
 //#define DEBUG_CHECKSIZES
 //#define DEBUG_HELICAL_ORIENTATIONAL_SEARCH
@@ -766,6 +768,19 @@ std::shared_ptr<const HealpixSampling::DirCache> HealpixSampling::getDirCache()
 	return dir_cache;
 }
 
+// I66: multi-body body passes (sigma_tilt_from_ninety > 0) use the H2/BB1 direction scan for the residual cap and then
+// apply the body (0,90) cap to its survivors with the stock arithmetic. RELION_I66_BODYPRIOR: unset/1 = on, 0 = the
+// stock loop for body passes, 2 = run the stock loop and the fast path for every body call and abort on any difference
+// in direction/psi indices or priors (bitwise). i66_pass: 0 = normal call, 1 = check reference (stock), 2 = check
+// candidate.
+static int i66Mode()
+{
+	static const int m = [] { const char *e = getenv("RELION_I66_BODYPRIOR"); return (e != NULL && *e) ? atoi(e) : 1; }();
+	return m;
+}
+static thread_local int i66_pass = 0;
+static std::atomic<long> i66_n_fast(0), i66_n_stock_fallback(0), i66_n_check_ok(0);
+
 void HealpixSampling::selectOrientationsWithNonZeroPriorProbability(
 		RFLOAT prior_rot, RFLOAT prior_tilt, RFLOAT prior_psi,
 		RFLOAT sigma_rot, RFLOAT sigma_tilt, RFLOAT sigma_psi,
@@ -774,6 +789,36 @@ void HealpixSampling::selectOrientationsWithNonZeroPriorProbability(
 		bool do_bimodal_search_psi,
 		RFLOAT sigma_cutoff, RFLOAT sigma_tilt_from_ninety, RFLOAT sigma_psi_from_zero)
 {
+	const bool i66_body = (sigma_tilt_from_ninety > 0.);
+	if (i66_body && i66Mode() == 2 && i66_pass == 0)
+	{
+		std::vector<int> ref_dir, ref_psi; std::vector<RFLOAT> ref_dir_prior, ref_psi_prior;
+		i66_pass = 1;
+		selectOrientationsWithNonZeroPriorProbability(prior_rot, prior_tilt, prior_psi, sigma_rot, sigma_tilt, sigma_psi,
+				ref_dir, ref_dir_prior, ref_psi, ref_psi_prior, do_bimodal_search_psi, sigma_cutoff, sigma_tilt_from_ninety, sigma_psi_from_zero);
+		i66_pass = 2;
+		selectOrientationsWithNonZeroPriorProbability(prior_rot, prior_tilt, prior_psi, sigma_rot, sigma_tilt, sigma_psi,
+				pointer_dir_nonzeroprior, directions_prior, pointer_psi_nonzeroprior, psi_prior, do_bimodal_search_psi, sigma_cutoff,
+				sigma_tilt_from_ninety, sigma_psi_from_zero);
+		i66_pass = 0;
+		auto same = [](const std::vector<RFLOAT> &a, const std::vector<RFLOAT> &b)
+		{ return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(RFLOAT)) == 0); };
+		if (ref_dir != pointer_dir_nonzeroprior || ref_psi != pointer_psi_nonzeroprior ||
+		    !same(ref_dir_prior, directions_prior) || !same(ref_psi_prior, psi_prior))
+		{
+			std::cerr << "I66_CHECK mismatch prior=(" << prior_rot << "," << prior_tilt << "," << prior_psi << ") sigma=(" << sigma_rot
+			          << "," << sigma_tilt << "," << sigma_psi << ") body_sigma=(" << sigma_tilt_from_ninety << "," << sigma_psi_from_zero
+			          << ") ndir stock/fast=" << ref_dir.size() << "/" << pointer_dir_nonzeroprior.size() << " npsi stock/fast="
+			          << ref_psi.size() << "/" << pointer_psi_nonzeroprior.size() << std::endl;
+			REPORT_ERROR("I66_CHECK: body-prior fast direction selection differs from the stock scan");
+		}
+		const long k = ++i66_n_check_ok;
+		if ((k & (k - 1)) == 0)
+			std::cerr << "I66_CHECK ok " << k << " ndir=" << ref_dir.size() << " npsi=" << ref_psi.size() << " fast=" << i66_n_fast.load()
+			          << " stock_fallback=" << i66_n_stock_fallback.load() << std::endl;
+		return;
+	}
+	const bool i66_fast = i66_body && i66Mode() != 0 && i66_pass != 1;
 	pointer_dir_nonzeroprior.clear();
 	directions_prior.clear();
 	// Do not check the mates again
@@ -783,7 +828,7 @@ void HealpixSampling::selectOrientationsWithNonZeroPriorProbability(
 	// but with precomputed direction/symmetry-mate vectors and no per-direction allocations. Disable with RELION_H2_OFF=1.
 	bool h2_done = false;
 	static const bool h2_off = (getenv("RELION_H2_OFF") != NULL);
-	if (!h2_off && is_3D && sigma_rot > 0. && sigma_tilt > 0. && !isRelax && !(sigma_tilt_from_ninety > 0.) && !do_bimodal_search_psi)
+	if (!h2_off && is_3D && sigma_rot > 0. && sigma_tilt > 0. && !isRelax && (!i66_body || i66_fast) && !do_bimodal_search_psi)
 	{
 		std::shared_ptr<const DirCache> dc = getDirCache();
 		const int stride = 1 + dc->nsym;
@@ -889,6 +934,65 @@ void HealpixSampling::selectOrientationsWithNonZeroPriorProbability(
 		};
 		RFLOAT sumprior; long int best_idir;
 		scan(bb1, pointer_dir_nonzeroprior, directions_prior, sumprior, best_idir);
+		if (i66_body)
+		{
+			// I66: the stock loop keeps a direction only if it lies within the residual cap (selected above with the
+			// same arithmetic as the stock loop) AND within sigma_cutoff * sigma_tilt_from_ninety of (rot,tilt) = (0,90)
+			// (nearest symmetry mate, strict >), and multiplies the two Gaussian priors in that order. Survivors are
+			// visited in index order, so the products, their sum and the normalisation are those of the stock loop.
+			// If no direction survives, the stock loop below runs and supplies its nearest-direction fallback.
+			Matrix1D<RFLOAT> prior90_direction;
+			Euler_angles2direction(0., 90., prior90_direction);
+			const RFLOAT cutoff90 = sigma_cutoff * sigma_tilt_from_ninety;
+			RFLOAT sumprior_withsigmafromzero = 0.;
+			size_t nkeep = 0;
+			for (size_t i = 0; i < pointer_dir_nonzeroprior.size(); i++)
+			{
+				const long int idir = pointer_dir_nonzeroprior[i];
+				const Matrix1D<RFLOAT> *best = &dc->dirs[idir * stride];
+				RFLOAT best_dotProduct = dotProduct(prior90_direction, *best);
+				for (int jj = 0; jj < dc->nsym; jj++)
+				{
+					const Matrix1D<RFLOAT> &sd = dc->dirs[idir * stride + 1 + jj];
+					RFLOAT my_dotProduct = dotProduct(prior90_direction, sd);
+					if (my_dotProduct > best_dotProduct) { best = &sd; best_dotProduct = my_dotProduct; }
+				}
+				RFLOAT diffang = ACOSD( dotProduct(*best, prior90_direction) );
+				if (diffang < -180.)
+					diffang = ABS(diffang + 360.);
+				else if (diffang > 180.)
+					diffang = ABS(diffang - 360.);
+				diffang = ABS(diffang);
+				if (diffang > cutoff90)
+					continue;
+				RFLOAT prior = directions_prior[i];
+				prior *= gaussian1D(diffang, sigma_tilt_from_ninety, 0.);
+				sumprior_withsigmafromzero += prior;
+				pointer_dir_nonzeroprior[nkeep] = idir;
+				directions_prior[nkeep] = prior;
+				nkeep++;
+			}
+			pointer_dir_nonzeroprior.resize(nkeep);
+			directions_prior.resize(nkeep);
+			if (nkeep > 0)
+			{
+				for (size_t i = 0; i < nkeep; i++)
+					directions_prior[i] /= sumprior_withsigmafromzero;
+				h2_done = true;
+				++i66_n_fast;
+				static std::atomic<bool> told(false);
+				if (i66_pass == 0 && !told.exchange(true))
+					std::cerr << "I66: fast body-prior direction selection (RELION_I66_BODYPRIOR=0 restores the stock scan)" << std::endl;
+			}
+			else
+			{
+				++i66_n_stock_fallback;
+				pointer_dir_nonzeroprior.clear();
+				directions_prior.clear();
+			}
+		}
+		else
+		{
 		if (bb1 && directions_prior.empty())
 			scan(false, pointer_dir_nonzeroprior, directions_prior, sumprior, best_idir);   // exact best_idir
 		if (bb1_check && bb1)
@@ -910,6 +1014,7 @@ void HealpixSampling::selectOrientationsWithNonZeroPriorProbability(
 			directions_prior.push_back(1.);
 		}
 		h2_done = true;
+		}
 	}
 	if (h2_done) {}
 	else if (is_3D)

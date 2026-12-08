@@ -21,6 +21,116 @@
 #include "src/i49_timer.h"
 #include "src/i49_writer.h"
 #include "src/ml_model.h"
+#include "src/h13_host.h"
+#include <atomic>
+#include <cstring>
+
+// I67: multi-body reference preparation. The stock code forms Iref[ibody] * masks_bodies[iclass] and then
+// selfTranslate(..., -com, DONT_WRAP) (a copy plus applyGeometry with trilinear interpolation) for each of the PPref
+// entries, single-threaded. i67MaskTranslate does both in one pass with the output rows split over the --j host
+// threads: each output row starts from the same xp/yp/zp expression and increments it in the same order as
+// applyGeometry (3D, wrap = false, outside = 0), and the product of the two doubles at each interpolation corner is
+// formed where it is read, which is the value the product array holds. RELION_I67_REFPREP: unset/1 = on, 0 = stock,
+// 2 = run both and abort unless the maps are bitwise identical.
+static int i67Mode()
+{
+	static const int m = [] { const char *e = getenv("RELION_I67_REFPREP"); return (e != NULL && *e) ? atoi(e) : 1; }();
+	return m;
+}
+
+static void i67MaskTranslate(const MultidimArray<RFLOAT> &V1ref, const MultidimArray<RFLOAT> &V1mask,
+                             const Matrix1D<RFLOAT> &shift, MultidimArray<RFLOAT> &V2)
+{
+	if (!V1ref.sameShape(V1mask) || V1ref.getDim() != 3)
+		REPORT_ERROR("I67: reference and body mask differ in shape, or are not 3D");
+	Matrix2D<RFLOAT> A;
+	translation3DMatrix(shift, A);
+	V2.resize(V1ref);
+	V2.xinit = V1ref.xinit; V2.yinit = V1ref.yinit; V2.zinit = V1ref.zinit;
+	const int nt = h13HostThreads();
+	if (A.isIdentity())
+	{
+		// applyGeometry: V2 = V1 (the product array)
+		#pragma omp parallel for num_threads(nt) schedule(static)
+		for (long int k = 0; k < ZSIZE(V1ref); k++)
+			for (long int n = k * YXSIZE(V1ref); n < (k + 1) * YXSIZE(V1ref); n++)
+				DIRECT_MULTIDIM_ELEM(V2, n) = DIRECT_MULTIDIM_ELEM(V1ref, n) * DIRECT_MULTIDIM_ELEM(V1mask, n);
+		return;
+	}
+	const Matrix2D<RFLOAT> Aref = A.inv();
+	const int cen_z = (int)(V2.zdim / 2), cen_y = (int)(V2.ydim / 2), cen_x = (int)(V2.xdim / 2);
+	const int cen_zp = (int)(V1ref.zdim / 2), cen_yp = (int)(V1ref.ydim / 2), cen_xp = (int)(V1ref.xdim / 2);
+	const RFLOAT minxp = -cen_xp, minyp = -cen_yp, minzp = -cen_zp;
+	const RFLOAT maxxp = V1ref.xdim - cen_xp - 1, maxyp = V1ref.ydim - cen_yp - 1, maxzp = V1ref.zdim - cen_zp - 1;
+	#define I67_V1(o, n, m) (DIRECT_A3D_ELEM(V1ref, o, n, m) * DIRECT_A3D_ELEM(V1mask, o, n, m))
+	#pragma omp parallel for num_threads(nt) schedule(static)
+	for (int k = 0; k < (int)V2.zdim; k++)
+		for (int i = 0; i < (int)V2.ydim; i++)
+		{
+			int m1, n1, o1, m2, n2, o2;
+			RFLOAT x, y, z, xp, yp, zp, wx, wy, wz;
+			x = -cen_x;
+			y = i - cen_y;
+			z = k - cen_z;
+			xp = x * Aref(0, 0) + y * Aref(0, 1) + z * Aref(0, 2) + Aref(0, 3);
+			yp = x * Aref(1, 0) + y * Aref(1, 1) + z * Aref(1, 2) + Aref(1, 3);
+			zp = x * Aref(2, 0) + y * Aref(2, 1) + z * Aref(2, 2) + Aref(2, 3);
+			for (int j = 0; j < (int)V2.xdim; j++)
+			{
+				bool interp = true;
+				RFLOAT tmp;
+				if (xp < minxp - XMIPP_EQUAL_ACCURACY || xp > maxxp + XMIPP_EQUAL_ACCURACY)
+					interp = false;
+				if (yp < minyp - XMIPP_EQUAL_ACCURACY || yp > maxyp + XMIPP_EQUAL_ACCURACY)
+					interp = false;
+				if (zp < minzp - XMIPP_EQUAL_ACCURACY || zp > maxzp + XMIPP_EQUAL_ACCURACY)
+					interp = false;
+				if (interp)
+				{
+					wx = xp + cen_xp;
+					m1 = (int) wx;
+					wx = wx - m1;
+					m2 = m1 + 1;
+					wy = yp + cen_yp;
+					n1 = (int) wy;
+					wy = wy - n1;
+					n2 = n1 + 1;
+					wz = zp + cen_zp;
+					o1 = (int) wz;
+					wz = wz - o1;
+					o2 = o1 + 1;
+					tmp  = (RFLOAT)((1 - wz) * (1 - wy) * (1 - wx) * I67_V1(o1, n1, m1));
+					if (m2 < V1ref.xdim)
+						tmp += (RFLOAT)((1 - wz) * (1 - wy) * wx * I67_V1(o1, n1, m2));
+					if (n2 < V1ref.ydim)
+					{
+						tmp += (RFLOAT)((1 - wz) * wy * (1 - wx) * I67_V1(o1, n2, m1));
+						if (m2 < V1ref.xdim)
+							tmp += (RFLOAT)((1 - wz) * wy * wx * I67_V1(o1, n2, m2));
+					}
+					if (o2 < V1ref.zdim)
+					{
+						tmp += (RFLOAT)(wz * (1 - wy) * (1 - wx) * I67_V1(o2, n1, m1));
+						if (m2 < V1ref.xdim)
+							tmp += (RFLOAT)(wz * (1 - wy) * wx * I67_V1(o2, n1, m2));
+						if (n2 < V1ref.ydim)
+						{
+							tmp += (RFLOAT)(wz * wy * (1 - wx) * I67_V1(o2, n2, m1));
+							if (m2 < V1ref.xdim)
+								tmp += (RFLOAT)(wz * wy * wx * I67_V1(o2, n2, m2));
+						}
+					}
+					dAkij(V2, k, i, j) = tmp;
+				}
+				else
+					dAkij(V2, k, i, j) = 0;
+				xp += Aref(0, 0);
+				yp += Aref(1, 0);
+				zp += Aref(2, 0);
+			}
+		}
+	#undef I67_V1
+}
 
 #define MOM2_INIT_CONSTANT 1
 
@@ -1548,9 +1658,28 @@ void MlModel::setFourierTransformMaps(bool update_tau2_spectra, int nr_threads, 
 			// ibody deals with overlapping bodies here, as iclass can be larger than nr_bodies when bodies overlap,
 			// but there are only nr_bodies Iref; ibody is the number of the original body (max nr_bodies)
 			int ibody = pointer_body_overlap_inv[iclass];
-			Irefp = Iref[ibody] * masks_bodies[iclass];
-			// Place each body with its center-of-mass in the center of the box
-			selfTranslate(Irefp, -com_bodies[ibody], DONT_WRAP);
+			const int i67 = i67Mode();
+			if (i67 == 1)
+				i67MaskTranslate(Iref[ibody], masks_bodies[iclass], -com_bodies[ibody], Irefp);
+			else
+			{
+				Irefp = Iref[ibody] * masks_bodies[iclass];
+				// Place each body with its center-of-mass in the center of the box
+				selfTranslate(Irefp, -com_bodies[ibody], DONT_WRAP);
+			}
+			if (i67 == 2)
+			{
+				MultidimArray<RFLOAT> fused;
+				i67MaskTranslate(Iref[ibody], masks_bodies[iclass], -com_bodies[ibody], fused);
+				if (!fused.sameShape(Irefp) || STARTINGX(fused) != STARTINGX(Irefp) || STARTINGY(fused) != STARTINGY(Irefp) ||
+				    STARTINGZ(fused) != STARTINGZ(Irefp) ||
+				    std::memcmp(MULTIDIM_ARRAY(fused), MULTIDIM_ARRAY(Irefp), MULTIDIM_SIZE(Irefp) * sizeof(RFLOAT)) != 0)
+					REPORT_ERROR("I67_CHECK: fused mask x reference + translation differs from the stock code");
+				static std::atomic<long> n_ok(0);
+				const long q = ++n_ok;
+				if ((q & (q - 1)) == 0)
+					std::cerr << " I67_CHECK ok " << q << " iclass=" << iclass << std::endl;
+			}
 		}
 		else if (!use_direct)
 		{

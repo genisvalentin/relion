@@ -7,12 +7,12 @@ kind: "qualification"
 test_layer: "L3"
 fixture_id: "FIX-BG-L3"
 policy_id: "POL-GATES"
-source_shas: ["c4a38e126fa0b69d742ba31ba1994e16b7b1f242"]
+source_shas: ["c4a38e126fa0b69d742ba31ba1994e16b7b1f242", "d2f7f0a03d2ff7d7f5989c850ceb91631d458c0e"]
 execution_state: "complete"
 quality_verdict: "strict pass against exact opt-out; serial and MPI same-call audit passed"
 performance_verdict: "all three Ada pairs favor reuse; median -0.90%, near local run-to-run spread; no P100 timing"
 provenance: "Pinned mixed CUDA 12.9 build; native Ada local runs, compiled sm_60 images only"
-artifact_paths: ["runs/I85/qual-r1", "runs/I85/qual-r2", "runs/I85/qual-r3", "builds/I85-Mixed/executables.sha256"]
+artifact_paths: ["runs/I85/qual-r1", "runs/I85/qual-r2", "runs/I85/qual-r3", "builds/I85-Mixed/executables.sha256", "runs/I85/v12-stage/artifact.sha256", "runs/I85/v12-stage/verified.txt", "runs/I85/wide600-r1/run.log"]
 ---
 
 # I85 — Inverse-noise grid reuse
@@ -37,3 +37,7 @@ Beta-gal (`n3/j8`), one GPU, unchanged scoring/placement/inputs, opt-out vs defa
 | 3 | 66.3 | 65.7 | −0.90% | −0.00080 | −0.00252 | PASS |
 
 Median times 66.3 → 65.7 s; median paired change −0.90%. All three point in the same direction, but the median is near the normal local spread. This is not a Haswell/P100 estimate or a speedup claim for a 500k-particle dataset. The release candidate transfer is the narrow exact change, not a claim about the entire host bottleneck. No scientific or timing credit for the 360 px smoke alone.
+
+## Source archive handoff
+
+The tested release commit `d2f7f0a03d2ff7d7f5989c850ceb91631d458c0e` differs from the benchmark commit only in `README-opt.md` and the displayed version suffix. A fresh extraction, with no Git metadata, configured for default Pascal (no GEMM define), built and installed the mixed profile, reported `5.1.1-relion-opt-v12`, and completed G3 using the installed MPI executable. Installed executables and source archive were hash-verified and both `sm_60` and `sm_89` images inspected. A small clean serial classification on a center-padded 96-particle ribosome extraction at 600 px ran to completion, produced a 600³ mode-2 class map and passed the cache byte audit (`runs/I85/wide600-r1/`). Its active likelihood grids were smaller; no timing or scientific transfer verdict from this smoke.

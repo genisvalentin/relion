@@ -17,7 +17,7 @@ For iteration reduction, start with [[D0]] and see [[02-Roadmap#Next research â€
 
 ### Haswell/P100: unchanged iteration time despite lower GEMM utilization
 
-Start locally with [[I85|reuse of inverse-noise grids]], then [[I82|ordered sparse/SIMD fine-job setup]] if the local census shows material list work. [[I81|Production-only handoff]] does not require dedicated cluster profiling: the target is a normal 600 px, ~500k-particle ribosome refinement on a qualified native candidate, with timing and engagement in the usual log. Defer the larger [[I84|device CTF]] and [[I83|device coarse-to-fine handoff]] changes until the evidence justifies them. Keep GEMM settings, rescoring, sampling and layout fixed; [[EXP-I81-P100-HOST]] is the source review, not a performance result. [[C1]] owns portability.
+[[I85|Inverse-noise grid reuse]] shipped in [[06-Releases#v12 â€” relion-opt-v12]] after three strict local FSC passes and a 600 px extraction smoke. [[I81|Production-only handoff]] is the normal 600 px, ~500k-particle ribosome refinement on P100; no separate cluster profiling is required and no native P100 benefit is claimed. Screen [[I82|ordered sparse/SIMD fine-job setup]] next if the local census shows material list work. Defer the larger [[I84|device CTF]] and [[I83|device coarse-to-fine handoff]] changes until the evidence justifies them. Keep GEMM settings, rescoring, sampling and layout fixed; [[EXP-I81-P100-HOST]] is the source review. [[C1]] owns portability.
 
 ### Multi-body ribosome refinement
 

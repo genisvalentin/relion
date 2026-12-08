@@ -15,6 +15,7 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 | Release | Tag | Commit | Date | Headline (code-only, beta-gal L3) |
 |---|---|---|---|---|
+| v12 | `relion-opt-v12` | `d2f7f0a03d2ff7d7f5989c850ceb91631d458c0e` | 2026-12-08 | Exact inverse-noise grid reuse; strict FSC in three Ada pairs; local median paired wall −0.90% near repeat spread. |
 | v11 | `relion-opt-v11` | `3701edccc2592562e76692584e1d1fb82933dc52` | 2026-12-07 | Standard CMake source release; H15 fix and Pascal compatibility. No new speedup credited. |
 | v10 | `relion-opt-v10` | `3b5f1654c19226f79a765a97ff484d834c02de19` | 2026-12-07 | 64.2 s twice at n3/j8, 9.36× vs pinned 601.0 s; strict FSC pass |
 | v9 | `relion-opt-v9` | `3aa22d60` (full SHA: `git rev-parse relion-opt-v9^{}`) | 2026-12-04 | v8 + batched cross-correlation first iteration: TRPV5-50K −11.0% vs v7 (first iteration 177 → 35 s), beta-gal L3 −3.3%; resolution matched |
@@ -32,6 +33,14 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 ## Unreleased
 
 The next work is tracked in [[02-Roadmap]] and [[04-Backlog]].
+
+---
+
+## v12 — relion-opt-v12
+
+- **Tag and artifact:** annotated `relion-opt-v12` at `d2f7f0a03d2ff7d7f5989c850ceb91631d458c0e` in the shared testbed repository. Source-only `/workspace/projects/relion-opt-releases/relion-opt-v12.tar.gz`; SHA-256 `80a8ec3211ded76ea3dc81576c94b09694087e7f063ce6849a5565cd6fee7a56`. Not published upstream.
+- **Change:** [[I85]] reuses rank-local inverse-noise grids in ordinary single-body 2D CUDA likelihood refinement. `RELION_I85_NOISE_GRID=0` restores the legacy loop. No change to Pascal GEMM defaults, sampling, posterior, or MPI layout. The bundled `README-opt.md` gives the P100 CMake recipe (CUDA 12, `-DCUDA_ARCH=60`, `-DRELION_NATIVE_ARCH_VALUE=haswell`; keep `-DPASCAL_FP32_GEMM=ON` only if matching an already GEMM-enabled build).
+- **Verification:** [[EXP-I85-NOISE-GRID]] records paired scientific checks, byte-exact live audits and the clean archive build/install receipts (`runs/I85/v12-stage/`). The release's installed MPI executable passed a local G3 smoke. Its serial executable passed the local 96-particle 600 px extraction smoke, not a 600 px active scoring grid or a production FSC result. Both `sm_60` and `sm_89` device images were built and checked; runtime validation was on Ada only. The production transfer is the user's normal refinement and log ([[I81]]); no P100 runtime or speed claim.
 
 ---
 

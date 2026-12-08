@@ -1,7 +1,6 @@
 /*
 #undef ALTCPU
 #ifdef _CUDA_ENABLED
-#include "src/i63_census.h"
 #include <cuda_runtime.h>
 #include "src/acc/cuda/cuda_settings.h"
 #include "src/acc/cuda/cuda_kernels/BP.cuh"
@@ -13,6 +12,7 @@
 #include "src/macros.h"
 #include "src/error.h"
 */
+#include "src/i63_census.h"
 #ifdef _CUDA_ENABLED
 #include "src/acc/cuda/architecture_policy.h"
 #include "src/acc/cuda/cuda_kernels/diff2_coarse_tiled.cuh"

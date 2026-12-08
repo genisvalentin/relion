@@ -17,10 +17,11 @@ For iteration reduction, start with [[D0]] and see [[02-Roadmap#Next research �
 
 ### Multi-body ribosome refinement
 
-The accepted [[FIX-RIB-MB6K|6k three-body ribosome fixture]] and two native baseline repeats are in [[I62]] and [[EXP-I62-BASELINE-288]]. Next is [[I63|the stage and dispatch census]]; the numbers in [[03-Results]] for consensus refinement are not a multi-body baseline. The source reviewed is `relion-opt-v11` (`3701edcc`), except for the separate I60 logging branch and H5 donor explicitly named in their issues.
+The accepted [[FIX-RIB-MB6K|6k three-body ribosome fixture]] and two native baseline repeats are in [[I62]] and [[EXP-I62-BASELINE-288]]. The [[I63|stage and dispatch census]] is complete ([[EXP-I63-MB-CENSUS]]); the numbers in [[03-Results]] for consensus refinement are not a multi-body baseline. The I62 timing receipts used CPU fallback reconstructions ([[I79]]). The source reviewed is `relion-opt-v11` (`3701edcc`), except for the separate I60 logging branch and H5 donor explicitly named in their issues.
 
-- **Already eligible; qualify rather than re-port:** [[I64|BB7/BP8]] and [[I65|FD3 and related fine-path policies]]. [[I70|I60 logging]] needs a multi-body regression test; [[I71|thread and split crossover]] needs its own measured settings.
-- **Needs body-aware work:** [[I66|BB1/H5 for body priors]], [[I67|I49-S2 reference preparation]], [[I68|H7-S10 scoring-input residency]] and [[I69|H14 raw-image reuse]]. [[I74|A2 batching]] and [[I76|I59 accuracy overlap]] keep current fallbacks unless the census justifies revisiting them.
-- **New subtraction work:** [[I72|CUDA ordered subtraction]], [[I73|exact within-particle slice reuse]] and [[I75|omit GPU uploads of host-only overlap variants]]. The issues preserve the stock in-place target-body order and `pointer_body_overlap` semantics; none has been benchmarked.
+- **Now:** [[I77|H10 GPU turns]] serialize both followers' loops at every point (GPU busy 5–58% per loop); screen them first. [[I79|harness PTX-JIT fix]] and a new timing control. [[I66|BB1/H5 for body priors]]: the stock prior scan takes 31–87% of follower worker time from U7 onward.
+- **Next:** [[I72|CUDA ordered subtraction]] (34–44% of worker time at U1/U7, 8–9% later), [[I78|leader per-body solvent FSC]] (5.4–6.0 s per active body per update), [[I67|I49-S2 reference preparation]], [[I75|omit GPU uploads of host-only overlap variants]] (67% of projector bytes) and [[I68|H7-S10 scoring-input residency]].
+- **Already engaged; qualify rather than re-port:** [[I64|BB7/BP8]] and [[I65|FD3 and related fine-path policies]] run in every body pass. [[I70|I60 logging]] needs a multi-body regression test; [[I71|thread and split crossover]] waits for the I77 decision.
+- **Low on this fixture:** [[I73|exact within-particle slice reuse]] (0 exact repeats; every pair has an overlap variant), [[I69|H14 raw-image reuse]] (reads < 1%), [[I74|A2 batching]] (not engaged) and [[I76|I59 accuracy overlap]] (0.9–2.7 s per update). All subtraction issues preserve the stock in-place target-body order and `pointer_body_overlap` semantics.
 
 ![[Issues.base]]

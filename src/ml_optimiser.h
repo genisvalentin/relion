@@ -44,6 +44,7 @@
 #include "src/local_symmetry.h"
 #include "src/acc/settings.h"
 #include <src/jaz/tomography/optimisation_set.h>
+#include <atomic>
 
 #define ML_SIGNIFICANT_WEIGHT 1.e-8
 #define METADATA_LINE_LENGTH METADATA_LINE_LENGTH_ALL
@@ -688,6 +689,12 @@ public:
 	// Array with pointers to the resolution of each point in a Fourier-space FFTW-like array (one for each optics_group)
 	std::vector<MultidimArray<int> > Mresol_fine, Mresol_coarse;
 	MultidimArray<int> Npix_per_shell;
+	// Rank-local immutable 2D grids, rebuilt before expectation workers run.
+	std::vector<std::vector<RFLOAT>> i85_noise_grids;
+	size_t i85_noise_bytes = 0, i85_noise_count = 0;
+	std::atomic<bool> i85_noise_used{false};
+	void i85PrepareNoiseGrids();
+	void i85FinishNoiseGrids(int rank);
 
 	// Verbosity flag
 	int verb;

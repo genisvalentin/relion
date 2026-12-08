@@ -2004,6 +2004,7 @@ void MlOptimiserMpi::expectation()
 			// H10: my particle loop is done; the next follower on this GPU may start (my teardown overlaps its loop)
 			if (h10TurnsThisIter && h10TurnNext >= 0)
 				h10PassTurn(h10TurnNext);
+			i85FinishNoiseGrids(node->rank);
 
 #if defined _CUDA_ENABLED || defined _HIP_ENABLED
 			if (do_gpu)

@@ -3993,6 +3993,7 @@ void MlOptimiser::expectation()
 
     if (verb > 0)
         progress_bar(my_nr_particles);
+    i85FinishNoiseGrids(0);
 
 #if defined _CUDA_ENABLED || defined _HIP_ENABLED
     if (do_gpu)
@@ -4196,8 +4197,82 @@ void MlOptimiser::expectationSetup()
     { I49_SCOPE("E: wsum_model.initZeros"); wsum_model.initZeros(); }
 }
 
+// 0: original calculation, 1: reuse, 2: compare against the original at each use.
+static int i85NoiseGridMode()
+{
+    static const int mode = [] {
+        const char *env = std::getenv("RELION_I85_NOISE_GRID");
+        return !env || !*env ? 1 : std::atoi(env);
+    }();
+    return mode;
+}
+
+void MlOptimiser::i85PrepareNoiseGrids()
+{
+    i85_noise_grids.clear();
+    i85_noise_bytes = i85_noise_count = 0;
+    i85_noise_used.store(false, std::memory_order_relaxed);
+#ifdef _CUDA_ENABLED
+    if (i85NoiseGridMode() <= 0 || !do_gpu || mymodel.data_dim != 2 || mydata.is_tomo ||
+        mymodel.nr_bodies != 1 || do_helical_refine || do_always_cc || (iter == 1 && do_firstiter_cc))
+        return;
+
+    // Do not cache per-particle multiplicity or mutable weighted-sum DC. The
+    // scoring-grid cache always has zero DC; the caller gets its own copy.
+    constexpr size_t budget = 64u * 1024u * 1024u;
+    const size_t groups = Mresol_coarse.size();
+    try
+    {
+        i85_noise_grids.resize(2 * groups);
+        for (size_t g = 0; g < groups; ++g)
+        {
+            const auto &sigma = mymodel.sigma2_noise[g];
+            const RFLOAT remap = (mymodel.ori_size * mymodel.pixel_size) /
+                    (mydata.getOpticsImageSize(g) * mydata.getOpticsPixelSize(g));
+            for (size_t kind = 0; kind < 2; ++kind)
+            {
+                if (kind == 1 && image_coarse_size[g] == image_current_size[g])
+                    continue; // the stock selection uses the coarse map in this case
+                const auto &map = kind == 0 ? Mresol_coarse[g] : Mresol_fine[g];
+                if (!map.data || NZYXSIZE(map) == 0 || NZYXSIZE(map) > (budget - i85_noise_bytes) / sizeof(RFLOAT))
+                    continue;
+                auto &grid = i85_noise_grids[2 * g + kind];
+                grid.resize(NZYXSIZE(map));
+                for (size_t n = 0; n < grid.size(); ++n)
+                {
+                    const int ires = map.data[n];
+                    const int shell = ROUND(remap * ires);
+                    if (ires > 0 && shell >= 0 && shell < XSIZE(sigma))
+                        grid[n] = 1. / (sigma2_fudge * sigma.data[shell]);
+                }
+                i85_noise_bytes += grid.size() * sizeof(RFLOAT);
+                ++i85_noise_count;
+            }
+        }
+    }
+    catch (const std::bad_alloc &)
+    {
+        i85_noise_grids.clear();
+        i85_noise_bytes = i85_noise_count = 0;
+    }
+#endif
+}
+
+void MlOptimiser::i85FinishNoiseGrids(int rank)
+{
+    if (i85_noise_count)
+        std::fprintf(stderr, "I85_NOISE_GRID rank=%d iter=%d grids=%zu bytes=%zu used=%d audited=%d\n",
+                rank, iter, i85_noise_count, i85_noise_bytes,
+                int(i85_noise_used.load(std::memory_order_relaxed)), int(i85NoiseGridMode() == 2));
+    i85_noise_grids.clear();
+    i85_noise_bytes = i85_noise_count = 0;
+}
+
 void MlOptimiser::expectationSetupCheckMemory(int myverb)
 {
+    // On serial and follower ranks, this is after resolution pointer and
+    // sampling setup and before the first expectation worker uses the grids.
+    i85PrepareNoiseGrids();
 
     std::vector<int> pointer_dir_nonzeroprior, pointer_psi_nonzeroprior;
     std::vector<RFLOAT> directions_prior, psi_prior;
@@ -7096,7 +7171,8 @@ void MlOptimiser::precalculateShiftedImagesCtfsAndInvSigma2s(bool do_also_unmask
 
         // Map from model_size sigma2_noise array to my_image_size
         RFLOAT remap_image_sizes = (mymodel.ori_size * mymodel.pixel_size) / (my_image_size * my_pixel_size);
-        int *myMresol = (YSIZE(Fimg) == image_coarse_size[optics_group]) ? Mresol_coarse[optics_group].data : Mresol_fine[optics_group].data;
+        const bool coarse_grid = YSIZE(Fimg) == image_coarse_size[optics_group];
+        const auto &resol = coarse_grid ? Mresol_coarse[optics_group] : Mresol_fine[optics_group];
         if (do_ctf_invsig)
         {
             // Also precalculate the sqrt of the sum of all Xi2
@@ -7121,21 +7197,41 @@ void MlOptimiser::precalculateShiftedImagesCtfsAndInvSigma2s(bool do_also_unmask
             // Also prepare Minvsigma2, which is the same for all img_id...
             if (img_id == 0)
             {
-                if (mymodel.data_dim == 3)
-                    exp_local_Minvsigma2.initZeros(ZSIZE(Fimg), YSIZE(Fimg), XSIZE(Fimg));
-                else
-                    exp_local_Minvsigma2.initZeros(YSIZE(Fimg), XSIZE(Fimg));
+                const auto fill_legacy = [&] {
+                    if (mymodel.data_dim == 3)
+                        exp_local_Minvsigma2.initZeros(ZSIZE(Fimg), YSIZE(Fimg), XSIZE(Fimg));
+                    else
+                        exp_local_Minvsigma2.initZeros(YSIZE(Fimg), XSIZE(Fimg));
 
-                // With optics_group and relevant size of Fimg, calculate inverse of sigma^2 for relevant parts of Mresol
-                FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(exp_local_Minvsigma2)
+                    FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(exp_local_Minvsigma2)
+                    {
+                        int ires = resol.data[n];
+                        int ires_remapped = ROUND(remap_image_sizes * ires);
+                        // Exclude DC to keep the likelihood invariant to additive factors.
+                        if (ires > 0 && ires_remapped < XSIZE(mymodel.sigma2_noise[optics_group]))
+                            DIRECT_MULTIDIM_ELEM(exp_local_Minvsigma2, n) = 1. / (sigma2_fudge * DIRECT_A1D_ELEM(mymodel.sigma2_noise[optics_group], ires_remapped));
+                    }
+                };
+
+                const size_t key = 2 * size_t(optics_group) + (coarse_grid ? 0 : 1);
+                if (!do_subtomo_correction && key < i85_noise_grids.size() &&
+                    ZSIZE(Fimg) == 1 && NSIZE(Fimg) == 1 && XSIZE(Fimg) == XSIZE(resol) && YSIZE(Fimg) == YSIZE(resol) &&
+                    NZYXSIZE(Fimg) > 0 && NZYXSIZE(Fimg) == i85_noise_grids[key].size())
                 {
-                    int ires = *(myMresol + n);
-                    int ires_remapped = ROUND(remap_image_sizes * ires);
-                    // Exclude origin (ires==0) from the Probability-calculation
-                    // This way we are invariant to additive factors
-                    if (ires > 0 && ires_remapped < XSIZE(mymodel.sigma2_noise[optics_group]))
-                        DIRECT_MULTIDIM_ELEM(exp_local_Minvsigma2, n) = 1. / (sigma2_fudge * DIRECT_A1D_ELEM(mymodel.sigma2_noise[optics_group], ires_remapped));
+                    const auto &grid = i85_noise_grids[key];
+                    if (i85NoiseGridMode() == 2)
+                    {
+                        fill_legacy();
+                        if (std::memcmp(exp_local_Minvsigma2.data, grid.data(), grid.size() * sizeof(RFLOAT)) != 0)
+                            REPORT_ERROR("I85 inverse-noise grid differs from legacy calculation");
+                    }
+                    exp_local_Minvsigma2.reshape(YSIZE(Fimg), XSIZE(Fimg));
+                    std::memcpy(exp_local_Minvsigma2.data, grid.data(), grid.size() * sizeof(RFLOAT));
+                    if (!i85_noise_used.load(std::memory_order_relaxed))
+                        i85_noise_used.store(true, std::memory_order_relaxed);
                 }
+                else
+                    fill_legacy();
             }
 
         }

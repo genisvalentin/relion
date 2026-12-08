@@ -26,6 +26,88 @@ using deviceStream_t = virtualSYCL*;
 // ----------------------------------------------------------------------------
 // -------------------- getFourierTransformsAndCtfs ---------------------------
 // ----------------------------------------------------------------------------
+
+// I72-H1: host producer of the multi-body masked subtraction (inverse FFT -> soft mask -> forward FFT of the summed
+// other-body projections). The stock code transforms into the particle's own image array, so the worker's FFTW plans
+// are rebuilt for every particle and body, and softMaskOutsideMap evaluates sqrt and cos for every pixel twice.
+// Here each worker keeps one real scratch array (plans are reused) and a table of the pixels at or beyond the mask
+// radius with their raised-cosine weights, computed once with the stock expressions; the background sum and the
+// masking visit those pixels in the stock order with the stock arithmetic. RELION_I72_HOSTSUB: unset/1 = on,
+// 0 = stock, 2 = run both and abort unless the masked other-body sum is bitwise identical.
+static inline int i72HostSubMode()
+{
+	static const int m = [] { const char *e = getenv("RELION_I72_HOSTSUB"); return (e != NULL && *e) ? atoi(e) : 1; }();
+	return m;
+}
+
+struct I72MaskTable
+{
+	long int xdim = -1, ydim = -1, zdim = -1, x0 = 0, y0 = 0, z0 = 0;
+	RFLOAT radius = 0., width = 0.;
+	std::vector<long int> idx;      // linear index of each pixel with r >= radius, in FOR_ALL_ELEMENTS_IN_ARRAY3D order
+	std::vector<RFLOAT> rc;         // raised cosine (edge pixels)
+	std::vector<char> outside;      // 1: r > radius + width (background value), 0: edge pixel
+};
+
+// softMaskOutsideMap(vol, radius, cosine_width) (src/mask.cpp, Mnoise == NULL) with the per-pixel geometry cached
+static inline void i72SoftMaskOutsideMap(MultidimArray<RFLOAT> &vol, RFLOAT radius, RFLOAT cosine_width)
+{
+	vol.setXmippOrigin();
+	if (radius < 0)
+		radius = (RFLOAT)XSIZE(vol)/2.;
+	thread_local I72MaskTable t;
+	if (t.xdim != XSIZE(vol) || t.ydim != YSIZE(vol) || t.zdim != ZSIZE(vol) || t.x0 != STARTINGX(vol) ||
+	    t.y0 != STARTINGY(vol) || t.z0 != STARTINGZ(vol) || t.radius != radius || t.width != cosine_width)
+	{
+		t.xdim = XSIZE(vol); t.ydim = YSIZE(vol); t.zdim = ZSIZE(vol);
+		t.x0 = STARTINGX(vol); t.y0 = STARTINGY(vol); t.z0 = STARTINGZ(vol);
+		t.radius = radius; t.width = cosine_width;
+		t.idx.clear(); t.rc.clear(); t.outside.clear();
+		RFLOAT r, radius_p, raisedcos;
+		radius_p = radius + cosine_width;
+		FOR_ALL_ELEMENTS_IN_ARRAY3D(vol)
+		{
+			r = sqrt((RFLOAT)(k*k + i*i + j*j));
+			if (r < radius)
+				continue;
+			const long int n = (k - STARTINGZ(vol)) * YXSIZE(vol) + (i - STARTINGY(vol)) * XSIZE(vol) + (j - STARTINGX(vol));
+			if (r > radius_p)
+			{
+				t.idx.push_back(n); t.rc.push_back(0.); t.outside.push_back(1);
+			}
+			else
+			{
+				raisedcos = 0.5 + 0.5 * cos(PI * (radius_p - r) / cosine_width );
+				t.idx.push_back(n); t.rc.push_back(raisedcos); t.outside.push_back(0);
+			}
+		}
+	}
+	RFLOAT *d = MULTIDIM_ARRAY(vol);
+	RFLOAT sum_bg = 0., sum = 0.;
+	const size_t nt = t.idx.size();
+	for (size_t q = 0; q < nt; q++)
+	{
+		if (t.outside[q])
+		{
+			sum    += 1.;
+			sum_bg += d[t.idx[q]];
+		}
+		else
+		{
+			sum += t.rc[q];
+			sum_bg += t.rc[q] * d[t.idx[q]];
+		}
+	}
+	sum_bg /= sum;
+	for (size_t q = 0; q < nt; q++)
+	{
+		if (t.outside[q])
+			d[t.idx[q]] = sum_bg;
+		else
+			d[t.idx[q]] = (1 - t.rc[q]) * d[t.idx[q]] + t.rc[q] * sum_bg;
+	}
+}
+
 #ifdef _CUDA_ENABLED
 // H7-S10 (src/acc/cuda/h7s10.cuh): particles whose host transforms are exactly the device transforms (no host-side
 // beam-tilt/MTF/multibody/subtomogram changes) and whose passes use the standard (non-CC) arithmetic.
@@ -1291,16 +1373,49 @@ void getFourierTransformsAndCtfs(long int part_id,
 				op.Fimg_nomask.at(img_id) -= Fsum_obody;
 
 			// For the masked one, have to mask outside the circular mask to prevent negative values outside the mask in the subtracted image!
-			CenterFFTbySign(Fsum_obody);
-			windowFourierTransform(Fsum_obody, Faux, baseMLO->image_full_size[optics_group]);
-			accMLO->transformer.inverseFourierTransform(Faux, img());
+			const int i72 = i72HostSubMode();
+			MultidimArray<Complex> i72_ref;
+			if (i72 == 2)
+				i72_ref = Fsum_obody;
+			if (i72 == 0 || i72 == 2)
+			{
+				MultidimArray<Complex> &F = (i72 == 2) ? i72_ref : Fsum_obody;
+				CenterFFTbySign(F);
+				windowFourierTransform(F, Faux, baseMLO->image_full_size[optics_group]);
+				accMLO->transformer.inverseFourierTransform(Faux, img());
 
-			softMaskOutsideMap(img(), my_mask_radius, (RFLOAT)baseMLO->width_mask_edge);
+				softMaskOutsideMap(img(), my_mask_radius, (RFLOAT)baseMLO->width_mask_edge);
 
-			// And back to Fourier space now
-			accMLO->transformer.FourierTransform(img(), Faux);
-			windowFourierTransform(Faux, Fsum_obody, baseMLO->image_current_size[optics_group]);
-			CenterFFTbySign(Fsum_obody);
+				// And back to Fourier space now
+				accMLO->transformer.FourierTransform(img(), Faux);
+				windowFourierTransform(Faux, F, baseMLO->image_current_size[optics_group]);
+				CenterFFTbySign(F);
+			}
+			if (i72 != 0)
+			{
+				// I72-H1: same steps on a per-worker scratch array (plans reused) with the cached soft-mask geometry
+				thread_local MultidimArray<RFLOAT> i72_img;
+				if (!i72_img.sameShape(img()))
+					i72_img.resize(img());
+				i72_img.xinit = img().xinit; i72_img.yinit = img().yinit; i72_img.zinit = img().zinit;
+				CenterFFTbySign(Fsum_obody);
+				windowFourierTransform(Fsum_obody, Faux, baseMLO->image_full_size[optics_group]);
+				accMLO->transformer.inverseFourierTransform(Faux, i72_img);
+				i72SoftMaskOutsideMap(i72_img, my_mask_radius, (RFLOAT)baseMLO->width_mask_edge);
+				accMLO->transformer.FourierTransform(i72_img, Faux);
+				windowFourierTransform(Faux, Fsum_obody, baseMLO->image_current_size[optics_group]);
+				CenterFFTbySign(Fsum_obody);
+				if (i72 == 2)
+				{
+					if (!i72_ref.sameShape(Fsum_obody) || std::memcmp(MULTIDIM_ARRAY(i72_ref), MULTIDIM_ARRAY(Fsum_obody),
+					                                                  MULTIDIM_SIZE(Fsum_obody) * sizeof(Complex)) != 0)
+						REPORT_ERROR("I72_CHECK: masked other-body sum differs from the stock code");
+					static std::atomic<long> n_ok(0);
+					const long q = ++n_ok;
+					if ((q & (q - 1)) == 0)
+						std::cerr << " I72_CHECK ok " << q << std::endl;
+				}
+			}
 
 			// Subtract the other-body FT from the masked exp_Fimgs
 			op.Fimg.at(img_id) -= Fsum_obody;

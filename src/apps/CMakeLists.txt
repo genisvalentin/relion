@@ -19,7 +19,7 @@ file(GLOB REL_GUI_SRC "${CMAKE_SOURCE_DIR}/src/manualpicker.cpp" "${CMAKE_SOURCE
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/")
 include(GetGitRevisionDescription)
 get_git_head_revision(GIT_REFSPEC GIT_SHA1_FULL)
-set(RELION_VERSION_SUFFIX "-relion-opt-v11")
+set(RELION_VERSION_SUFFIX "-relion-opt-v12")
 if (GIT_SHA1_FULL)
    string(SUBSTRING ${GIT_SHA1_FULL} 0 6 GIT_SHA1_PREFIX)
    if (NOT GIT_SHA1_PREFIX STREQUAL "GITDIR")

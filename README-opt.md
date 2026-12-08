@@ -1,6 +1,8 @@
-# RELION CUDA optimization v11
+# RELION CUDA optimization v12
 
-This is a source release of the optimized RELION 5.1.1 fork, not an upstream RELION release. The same source builds all supported GPU profiles. v11 carries the v10 optimization defaults and the H15 CUDA stream-lifetime fix. On Pascal it defaults to the non-GEMM scorer, with experimental FP32 GEMM available as a CMake opt-in. No `RELION_*` tuning variables or custom build scripts are needed.
+This is a source release of the optimized RELION 5.1.1 fork, not an upstream RELION release. v12 adds exact host reuse of inverse-noise grids in ordinary single-body 2D CUDA likelihood refinements. Each MPI follower builds its own read-only grids once per iteration; the likelihood and weighted-sum DC rules, sampling, and reconstruction are unchanged. Unsupported modes use the previous path. Set `RELION_I85_NOISE_GRID=0` to opt out. The normal `I85_NOISE_GRID` log lines report how many grids the rank prepared and whether it used the cache; they are not timings.
+
+Pascal scoring is unchanged from v11: the non-GEMM scorer is the default, with experimental FP32 GEMM as a CMake opt-in. Keep the existing GEMM choice when switching builds. Native P100 speed on a production refinement has not been measured.
 
 ## Build and install
 
@@ -11,12 +13,13 @@ For a Pascal P100 (`sm_60`), with the CUDA 12 toolkit in `/usr/local/cuda-12.9`:
 ```sh
 cmake -S . -B build-p100 \
   -DCUDAToolkit_ROOT=/usr/local/cuda-12.9 -DCUDA_ARCH=60 \
-  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v11" -DFETCH_WEIGHTS=OFF
+  -DRELION_NATIVE_ARCH_VALUE=haswell \
+  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v12" -DFETCH_WEIGHTS=OFF
 cmake --build build-p100 --parallel 8
 cmake --install build-p100
 ```
 
-For an RTX 40-series GPU (Ada, `sm_89`), choose `-DCUDA_ARCH=89` and a toolkit supporting it. To distribute one build for both devices, use CUDA 12, a fresh build directory and `'-DCUDA_ARCH=60;89'`. Pass the actual architecture(s) of the deployment GPU(s), not those of the build machine. The default CMake build type is `Release`. On x86-64, the optimized host build defaults to `x86-64-v3` (e.g. Haswell or Zen and newer); add `-DRELION_NATIVE_ARCH=OFF` if deploying on an older host CPU.
+For an RTX 40-series GPU (Ada, `sm_89`), choose `-DCUDA_ARCH=89` and a toolkit supporting it. To distribute one build for both devices, use CUDA 12, a fresh build directory and `'-DCUDA_ARCH=60;89'`. Pass the actual architecture(s) of the deployment GPU(s), not those of the build machine. The default CMake build type is `Release`. On x86-64, the optimized host build defaults to `x86-64-v3` (e.g. Haswell or Zen and newer); the example explicitly selects Haswell for compilers that do not recognize the newer `x86-64-v3` spelling. Use a host compiler supported by both your CUDA toolkit and RELION. Add `-DRELION_NATIVE_ARCH=OFF` if deploying on an older host CPU.
 
 | CUDA target | Automatic scoring and backprojection profile |
 | --- | --- |

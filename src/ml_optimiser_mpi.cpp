@@ -1078,6 +1078,7 @@ void MlOptimiserMpi::initialiseWorkLoad()
 // local-search iterations only. H13-S3: the default was 3 while the global iterations were host-bound; with less host
 // work per particle (H7-S7..S10, H8-S2) they time-slice the GPU like the local loop, and turns in every iteration
 // gave FIX-BG-L3 it2 -0.8 s and global it3-10 -0.8 s at --j 8. Explicit values apply to turn groups of any size.
+// I77: without an explicit value, multi-body iterations (nr_bodies > 1) take no turns (see h10TurnsThisIter).
 static bool h10TurnsExplicit()
 {
 	static const bool x = [] { const char *e = getenv("RELION_H10_TURNS"); return e != NULL && *e; }();
@@ -1323,7 +1324,15 @@ void MlOptimiserMpi::expectation()
 	if (h10TurnsMode() > 0)
 	{
 		if (node->rank == first_follower)
+		{
 			h10TurnsThisIter = (h10TurnsMode() <= 2 || mymodel.orientational_prior_mode != NOPRIOR) ? 1 : 0;
+			// I77: multi-body particle loops keep far more host work per particle (stock body priors, CPU subtraction of
+			// the other bodies, per-body image preparation; [[EXP-I63-MB-CENSUS]]), and turns left the GPU idle for most
+			// of each serialised loop. By default the followers therefore run multi-body loops concurrently. An explicit
+			// RELION_H10_TURNS keeps its meaning (RELION_H10_TURNS=2 restores the v12 behaviour).
+			if (!h10TurnsExplicit() && mymodel.nr_bodies > 1)
+				h10TurnsThisIter = 0;
+		}
 		node->relion_MPI_Bcast(&h10TurnsThisIter, 1, MPI_INT, first_follower, MPI_COMM_WORLD);
 	}
 

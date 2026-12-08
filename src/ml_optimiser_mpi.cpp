@@ -3645,7 +3645,7 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 			Iunreg.setStatisticsInHeader();
 			Iunreg.setSamplingRateInHeader(mymodel.pixel_size);
 			// And write the resulting model to disc
-			Iunreg.write(fn_root+"_unfil.mrc");
+			{ I49_SCOPE("fsc: follower write unfil half map"); Iunreg.write(fn_root+"_unfil.mrc"); }
 		}
 
 		// reconstruct_rank1 also sends the current_size to the leader, so that it knows where to cut the FSC to zero
@@ -3655,10 +3655,11 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 		if (node->rank == 0)
 			node->relion_MPI_Recv(&mymodel.current_size, 1, MPI_INT, reconstruct_rank1, MPITAG_INT, MPI_COMM_WORLD, status);
 
-		MPI_Barrier(MPI_COMM_WORLD);
+		{ I49_SCOPE("fsc: barrier before leader FSC"); MPI_Barrier(MPI_COMM_WORLD); }
 
 		if (node->rank == 0) // Let's do this on the leader (hopefully it has more memory)
 		{
+			I49_SCOPE("fsc: leader solvent-corrected FSC (total)");
 			if (mymodel.nr_bodies > 1)
 				std::cout << " Calculating solvent-corrected gold-standard FSC for " << ibody+1 << "th body ..."<< std::endl;
 			else
@@ -3683,8 +3684,11 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 			}
 			fn_root1 += "_unfil.mrc";
 			fn_root2 += "_unfil.mrc";
-			Iunreg1.read(fn_root1);
-			Iunreg2.read(fn_root2);
+			{
+				I49_SCOPE("fsc: leader read half maps");
+				Iunreg1.read(fn_root1);
+				Iunreg2.read(fn_root2);
+			}
 			Iunreg1().setXmippOrigin();
 			Iunreg2().setXmippOrigin();
 
@@ -3692,7 +3696,7 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 			MultidimArray<RFLOAT> fsc_unmasked, fsc_masked, fsc_random_masked, fsc_true;
 
 			// Calculate FSC of the unmasked maps
-			getFSC(Iunreg1(), Iunreg2(), fsc_unmasked);
+			{ I49_SCOPE("fsc: leader getFSC"); getFSC(Iunreg1(), Iunreg2(), fsc_unmasked); }
 
 			Image<RFLOAT> Imask;
 			if (mymodel.nr_bodies > 1)
@@ -3706,11 +3710,14 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 			Imask().setXmippOrigin();
 			Iunreg1() *= Imask();
 			Iunreg2() *= Imask();
-			getFSC(Iunreg1(), Iunreg2(), fsc_masked);
+			{ I49_SCOPE("fsc: leader getFSC"); getFSC(Iunreg1(), Iunreg2(), fsc_masked); }
 
 			// To save memory re-read the same input maps again and randomize phases before masking
-			Iunreg1.read(fn_root1);
-			Iunreg2.read(fn_root2);
+			{
+				I49_SCOPE("fsc: leader read half maps");
+				Iunreg1.read(fn_root1);
+				Iunreg2.read(fn_root2);
+			}
 			Iunreg1().setXmippOrigin();
 			Iunreg2().setXmippOrigin();
 
@@ -3730,12 +3737,15 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 				{
 					std::cout.width(35); std::cout << std::left << "  + randomize phases beyond: "; std::cout << XSIZE(Iunreg1())* mymodel.pixel_size / randomize_at << " Angstroms" << std::endl;
 				}
-				randomizePhasesBeyond(Iunreg1(), randomize_at);
-				randomizePhasesBeyond(Iunreg2(), randomize_at);
+				{
+					I49_SCOPE("fsc: leader randomizePhasesBeyond");
+					randomizePhasesBeyond(Iunreg1(), randomize_at);
+					randomizePhasesBeyond(Iunreg2(), randomize_at);
+				}
 				// Mask randomized phases maps and calculated fsc_random_masked
 				Iunreg1() *= Imask();
 				Iunreg2() *= Imask();
-				getFSC(Iunreg1(), Iunreg2(), fsc_random_masked);
+				{ I49_SCOPE("fsc: leader getFSC"); getFSC(Iunreg1(), Iunreg2(), fsc_random_masked); }
 
 				// Now that we have fsc_masked and fsc_random_masked, calculate fsc_true according to Richard's formula
 				// FSC_true = FSC_t - FSC_n / ( )
@@ -4485,7 +4495,7 @@ void MlOptimiserMpi::iterate()
 #ifndef DEBUG_RECONSTRUCTION
 		if ((do_auto_refine && has_converged) || do_keep_debug_reconstruct_files)
 #endif
-			writeTemporaryDataAndWeightArrays();
+		{ I49_SCOPE("it: writeTemporaryDataAndWeightArrays"); writeTemporaryDataAndWeightArrays(); }
 
 		// Inside iterative refinement: do FSC-calculation BEFORE the solvent flattening, otherwise over-estimation of resolution
 		// anyway, now that this is done inside BPref, there would be no other way...
@@ -4572,6 +4582,7 @@ void MlOptimiserMpi::iterate()
 			// Upon convergence join the two random halves
 			if (do_join_random_halves || do_always_join_random_halves)
 			{
+				I49_SCOPE("it: combineWeightedSumsTwoRandomHalves");
 				if (combine_weights_thru_disc)
 					combineWeightedSumsTwoRandomHalvesViaFile();
 				else

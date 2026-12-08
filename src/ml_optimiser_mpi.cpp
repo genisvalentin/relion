@@ -3557,6 +3557,91 @@ void MlOptimiserMpi::joinTwoHalvesAtLowResolution()
 #endif
 }
 
+// I78: the leader's per-body solvent-corrected FSC. RELION_I78_FSC: unset/1 = read each half map once and process the
+// two halves concurrently (own FourierTransformers, at most two threads of --j), with the random phases drawn first in
+// the stock order; 0 = the stock sequential code; 2 = run the stock code (recording its phases), then the new path with
+// those phases, and abort unless every FSC curve matches bitwise. Results do not depend on the thread count: each half
+// sees the same operations as in the stock code, and the stock code draws n phases for half 1 and then n for half 2 in
+// FFTW-transform element order, which is the order used here.
+static int i78Mode()
+{
+	static const int m = [] { const char *e = getenv("RELION_I78_FSC"); return (e != NULL && *e) ? atoi(e) : 1; }();
+	return m;
+}
+
+// randomizePhasesBeyond (src/fftw.cpp) with given phases (phases != NULL), or drawing them with rnd_unif and appending
+// them to *record (record != NULL)
+static void i78RandomizePhasesBeyond(MultidimArray<RFLOAT> &v, int index, const RFLOAT *phases, std::vector<RFLOAT> *record)
+{
+	MultidimArray< Complex > FT;
+	FourierTransformer transformer;
+	transformer.FourierTransform(v, FT, false);
+	int index2 = index*index;
+	size_t n = 0;
+	FOR_ALL_ELEMENTS_IN_FFTW_TRANSFORM(FT)
+	{
+		if (kp*kp + ip*ip + jp*jp >= index2)
+		{
+			RFLOAT mag = abs(DIRECT_A3D_ELEM(FT, k, i, j));
+			RFLOAT phas = (phases != NULL) ? phases[n] : rnd_unif(0., 2.*PI);
+			if (record != NULL)
+				record->push_back(phas);
+			n++;
+			RFLOAT realval = mag * cos(phas);
+			RFLOAT imagval = mag * sin(phas);
+			DIRECT_A3D_ELEM(FT, k, i, j) = Complex(realval, imagval);
+		}
+	}
+	transformer.inverseFourierTransform();
+}
+
+// number of phases randomizePhasesBeyond draws for a transform of this shape
+static size_t i78CountBeyond(const MultidimArray<Complex> &FT, int index)
+{
+	int index2 = index*index;
+	size_t n = 0;
+	FOR_ALL_ELEMENTS_IN_FFTW_TRANSFORM(FT)
+		if (kp*kp + ip*ip + jp*jp >= index2)
+			n++;
+	return n;
+}
+
+struct I78Curves { MultidimArray<RFLOAT> unmasked, masked, random_masked, fsc_true; int randomize_at = -1; long int xsize = 0; };
+
+// fsc_true from the masked and phase-randomised masked curves (stock formula)
+static void i78FscTrue(I78Curves &c)
+{
+	c.fsc_true.resize(c.masked);
+	FOR_ALL_DIRECT_ELEMENTS_IN_ARRAY1D(c.fsc_true)
+	{
+		// 29jan2015: let's move this 2 shells upwards, because of small artefacts near the resolution of randomisation!
+		if (i < c.randomize_at + 2)
+		{
+			DIRECT_A1D_ELEM(c.fsc_true, i) = DIRECT_A1D_ELEM(c.masked, i);
+		}
+		else
+		{
+			RFLOAT fsct = DIRECT_A1D_ELEM(c.masked, i);
+			RFLOAT fscn = DIRECT_A1D_ELEM(c.random_masked, i);
+			if (fscn > fsct)
+				DIRECT_A1D_ELEM(c.fsc_true, i) = 0.;
+			else
+				DIRECT_A1D_ELEM(c.fsc_true, i) = (fsct - fscn) / (1. - fscn);
+		}
+	}
+}
+
+// first shell (> 0) where the unmasked FSC drops below 0.8, or -1
+static int i78RandomizeAt(const MultidimArray<RFLOAT> &fsc_unmasked)
+{
+	FOR_ALL_DIRECT_ELEMENTS_IN_ARRAY1D(fsc_unmasked)
+	{
+		if (i > 0 && DIRECT_A1D_ELEM(fsc_unmasked, i) < 0.8)
+			return i;
+	}
+	return -1;
+}
+
 void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC()
 {
 	if (!do_grad && subset_size > 0)
@@ -3628,7 +3713,6 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 				std::cout << " Calculating solvent-corrected gold-standard FSC ..."<< std::endl;
 
 			// Read in the half-reconstruction from rank2 and perform the postprocessing-like FSC correction
-			Image<RFLOAT> Iunreg1, Iunreg2;
 			FileName fn_root1, fn_root2;
 			if (iter > -1)
 				fn_root1.compose(fn_out+"_it", iter, "", 3);
@@ -3646,16 +3730,6 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 			}
 			fn_root1 += "_unfil.mrc";
 			fn_root2 += "_unfil.mrc";
-			Iunreg1.read(fn_root1);
-			Iunreg2.read(fn_root2);
-			Iunreg1().setXmippOrigin();
-			Iunreg2().setXmippOrigin();
-
-			// Now do phase-randomisation FSC-correction for the solvent mask
-			MultidimArray<RFLOAT> fsc_unmasked, fsc_masked, fsc_random_masked, fsc_true;
-
-			// Calculate FSC of the unmasked maps
-			getFSC(Iunreg1(), Iunreg2(), fsc_unmasked);
 
 			Image<RFLOAT> Imask;
 			if (mymodel.nr_bodies > 1)
@@ -3667,67 +3741,136 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 				Imask.read(fn_mask);
 			}
 			Imask().setXmippOrigin();
-			Iunreg1() *= Imask();
-			Iunreg2() *= Imask();
-			getFSC(Iunreg1(), Iunreg2(), fsc_masked);
 
-			// To save memory re-read the same input maps again and randomize phases before masking
-			Iunreg1.read(fn_root1);
-			Iunreg2.read(fn_root2);
-			Iunreg1().setXmippOrigin();
-			Iunreg2().setXmippOrigin();
-
-			// Check at which resolution shell the FSC drops below 0.8
-			int randomize_at = -1;
-			FOR_ALL_DIRECT_ELEMENTS_IN_ARRAY1D(fsc_unmasked)
+			// The stock sequential code; record != NULL records the drawn phases (half 1, then half 2)
+			auto stock = [&](I78Curves &c, std::vector<RFLOAT> *record)
 			{
-				if (i > 0 && DIRECT_A1D_ELEM(fsc_unmasked, i) < 0.8)
+				Image<RFLOAT> Iunreg1, Iunreg2;
+				Iunreg1.read(fn_root1);
+				Iunreg2.read(fn_root2);
+				Iunreg1().setXmippOrigin();
+				Iunreg2().setXmippOrigin();
+				c.xsize = XSIZE(Iunreg1());
+
+				// Calculate FSC of the unmasked maps
+				getFSC(Iunreg1(), Iunreg2(), c.unmasked);
+
+				Iunreg1() *= Imask();
+				Iunreg2() *= Imask();
+				getFSC(Iunreg1(), Iunreg2(), c.masked);
+
+				// To save memory re-read the same input maps again and randomize phases before masking
+				Iunreg1.read(fn_root1);
+				Iunreg2.read(fn_root2);
+				Iunreg1().setXmippOrigin();
+				Iunreg2().setXmippOrigin();
+
+				c.randomize_at = i78RandomizeAt(c.unmasked);
+				if (c.randomize_at > 0)
 				{
-					randomize_at = i;
-					break;
+					i78RandomizePhasesBeyond(Iunreg1(), c.randomize_at, NULL, record);
+					i78RandomizePhasesBeyond(Iunreg2(), c.randomize_at, NULL, record);
+					// Mask randomized phases maps and calculated fsc_random_masked
+					Iunreg1() *= Imask();
+					Iunreg2() *= Imask();
+					getFSC(Iunreg1(), Iunreg2(), c.random_masked);
+					i78FscTrue(c);
 				}
+			};
+
+			// I78 path: both halves concurrently; phases == NULL draws them here in the stock order
+			auto halves = [&](I78Curves &c, const RFLOAT *phases)
+			{
+				MultidimArray<RFLOAT> map[2];
+				MultidimArray<Complex> FTu[2], FTm[2], FTr[2];
+				const int nt = std::min(2, h13HostThreads());
+				#pragma omp parallel for num_threads(nt) schedule(static, 1)
+				for (int h = 0; h < 2; h++)
+				{
+					Image<RFLOAT> I;
+					I.read(h == 0 ? fn_root1 : fn_root2);
+					I().setXmippOrigin();
+					map[h] = I();
+					{
+						FourierTransformer t1;
+						t1.FourierTransform(map[h], FTu[h]);
+					}
+					MultidimArray<RFLOAT> m = map[h];
+					m *= Imask();
+					FourierTransformer t2;
+					t2.FourierTransform(m, FTm[h]);
+				}
+				c.xsize = XSIZE(map[0]);
+				getFSC(FTu[0], FTu[1], c.unmasked);
+				getFSC(FTm[0], FTm[1], c.masked);
+				c.randomize_at = i78RandomizeAt(c.unmasked);
+				if (c.randomize_at > 0)
+				{
+					const size_t n = i78CountBeyond(FTu[0], c.randomize_at);
+					if (i78CountBeyond(FTu[1], c.randomize_at) != n)
+						REPORT_ERROR("I78: half maps have different transform shapes");
+					std::vector<RFLOAT> drawn;
+					if (phases == NULL)
+					{
+						drawn.resize(2 * n);
+						for (size_t q = 0; q < 2 * n; q++)
+							drawn[q] = rnd_unif(0., 2.*PI);
+						phases = drawn.data();
+					}
+					for (int h = 0; h < 2; h++)
+					{
+						FTu[h].clear();
+						FTm[h].clear();
+					}
+					#pragma omp parallel for num_threads(nt) schedule(static, 1)
+					for (int h = 0; h < 2; h++)
+					{
+						i78RandomizePhasesBeyond(map[h], c.randomize_at, phases + h * n, NULL);
+						map[h] *= Imask();
+						FourierTransformer t3;
+						t3.FourierTransform(map[h], FTr[h]);
+					}
+					getFSC(FTr[0], FTr[1], c.random_masked);
+					i78FscTrue(c);
+				}
+			};
+
+			I78Curves c;
+			const int mode = i78Mode();
+			if (mode == 0)
+				stock(c, NULL);
+			else if (mode == 2)
+			{
+				std::vector<RFLOAT> record;
+				stock(c, &record);
+				I78Curves c2;
+				halves(c2, record.empty() ? NULL : record.data());
+				auto same = [](const MultidimArray<RFLOAT> &a, const MultidimArray<RFLOAT> &b)
+				{ return MULTIDIM_SIZE(a) == MULTIDIM_SIZE(b) && (MULTIDIM_SIZE(a) == 0 ||
+				         std::memcmp(MULTIDIM_ARRAY(a), MULTIDIM_ARRAY(b), MULTIDIM_SIZE(a) * sizeof(RFLOAT)) == 0); };
+				const bool rnd = c.randomize_at > 0;
+				if (c2.randomize_at != c.randomize_at || !same(c.unmasked, c2.unmasked) || !same(c.masked, c2.masked) ||
+				    (rnd && (!same(c.random_masked, c2.random_masked) || !same(c.fsc_true, c2.fsc_true))))
+					REPORT_ERROR("I78_CHECK: solvent-corrected FSC of the concurrent path differs from the stock code");
+				std::cout << " I78_CHECK ok body=" << ibody + 1 << " randomize_at=" << c.randomize_at << " phases=" << record.size() << std::endl;
 			}
-			if (randomize_at > 0)
+			else
+				halves(c, NULL);
+
+			if (c.randomize_at > 0)
 			{
 				if (verb > 0)
 				{
-					std::cout.width(35); std::cout << std::left << "  + randomize phases beyond: "; std::cout << XSIZE(Iunreg1())* mymodel.pixel_size / randomize_at << " Angstroms" << std::endl;
+					std::cout.width(35); std::cout << std::left << "  + randomize phases beyond: "; std::cout << c.xsize * mymodel.pixel_size / c.randomize_at << " Angstroms" << std::endl;
 				}
-				randomizePhasesBeyond(Iunreg1(), randomize_at);
-				randomizePhasesBeyond(Iunreg2(), randomize_at);
-				// Mask randomized phases maps and calculated fsc_random_masked
-				Iunreg1() *= Imask();
-				Iunreg2() *= Imask();
-				getFSC(Iunreg1(), Iunreg2(), fsc_random_masked);
-
-				// Now that we have fsc_masked and fsc_random_masked, calculate fsc_true according to Richard's formula
-				// FSC_true = FSC_t - FSC_n / ( )
-				fsc_true.resize(fsc_masked);
-				FOR_ALL_DIRECT_ELEMENTS_IN_ARRAY1D(fsc_true)
-				{
-					// 29jan2015: let's move this 2 shells upwards, because of small artefacts near the resolution of randomisation!
-					if (i < randomize_at + 2)
-					{
-						DIRECT_A1D_ELEM(fsc_true, i) = DIRECT_A1D_ELEM(fsc_masked, i);
-					}
-					else
-					{
-						RFLOAT fsct = DIRECT_A1D_ELEM(fsc_masked, i);
-						RFLOAT fscn = DIRECT_A1D_ELEM(fsc_random_masked, i);
-						if (fscn > fsct)
-							DIRECT_A1D_ELEM(fsc_true, i) = 0.;
-						else
-							DIRECT_A1D_ELEM(fsc_true, i) = (fsct - fscn) / (1. - fscn);
-					}
-				}
-				mymodel.fsc_halves_class[ibody] = fsc_true;
+				mymodel.fsc_halves_class[ibody] = c.fsc_true;
 			}
 			else
 			{
 				std::cerr << " WARNING: FSC curve between unmasked maps never drops below 0.8. Using unmasked FSC as FSC_true... "<<std::endl;
 				std::cerr << " WARNING: This message should go away during the later stages of refinement!" << std::endl;
 
-				mymodel.fsc_halves_class[ibody] = fsc_unmasked;
+				mymodel.fsc_halves_class[ibody] = c.unmasked;
 			}
 
 			// Set fsc_halves_class explicitly to zero beyond the current_size

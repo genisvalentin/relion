@@ -21,9 +21,10 @@ def check(log, expected):
 
 
 def l3(log):
-    # Single optics group at the model pixel size. The model STAR written
-    # after each E-step is an independent record of that update's current box.
+    # The model STAR gives the model (not optics) box. In FIX-BG-L3 the
+    # particle STAR has slightly larger pixels than the 1.244-A reference.
     run = log.parent/'run'
+    remap = 1.244531 / 1.244
     def box(path):
         vals = set(CURRENT.findall(path.read_text()))
         assert len(vals) == 1, (path, vals)
@@ -34,14 +35,14 @@ def l3(log):
     expect = []
     for i in iters:
         model = run/('run_model.star' if i==iters[-1] else f'run_it{i:03d}_half1_model.star')
-        fine = box(model)
+        fine = min(256, 2*math.ceil(0.5*remap*box(model)))
         if i==iters[-1]:
             assert fine == 256, fine
         # RELION sizes the Fourier window before changing the angular grid
         # for this update. Read the order from the preceding checkpoint.
         prev = run/f'run_it{i-1:03d}_sampling.star'
         order = int(ORDER.search(prev.read_text())[1])
-        coarse_cap = 2 * math.ceil(256*1.244*1.2 / (math.pi*200/(6*2**order)))
+        coarse_cap = 2 * math.ceil(256*1.244531*1.2 / (math.pi*200/(6*2**order)))
         expect.append((i, 1, min(coarse_cap, fine), fine))
     return expect
 

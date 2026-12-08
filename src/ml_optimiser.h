@@ -1103,6 +1103,14 @@ public:
 	 */
 	void updateImageSizeAndResolutionPointers();
 
+	// Side length of the particle's Fourier scoring window, not the
+	// packed half-spectrum width or the window used for reconstruction.
+	int expectationScoringBoxSize(int optics_group, bool coarse_pass) const
+	{
+	    return (strict_highres_exp > 0. || (coarse_pass && adaptive_oversampling > 0))
+	            ? image_coarse_size[optics_group] : image_current_size[optics_group];
+	}
+
 	/* Read image and its metadata from disc (threaded over all pooled particles)
 	 */
 	void getFourierTransformsAndCtfs(long int part_id, int ibody, int metadata_offset,

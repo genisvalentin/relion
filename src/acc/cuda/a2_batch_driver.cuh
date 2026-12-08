@@ -689,8 +689,7 @@ void stageAAlloc(MlClass *myInstance, Member &m, int thread_id)
 
 		XFLOAT scale_correction = baseMLO->do_scale_correction ? baseMLO->mymodel.scale_correction[group_id] : 1;
 
-		int exp_current_image_size = (baseMLO->strict_highres_exp > 0.|| baseMLO->adaptive_oversampling > 0) ?
-				baseMLO->image_coarse_size[optics_group] : baseMLO->image_current_size[optics_group];
+		const int exp_current_image_size = baseMLO->expectationScoringBoxSize(optics_group, true);
 		// H7-S10: device-built Fimg_/corr_img when s10minv != NULL (same factory stream as the particle's device data);
 		// host arrays only for the fallback or the check mode
 		XFLOAT *s10minv = h7s10PassMinv(accMLO, op, m.Fimg_, image_size, exp_current_image_size, optics_group);

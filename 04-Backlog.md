@@ -17,7 +17,7 @@ For iteration reduction, start with [[D0]] and see [[02-Roadmap#Next research â€
 
 ### Multi-body ribosome refinement
 
-Start with [[I62|a frozen ribosome fixture]] and [[I63|a v11 stage and dispatch census]]. The numbers in [[03-Results]] for consensus refinement are not a multi-body baseline. The source reviewed is `relion-opt-v11` (`3701edcc`), except for the separate I60 logging branch and H5 donor explicitly named in their issues.
+The accepted [[FIX-RIB-MB6K|6k three-body ribosome fixture]] and two native baseline repeats are in [[I62]] and [[EXP-I62-BASELINE-288]]. Next is [[I63|the stage and dispatch census]]; the numbers in [[03-Results]] for consensus refinement are not a multi-body baseline. The source reviewed is `relion-opt-v11` (`3701edcc`), except for the separate I60 logging branch and H5 donor explicitly named in their issues.
 
 - **Already eligible; qualify rather than re-port:** [[I64|BB7/BP8]] and [[I65|FD3 and related fine-path policies]]. [[I70|I60 logging]] needs a multi-body regression test; [[I71|thread and split crossover]] needs its own measured settings.
 - **Needs body-aware work:** [[I66|BB1/H5 for body priors]], [[I67|I49-S2 reference preparation]], [[I68|H7-S10 scoring-input residency]] and [[I69|H14 raw-image reuse]]. [[I74|A2 batching]] and [[I76|I59 accuracy overlap]] keep current fallbacks unless the census justifies revisiting them.

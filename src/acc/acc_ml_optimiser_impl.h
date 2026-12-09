@@ -6,6 +6,7 @@
 #include "src/acc/cuda/h14_wdiff.cuh"
 #endif
 #include "src/acc/acc_stage_timer.h"
+#include "src/acc/acc_i86_sig_orient.h"
 #include "src/acc/acc_ctf_cache_job.h"
 #include "src/acc/acc_ctf_cache_key.h"
 static omp_lock_t global_mutex;
@@ -4106,6 +4107,8 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 #endif
 			sorted_weights.allAlloc();
 			std::vector<AccPtr<XFLOAT> > eulers(baseMLO->mymodel.nr_classes, ptrFactory.make<XFLOAT>());
+			// I86-S1 (src/acc/acc_i86_sig_orient.h): per class, the number of fine orientations passed to wavg and BP
+			std::vector<unsigned long> i86_orient(baseMLO->mymodel.nr_classes, 0);
 
 			unsigned long classPos = 0;
 			delete _sws; _sws = new acc_stage_timer::Scope(acc_stage_timer::SW_MAP);
@@ -4139,6 +4142,29 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 				CTOC(accMLO->timer,"thisClassProjectionSetupCoarse");
 
 				long unsigned orientation_num(thisClassProjectionData.orientation_num[0]);
+
+				// I86-S1: keep only the fine orientations with at least one weight >= op.significant_weight (the test the
+				// kernels apply, in XFLOAT). Every kernel adds nothing for the others.
+				const XFLOAT i86_sigw = (XFLOAT) op.significant_weight;
+				std::vector<long> i86_new;   // compacted index per fine orientation, -1 = dropped
+				long unsigned i86_n = orientation_num;
+				if ((i86::mode() != 0 || i86::stats().enabled) && i86_sigw > std::numeric_limits<XFLOAT>::lowest())
+				{
+					i86_new.assign(orientation_num, -1);
+					for (long unsigned i = 0; i < thisClassFinePassWeights.weights.getSize(); i++)
+						if (thisClassFinePassWeights.weights[i] >= i86_sigw)
+							i86_new[thisClassFinePassWeights.rot_idx[i]] = 0;
+					i86_n = 0;
+					for (long unsigned o = 0; o < orientation_num; o++)
+						if (i86_new[o] == 0) i86_new[o] = (long) i86_n++;
+					i86::stats().add(baseMLO->mymodel.nr_bodies > 1 ? ibody : (int) iclass, orientation_num, i86_n);
+					if (i86::mode() == 0 || i86_n == orientation_num)
+					{
+						i86_new.clear();
+						i86_n = orientation_num;
+					}
+				}
+				i86_orient[iclass] = i86_n;
 
 				/*======================================================
 									PROJECTIONS
@@ -4192,6 +4218,12 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 						MBL,
 						MBR);
 
+				if (!i86_new.empty())   // I86-S1: move the kept matrices to the front, in fine-orientation order
+					for (long unsigned o = 0; o < orientation_num; o++)
+						if (i86_new[o] >= 0 && (long unsigned) i86_new[o] != o)
+							for (int k = 0; k < 9; k++)
+								eulers[iclass][(size_t) i86_new[o] * 9 + k] = eulers[iclass][(size_t) o * 9 + k];
+
 				eulers[iclass].deviceAlloc();
 				eulers[iclass].cpToDevice();
 
@@ -4203,14 +4235,23 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 
 				CTIC(accMLO->timer,"pre_wavg_map");
 
-				for (long unsigned i = 0; i < orientation_num*translation_num; i++)
+				for (long unsigned i = 0; i < i86_n*translation_num; i++)
 					sorted_weights[classPos+i] = std::numeric_limits<XFLOAT>::lowest();
 
-				for (long unsigned i = 0; i < thisClassFinePassWeights.weights.getSize(); i++)
-					sorted_weights[classPos+(thisClassFinePassWeights.rot_idx[i]) * translation_num + thisClassFinePassWeights.trans_idx[i] ]
+				if (i86_new.empty())
+					for (long unsigned i = 0; i < thisClassFinePassWeights.weights.getSize(); i++)
+						sorted_weights[classPos+(thisClassFinePassWeights.rot_idx[i]) * translation_num + thisClassFinePassWeights.trans_idx[i] ]
+										= thisClassFinePassWeights.weights[i];
+				else   // I86-S1: rows of kept orientations only (a dropped row holds no significant weight)
+					for (long unsigned i = 0; i < thisClassFinePassWeights.weights.getSize(); i++)
+					{
+						const long o = i86_new[thisClassFinePassWeights.rot_idx[i]];
+						if (o >= 0)
+							sorted_weights[classPos + (size_t) o * translation_num + thisClassFinePassWeights.trans_idx[i]]
 									= thisClassFinePassWeights.weights[i];
+					}
 
-				classPos+=orientation_num*translation_num;
+				classPos+=i86_n*translation_num;
 				CTOC(accMLO->timer,"pre_wavg_map");
 			}
 			sorted_weights.cpToDevice();
@@ -4243,7 +4284,12 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 									 KERNEL CALL
 				======================================================*/
 
-				long unsigned orientation_num(ProjectionData.orientation_num[iclass]);
+				long unsigned orientation_num(i86_orient[iclass]);   // I86-S1: significant fine orientations only
+				if (orientation_num == 0)
+				{
+					AAXA_pos += image_size;
+					continue;
+				}
 
 				AccProjectorKernel projKernel = AccProjectorKernel::makeKernel(
 						accMLO->bundle->projectors[iproj],
@@ -4332,7 +4378,12 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 				if ( baseMLO->is_som_iter && class_sum_weight[iclass] == 0)
 					continue;
 
-				long unsigned orientation_num(ProjectionData.orientation_num[iclass]);
+				long unsigned orientation_num(i86_orient[iclass]);   // I86-S1: significant fine orientations only
+				if (orientation_num == 0)
+				{
+					AAXA_pos += image_size;
+					continue;
+				}
 
 				AccProjectorKernel projKernel = AccProjectorKernel::makeKernel(
 						accMLO->bundle->projectors[iproj],

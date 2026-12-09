@@ -1279,7 +1279,44 @@ __global__ void __launch_bounds__(BP8_THREADS) cuda_kernel_backproject3D_bp8(
 				if ( ( xp * xp + yp * yp  + zp * zp ) <= max_r2_vol)
 				{
 					XFLOAT Fweight = (XFLOAT) 0.0, real = (XFLOAT) 0.0, imag = (XFLOAT) 0.0;
-					for (unsigned j = i; j < i_end; j++)
+					unsigned j = i;
+					if (TAB != 0)
+					{
+						// I86-S2: issue the table loads of four pairs before using them (memory-level parallelism; the
+						// loop is latency-bound at this kernel's occupancy). Same pair order and operations as below.
+						for (; j + 4 <= i_end; j += 4)
+						{
+							float2 v[4];
+#pragma unroll
+							for (int u = 0; u < 4; u++)
+								v[u] = g_tab[(size_t)s_pt[j + u] * img_xy + px];
+#pragma unroll
+							for (int u = 0; u < 4; u++)
+							{
+								XFLOAT weight;
+								if(CTF_PREMULTIPLIED)
+								{
+									weight = s_pw[j + u] * minvsigma2;
+									Fweight += weight * ctf;
+								}
+								else
+								{
+									weight = s_pw[j + u] * ctf * minvsigma2;
+									Fweight += weight * ctf;
+								}
+								if (TAB == 2)
+								{
+									XFLOAT cr, ci;
+									translatePixel(x, y, s_ptx[j + u], s_pty[j + u], img_real, img_imag, cr, ci);
+									nmis += (__float_as_uint(cr) != __float_as_uint(v[u].x)) || (__float_as_uint(ci) != __float_as_uint(v[u].y));
+									ncmp++;
+								}
+								real += v[u].x * weight;
+								imag += v[u].y * weight;
+							}
+						}
+					}
+					for (; j < i_end; j++)
 					{
 						XFLOAT weight;
 						if(CTF_PREMULTIPLIED)

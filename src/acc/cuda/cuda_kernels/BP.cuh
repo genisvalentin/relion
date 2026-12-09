@@ -9,6 +9,7 @@
 #include "src/acc/acc_backprojector.h"
 #include "src/acc/cuda/cuda_settings.h"
 #include "src/acc/cuda/cuda_kernels/cuda_device_utils.cuh"
+#include "src/acc/cuda/cuda_kernels/i86_shift_table.cuh"
 #include "src/acc/acc_kernel_impl_select.h"
 
 
@@ -1124,7 +1125,9 @@ __device__ __forceinline__ void bp8_scatter_cell(unsigned i000, unsigned mdl_x, 
 	}
 }
 
-template < bool CTF_PREMULTIPLIED >
+// I86-S2: TAB = 0 stock (translatePixel per pair), 1 = load the translated pixel from g_tab (i86_shift_table.cuh),
+// 2 = load it and also evaluate translatePixel, counting bitwise differences in g_chk = {mismatches, comparisons}.
+template < bool CTF_PREMULTIPLIED, int TAB = 0 >
 __global__ void __launch_bounds__(BP8_THREADS) cuda_kernel_backproject3D_bp8(
 		const XFLOAT * __restrict__ g_img_real,
 		const XFLOAT * __restrict__ g_img_imag,
@@ -1149,10 +1152,13 @@ __global__ void __launch_bounds__(BP8_THREADS) cuda_kernel_backproject3D_bp8(
 		unsigned mdl_x,
 		unsigned mdl_y,
 		int mdl_inity,
-		int mdl_initz)
+		int mdl_initz,
+		const float2 * __restrict__ g_tab = nullptr,
+		unsigned long long *g_chk = nullptr)
 {
 	__shared__ XFLOAT s_pw[BP8_CAP_PAIRS], s_ptx[BP8_CAP_PAIRS], s_pty[BP8_CAP_PAIRS];
 	__shared__ unsigned s_po[BP8_CAP_PAIRS];
+	__shared__ unsigned s_pt[TAB != 0 ? BP8_CAP_PAIRS : 1];   // I86-S2: translation index of each pair
 	__shared__ XFLOAT s_eul[BP8_MAX_ROUND_ORI * 6];
 	__shared__ unsigned s_wc[BP8_THREADS / 32];
 	__shared__ unsigned s_n;
@@ -1182,6 +1188,7 @@ __global__ void __launch_bounds__(BP8_THREADS) cuda_kernel_backproject3D_bp8(
 		minvsigma2 = g_Minvsigma2s[px]; ctf = g_ctfs[px];
 	}
 	const unsigned mdl_xy = mdl_x * mdl_y;
+	unsigned long long nmis = 0, ncmp = 0;   // I86-S2 check mode
 
 	// current voxel cell and its eight corner sums
 	bool have = false;
@@ -1235,8 +1242,13 @@ __global__ void __launch_bounds__(BP8_THREADS) cuda_kernel_backproject3D_bp8(
 				const unsigned pos = off + __popc(mask & ((1u << lane) - 1u));
 				const unsigned itrans = f % translation_num;
 				s_pw [pos] = w / weight_norm;
-				s_ptx[pos] = g_trans_x[itrans];
-				s_pty[pos] = g_trans_y[itrans];
+				if (TAB != 1)
+				{
+					s_ptx[pos] = g_trans_x[itrans];
+					s_pty[pos] = g_trans_y[itrans];
+				}
+				if (TAB != 0)
+					s_pt[pos] = itrans;
 				s_po [pos] = f / translation_num;      // orientation relative to o0
 			}
 			__syncthreads();
@@ -1267,7 +1279,44 @@ __global__ void __launch_bounds__(BP8_THREADS) cuda_kernel_backproject3D_bp8(
 				if ( ( xp * xp + yp * yp  + zp * zp ) <= max_r2_vol)
 				{
 					XFLOAT Fweight = (XFLOAT) 0.0, real = (XFLOAT) 0.0, imag = (XFLOAT) 0.0;
-					for (unsigned j = i; j < i_end; j++)
+					unsigned j = i;
+					if (TAB != 0)
+					{
+						// I86-S2: issue the table loads of four pairs before using them (memory-level parallelism; the
+						// loop is latency-bound at this kernel's occupancy). Same pair order and operations as below.
+						for (; j + 4 <= i_end; j += 4)
+						{
+							float2 v[4];
+#pragma unroll
+							for (int u = 0; u < 4; u++)
+								v[u] = g_tab[(size_t)s_pt[j + u] * img_xy + px];
+#pragma unroll
+							for (int u = 0; u < 4; u++)
+							{
+								XFLOAT weight;
+								if(CTF_PREMULTIPLIED)
+								{
+									weight = s_pw[j + u] * minvsigma2;
+									Fweight += weight * ctf;
+								}
+								else
+								{
+									weight = s_pw[j + u] * ctf * minvsigma2;
+									Fweight += weight * ctf;
+								}
+								if (TAB == 2)
+								{
+									XFLOAT cr, ci;
+									translatePixel(x, y, s_ptx[j + u], s_pty[j + u], img_real, img_imag, cr, ci);
+									nmis += (__float_as_uint(cr) != __float_as_uint(v[u].x)) || (__float_as_uint(ci) != __float_as_uint(v[u].y));
+									ncmp++;
+								}
+								real += v[u].x * weight;
+								imag += v[u].y * weight;
+							}
+						}
+					}
+					for (; j < i_end; j++)
 					{
 						XFLOAT weight;
 						if(CTF_PREMULTIPLIED)
@@ -1281,7 +1330,21 @@ __global__ void __launch_bounds__(BP8_THREADS) cuda_kernel_backproject3D_bp8(
 							Fweight += weight * ctf;
 						}
 						XFLOAT temp_real, temp_imag;
-						translatePixel(x, y, s_ptx[j], s_pty[j], img_real, img_imag, temp_real, temp_imag);
+						if (TAB == 0)
+							translatePixel(x, y, s_ptx[j], s_pty[j], img_real, img_imag, temp_real, temp_imag);
+						else
+						{
+							const float2 v = g_tab[(size_t)s_pt[j] * img_xy + px];
+							temp_real = v.x;
+							temp_imag = v.y;
+							if (TAB == 2)
+							{
+								XFLOAT cr, ci;
+								translatePixel(x, y, s_ptx[j], s_pty[j], img_real, img_imag, cr, ci);
+								nmis += (__float_as_uint(cr) != __float_as_uint(v.x)) || (__float_as_uint(ci) != __float_as_uint(v.y));
+								ncmp++;
+							}
+						}
 						real += temp_real * weight;
 						imag += temp_imag * weight;
 					}
@@ -1345,6 +1408,11 @@ __global__ void __launch_bounds__(BP8_THREADS) cuda_kernel_backproject3D_bp8(
 #ifdef BP8_TWO_CELLS
 	if (have2) bp8_scatter_cell(cur2, mdl_x, mdl_xy, acc2_r, acc2_i, acc2_w, g_model_real, g_model_imag, g_model_weight);
 #endif
+	if (TAB == 2 && ncmp > 0)
+	{
+		atomicAdd(&g_chk[0], nmis);
+		atomicAdd(&g_chk[1], ncmp);
+	}
 }
 
 #endif /* CUDA_PB_KERNELS_CUH_ */

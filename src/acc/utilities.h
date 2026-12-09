@@ -994,6 +994,24 @@ void kernel_wavg(
 		if (orientation_num == 0)
 			return;
 		dim3 grid((image_size + WAVG_TILED_BLOCK_SIZE - 1) / WAVG_TILED_BLOCK_SIZE, orientation_num);
+		// I86-S2: translated-image table of this image, built by storeWeightedSums (cuda_kernels/i86_shift_table.cuh)
+		const i86tab::Ctx &tc = i86tab::ctx();
+		if (tc.wavg != nullptr && tc.T == translation_num && tc.np == image_size && tc.src_wavg == g_img_real &&
+				tc.trans_x == g_trans_x && projector.imgX == tc.wavg_imgX && projector.imgY == tc.wavg_imgY &&
+				projector.maxR == tc.wavg_maxR)
+		{
+			if (tc.chk != nullptr)
+				cuda_kernel_wavg_tiled<REFCTF,REF3D,WAVG_TILED_BLOCK_SIZE,2><<<grid,WAVG_TILED_BLOCK_SIZE,4*translation_num*sizeof(XFLOAT),stream>>>(
+					g_eulers, projector, image_size, g_img_real, g_img_imag, g_trans_x, g_trans_y, g_weights, g_ctfs,
+					g_wdiff2s_parts, g_wdiff2s_AA, g_wdiff2s_XA, translation_num, weight_norm, significant_weight, part_scale,
+					tc.wavg, tc.chk);
+			else
+				cuda_kernel_wavg_tiled<REFCTF,REF3D,WAVG_TILED_BLOCK_SIZE,1><<<grid,WAVG_TILED_BLOCK_SIZE,4*translation_num*sizeof(XFLOAT),stream>>>(
+					g_eulers, projector, image_size, g_img_real, g_img_imag, g_trans_x, g_trans_y, g_weights, g_ctfs,
+					g_wdiff2s_parts, g_wdiff2s_AA, g_wdiff2s_XA, translation_num, weight_norm, significant_weight, part_scale,
+					tc.wavg, nullptr);
+			return;
+		}
 		cuda_kernel_wavg_tiled<REFCTF,REF3D,WAVG_TILED_BLOCK_SIZE><<<grid,WAVG_TILED_BLOCK_SIZE,3*translation_num*sizeof(XFLOAT),stream>>>(
 			g_eulers,
 			projector,

@@ -9,6 +9,7 @@
 #include "src/acc/acc_projectorkernel_impl.h"
 #include "src/acc/cuda/cuda_settings.h"
 #include "src/acc/cuda/cuda_kernels/cuda_device_utils.cuh"
+#include "src/acc/cuda/cuda_kernels/i86_shift_table.cuh"
 #include "src/acc/acc_kernel_impl_select.h"
 
 template<bool REFCTF, bool REF3D, bool DATA3D, int block_sz>
@@ -166,7 +167,10 @@ __global__ void cuda_kernel_wavg(
  *
  * Dynamic shared memory: 3*translation_num XFLOATs.
  */
-template<bool REFCTF, bool REF3D, int block_sz>
+// I86-S2: TAB = 0 stock (translatePixel per pair), 1 = load the translated pixel from g_tab (i86_shift_table.cuh),
+// 2 = load it and also evaluate translatePixel, counting bitwise differences in g_chk = {mismatches, comparisons}.
+// TAB != 0 needs 4*translation_num XFLOATs of dynamic shared memory (translation indices after s_ty).
+template<bool REFCTF, bool REF3D, int block_sz, int TAB = 0>
 __global__ void __launch_bounds__(block_sz) cuda_kernel_wavg_tiled(
 		const XFLOAT * __restrict__ g_eulers,
 		AccProjectorKernel projector,
@@ -183,12 +187,15 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_wavg_tiled(
 		unsigned long translation_num,
 		XFLOAT weight_norm,
 		XFLOAT significant_weight,
-		XFLOAT part_scale)
+		XFLOAT part_scale,
+		const float2 * __restrict__ g_tab = nullptr,
+		unsigned long long *g_chk = nullptr)
 {
 	extern __shared__ XFLOAT wavg_tiled_smem[];
 	XFLOAT *s_w  = wavg_tiled_smem;
 	XFLOAT *s_tx = &wavg_tiled_smem[translation_num];
 	XFLOAT *s_ty = &wavg_tiled_smem[2*translation_num];
+	unsigned *s_ti = (unsigned *)&wavg_tiled_smem[3*translation_num];   // TAB != 0 only
 	__shared__ XFLOAT s_eulers[9];
 	__shared__ int s_nsig;
 
@@ -217,8 +224,13 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_wavg_tiled(
 			{
 				int pos = base + __popc(mask & ((1u << tid) - 1u));
 				s_w [pos] = w / weight_norm;
-				s_tx[pos] = g_trans_x[itrans];
-				s_ty[pos] = g_trans_y[itrans];
+				if (TAB != 1)
+				{
+					s_tx[pos] = g_trans_x[itrans];
+					s_ty[pos] = g_trans_y[itrans];
+				}
+				if (TAB != 0)
+					s_ti[pos] = (unsigned)itrans;
 			}
 			base += __popc(mask);
 		}
@@ -275,11 +287,25 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_wavg_tiled(
 	XFLOAT img_imag = g_img_imag[pixel];
 
 	XFLOAT sum_parts = (XFLOAT)0.0, sum_XA = (XFLOAT)0.0, sum_A2 = (XFLOAT)0.0;
+	unsigned long long nmis = 0;
 	for (int i = 0; i < nsig; i++)
 	{
 		const XFLOAT weight = s_w[i];
 		XFLOAT trans_real, trans_imag;
-		translatePixel(x, y, s_tx[i], s_ty[i], img_real, img_imag, trans_real, trans_imag);
+		if (TAB == 0)
+			translatePixel(x, y, s_tx[i], s_ty[i], img_real, img_imag, trans_real, trans_imag);
+		else
+		{
+			const float2 v = g_tab[(size_t)s_ti[i] * image_size + pixel];
+			trans_real = v.x;
+			trans_imag = v.y;
+			if (TAB == 2)
+			{
+				XFLOAT cr, ci;
+				translatePixel(x, y, s_tx[i], s_ty[i], img_real, img_imag, cr, ci);
+				nmis += (__float_as_uint(cr) != __float_as_uint(v.x)) || (__float_as_uint(ci) != __float_as_uint(v.y));
+			}
+		}
 
 		XFLOAT diff_real = ref_real - trans_real;
 		XFLOAT diff_imag = ref_imag - trans_imag;
@@ -287,6 +313,12 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_wavg_tiled(
 		sum_parts += weight * (diff_real*diff_real + diff_imag*diff_imag);
 		sum_XA    += weight * ( ref_real * trans_real + ref_imag * trans_imag);
 		sum_A2    += weight * ( ref_real*ref_real  +  ref_imag*ref_imag );
+	}
+
+	if (TAB == 2)
+	{
+		atomicAdd(&g_chk[0], nmis);
+		atomicAdd(&g_chk[1], (unsigned long long)nsig);
 	}
 
 	cuda_atomic_add(&g_wdiff2s_XA[pixel], sum_XA);

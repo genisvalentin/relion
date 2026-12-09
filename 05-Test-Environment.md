@@ -79,6 +79,13 @@ On 2026-12-09 the testbed owner misattributed its own work (verified from the pr
 - **Other sessions:** they report proposed testbed actions to the user instead of acting, and change the vault only for their own topic, in atomic commits.
 - **Before queuing or committing:** check `ps` for queues you did not launch and `git log` here for commits you did not make. If either appears, stop and ask the user.
 
+## Test policy (user, 2026-12-09)
+
+- **Integration runs: one.** An integration candidate gets a single L3 run to catch problems: gates against the control, check modes in the smoke. No brackets and no repeats. Each issue's own benchmark carries its speed claim.
+  - **Earlier runs:** INT17 (two runs plus a native bracket) and INT18 (two runs plus an INT17 bracket) used more; they stand as recorded.
+- **No re-runs of completed benchmarks.** v2 results stand as recorded.
+- **Future jobs use FIX-RIB-MB6K v3** (the user's new body masks; [[FIX-RIB-MB6K]]).
+
 ## Cleanup audit (2026-12-09)
 
 - **Whole-testbed sweep:** `clean_runs.py` over every `runs/*/` except the live `runs/INT18`. Only the completed, shipped [[I82]] campaign still held intermediates.

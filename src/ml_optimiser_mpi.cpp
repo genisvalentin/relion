@@ -3669,22 +3669,27 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 				Iunreg() = mymodel.Iref[ibody];
 			}
 			else {
+				I49_SCOPE("fsc: F BPref copy + reconstruct");
 				BackProjector BPextra(wsum_model.BPref[ibody]);
 				BPextra.reconstruct(Iunreg(), gridding_nr_iter, false, dummy);
 			}
 
 			if (mymodel.nr_bodies > 1)
 			{
+				I49_SCOPE("fsc: F selfTranslate to COM");
 				// 19may2015 translate the reconstruction back to its C.O.M.
 				selfTranslate(Iunreg(), mymodel.com_bodies[ibody], DONT_WRAP);
 			}
 
-			// Update header information
-			Iunreg().setXmippOrigin();
-			Iunreg.setStatisticsInHeader();
-			Iunreg.setSamplingRateInHeader(mymodel.pixel_size);
-			// And write the resulting model to disc
-			Iunreg.write(fn_root+"_unfil.mrc");
+			{
+				I49_SCOPE("fsc: F header statistics + write");
+				// Update header information
+				Iunreg().setXmippOrigin();
+				Iunreg.setStatisticsInHeader();
+				Iunreg.setSamplingRateInHeader(mymodel.pixel_size);
+				// And write the resulting model to disc
+				Iunreg.write(fn_root+"_unfil.mrc");
+			}
 		}
 
 		// reconstruct_rank1 also sends the current_size to the leader, so that it knows where to cut the FSC to zero
@@ -3694,10 +3699,14 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 		if (node->rank == 0)
 			node->relion_MPI_Recv(&mymodel.current_size, 1, MPI_INT, reconstruct_rank1, MPITAG_INT, MPI_COMM_WORLD, status);
 
-		MPI_Barrier(MPI_COMM_WORLD);
+		{
+			I49_SCOPE("fsc: barrier after half maps");
+			MPI_Barrier(MPI_COMM_WORLD);
+		}
 
 		if (node->rank == 0) // Let's do this on the leader (hopefully it has more memory)
 		{
+			I49_SCOPE("fsc: L per-body FSC (total)");
 			if (mymodel.nr_bodies > 1)
 				std::cout << " Calculating solvent-corrected gold-standard FSC for " << ibody+1 << "th body ..."<< std::endl;
 			else
@@ -3775,6 +3784,7 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 				MultidimArray<RFLOAT> map[2];
 				MultidimArray<Complex> FTu[2], FTm[2], FTr[2];
 				const int nt = std::min(2, h13HostThreads());
+				i49t::Scope *ls = new i49t::Scope("fsc: L read + unmasked/masked FFTs");
 				#pragma omp parallel for num_threads(nt) schedule(static, 1)
 				for (int h = 0; h < 2; h++)
 				{
@@ -3791,6 +3801,7 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 					FourierTransformer t2;
 					t2.FourierTransform(m, FTm[h]);
 				}
+				delete ls; ls = new i49t::Scope("fsc: L getFSC + phase draws");
 				c.xsize = XSIZE(map[0]);
 				getFSC(FTu[0], FTu[1], c.unmasked);
 				getFSC(FTm[0], FTm[1], c.masked);
@@ -3813,6 +3824,7 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 						FTu[h].clear();
 						FTm[h].clear();
 					}
+					delete ls; ls = new i49t::Scope("fsc: L randomize + mask + FFT");
 					#pragma omp parallel for num_threads(nt) schedule(static, 1)
 					for (int h = 0; h < 2; h++)
 					{
@@ -3824,6 +3836,7 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 					getFSC(FTr[0], FTr[1], c.random_masked);
 					i78FscTrue(c);
 				}
+				delete ls;
 			};
 
 			I78Curves c;
@@ -3871,7 +3884,10 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 		}
 
 		// Now the leader sends the fsc curve to everyone else
-		node->relion_MPI_Bcast(MULTIDIM_ARRAY(mymodel.fsc_halves_class[ibody]), MULTIDIM_SIZE(mymodel.fsc_halves_class[ibody]), MY_MPI_DOUBLE, 0, MPI_COMM_WORLD);
+		{
+			I49_SCOPE("fsc: Bcast (followers wait for the leader)");
+			node->relion_MPI_Bcast(MULTIDIM_ARRAY(mymodel.fsc_halves_class[ibody]), MULTIDIM_SIZE(mymodel.fsc_halves_class[ibody]), MY_MPI_DOUBLE, 0, MPI_COMM_WORLD);
+		}
 
 	} // end loop over all bodies
 }

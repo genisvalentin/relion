@@ -7,9 +7,9 @@ kind: "comparison"
 test_layer: "L2"
 fixture_id: "FIX-RIB-MB6K"
 policy_id: null
-execution_state: "running"
+execution_state: "complete"
 quality_verdict: "not-scored; layout change only"
-performance_verdict: "pending"
+performance_verdict: "guidance only; INT14 j4/j6/j8 -8.5/-11.5/-12.9% at U1, j4 -1.6% at J14; no code credit (all-off control scales better)"
 provenance: "measured"
 source_shas: ["8225086f42573a96419b066fbb8d98938b68f651"]
 artifact_paths: ["runs/I71/queue-r4.sh", "runs/I71/jsweep-r1/summary.md", "runs/I71/jsweep-r1/summary.json"]
@@ -39,9 +39,16 @@ artifact_paths: ["runs/I71/queue-r4.sh", "runs/I71/jsweep-r1/summary.md", "runs/
 
 ## J14 (joined pass, three bodies)
 
-Pending.
+| `--j` | M update s | M vs M j2 |
+|---:|---|---:|
+| 2 | 671.0, 671.5 | — |
+| 4 | 660.2, 661.2 | −1.6% |
+
+- **Memory at J14:** follower host VmHWM was 6.1 GiB at j2 and j4. The cgroup peak was 19.2–19.7 of 24 GiB, so j6/j8 at J14 need a memory check before use. Device use was 6.1 GiB.
 
 ## Reading
 
 - **No code credit for higher `--j`.** The all-off build scales better (−17.9% at j4) than INT14 (−8.5%) because INT14 removed host work that `--j` would otherwise parallelise.
 - **Diminishing returns.** INT14 still gains 8.5–12.9% at U1 from j4–j8, and the gain flattens beyond j6. The serial leader FSC phase and set-up (≈ 16 s at j2, [[EXP-INT14-MB]]) do not scale with `--j`.
+- **J14 is GPU-limited:** it gains 1.6% at j4.
+- **Coarse K-split not screened.** On INT14, coarse squared differences take 1.2% (U1), 3.7% (U7) and 0.6% (J14) of per-particle worker time ([[EXP-INT14-MB]]), so a split default cannot give a measurable gain.

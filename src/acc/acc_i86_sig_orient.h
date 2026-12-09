@@ -27,25 +27,28 @@ inline int mode()
 }
 struct Stats {
 	static const int N = 16;
-	std::atomic<unsigned long long> calls[N], orients[N], sig_orients[N];
+	std::atomic<unsigned long long> calls[N], orients[N], sig_orients[N], sig_pairs[N], trans[N];
 	bool enabled;
 	Stats() {
 		const char *e = std::getenv("RELION_I86_STATS");
 		enabled = (e != nullptr && e[0] == '1');
-		for (int i = 0; i < N; i++) { calls[i] = 0; orients[i] = 0; sig_orients[i] = 0; }
+		for (int i = 0; i < N; i++) { calls[i] = 0; orients[i] = 0; sig_orients[i] = 0; sig_pairs[i] = 0; trans[i] = 0; }
 	}
 	~Stats() {
 		if (!enabled) return;
 		for (int i = 0; i < N; i++)
 			if (calls[i] > 0)
-				std::fprintf(stderr, "I86_STATS index %d calls %llu fine_orientations %llu significant_orientations %llu (%.1f%%)\n", i,
+				std::fprintf(stderr, "I86_STATS index %d calls %llu fine_orientations %llu significant_orientations %llu (%.1f%%)"
+					" significant_pairs %llu (%.2f per significant orientation) translations_per_call %.1f\n", i,
 					(unsigned long long) calls[i], (unsigned long long) orients[i], (unsigned long long) sig_orients[i],
-					orients[i] ? 100. * (double) sig_orients[i] / (double) orients[i] : 0.);
+					orients[i] ? 100. * (double) sig_orients[i] / (double) orients[i] : 0.,
+					(unsigned long long) sig_pairs[i], sig_orients[i] ? (double) sig_pairs[i] / (double) sig_orients[i] : 0.,
+					calls[i] ? (double) trans[i] / (double) calls[i] : 0.);
 	}
-	void add(int idx, unsigned long long n, unsigned long long nsig) {
+	void add(int idx, unsigned long long n, unsigned long long nsig, unsigned long long npairs, unsigned long long ntrans) {
 		if (!enabled) return;
 		if (idx < 0 || idx >= N) idx = N - 1;
-		calls[idx] += 1; orients[idx] += n; sig_orients[idx] += nsig;
+		calls[idx] += 1; orients[idx] += n; sig_orients[idx] += nsig; sig_pairs[idx] += npairs; trans[idx] += ntrans;
 	}
 };
 inline Stats &stats() { static Stats s; return s; }

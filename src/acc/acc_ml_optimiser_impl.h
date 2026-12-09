@@ -4151,13 +4151,18 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 				if ((i86::mode() != 0 || i86::stats().enabled) && i86_sigw > std::numeric_limits<XFLOAT>::lowest())
 				{
 					i86_new.assign(orientation_num, -1);
+					unsigned long long i86_pairs = 0;
 					for (long unsigned i = 0; i < thisClassFinePassWeights.weights.getSize(); i++)
 						if (thisClassFinePassWeights.weights[i] >= i86_sigw)
+						{
 							i86_new[thisClassFinePassWeights.rot_idx[i]] = 0;
+							i86_pairs++;
+						}
 					i86_n = 0;
 					for (long unsigned o = 0; o < orientation_num; o++)
 						if (i86_new[o] == 0) i86_new[o] = (long) i86_n++;
-					i86::stats().add(baseMLO->mymodel.nr_bodies > 1 ? ibody : (int) iclass, orientation_num, i86_n);
+					i86::stats().add(baseMLO->mymodel.nr_bodies > 1 ? ibody : (int) iclass, orientation_num, i86_n, i86_pairs,
+							translation_num);
 					if (i86::mode() == 0 || i86_n == orientation_num)
 					{
 						i86_new.clear();

@@ -46,6 +46,14 @@ inline int mode()
 	return m;
 }
 
+// Consumers' limits. The table variant of cuda_kernel_wavg_tiled needs 4 * translation_num XFLOATs of dynamic shared
+// memory and is launched without an opt-in attribute, so within the default 48 KB per block: T <= 3072 (the stock
+// kernel's 3 * T fit the whole tiled range, ACC_TILED_MAX_TRANSLATIONS = 4000). BP8 takes T <= BP8_CAP_PAIRS (I88
+// guard; static_assert in acc_helper_functions_impl.h).
+constexpr size_t kMaxDynSmem = 48 * 1024;
+constexpr unsigned long kBp8MaxT = 512;
+inline bool wavgTabFits(unsigned long T) { return (size_t)4 * T * sizeof(XFLOAT) <= kMaxDynSmem; }
+
 inline size_t maxBytes()
 {
 	static const size_t b = [] { const char *e = std::getenv("RELION_I86_TAB_MAXMB"); return (size_t)((e && *e) ? atol(e) : 128) << 20; }();

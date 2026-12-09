@@ -964,6 +964,59 @@ void frequencyPass(int grid_size, int block_size,
 #endif
 }
 
+#ifdef _CUDA_ENABLED
+// I86 slice 4 check mode (RELION_I86_WGRP_CHECK=1): per-(orientation, pixel) sums of the first 64 orientations from the
+// per-orientation table kernel and from the grouped kernel, written to scratch and compared bitwise. Synchronises the
+// stream; diagnostic only.
+template<bool REFCTF, bool REF3D, int WG>
+void i86wgCheck(XFLOAT *g_eulers, AccProjectorKernel &projector, unsigned long image_size, XFLOAT *g_img_real,
+		XFLOAT *g_img_imag, XFLOAT *g_trans_x, XFLOAT *g_trans_y, XFLOAT *g_weights, XFLOAT *g_ctfs,
+		unsigned long translation_num, unsigned long orientation_num, XFLOAT weight_norm, XFLOAT significant_weight,
+		XFLOAT part_scale, const float2 *tab, cudaStream_t stream)
+{
+	const unsigned long oc = orientation_num < 64 ? orientation_num : 64;
+	const size_t n = (size_t)oc * image_size;
+	i86wg::Scratch &sc = i86wg::scratch();
+	if (sc.cap < 6 * n)
+	{
+		if (sc.buf != nullptr)
+			cudaFree(sc.buf);
+		sc.buf = nullptr;
+		sc.cap = 0;
+		if (cudaMalloc((void **)&sc.buf, 6 * n * sizeof(XFLOAT)) != cudaSuccess)
+		{
+			sc.buf = nullptr;
+			return;
+		}
+		sc.cap = 6 * n;
+	}
+	if (sc.cnt == nullptr && cudaMalloc((void **)&sc.cnt, 2 * sizeof(unsigned long long)) != cudaSuccess)
+	{
+		sc.cnt = nullptr;
+		return;
+	}
+	cudaMemsetAsync(sc.buf, 0, 6 * n * sizeof(XFLOAT), stream);
+	cudaMemsetAsync(sc.cnt, 0, 2 * sizeof(unsigned long long), stream);
+	XFLOAT *r = sc.buf, *q = sc.buf + 3 * n;   // {parts, AA, XA} of each kernel
+	const dim3 g1((image_size + WAVG_TILED_BLOCK_SIZE - 1) / WAVG_TILED_BLOCK_SIZE, (unsigned)oc);
+	cuda_kernel_wavg_tiled<REFCTF,REF3D,WAVG_TILED_BLOCK_SIZE,1,true><<<g1,WAVG_TILED_BLOCK_SIZE,4*translation_num*sizeof(XFLOAT),stream>>>(
+		g_eulers, projector, image_size, g_img_real, g_img_imag, g_trans_x, g_trans_y, g_weights, g_ctfs,
+		r, r + n, r + 2 * n, translation_num, weight_norm, significant_weight, part_scale, tab, nullptr);
+	const dim3 g2(g1.x, (unsigned)((oc + WG - 1) / WG));
+	cuda_kernel_wavg_tiled_grp<REFCTF,REF3D,WAVG_TILED_BLOCK_SIZE,WG,1,true><<<g2,WAVG_TILED_BLOCK_SIZE,i86wg::smemBytes(WG, translation_num, false),stream>>>(
+		g_eulers, projector, image_size, g_img_real, g_img_imag, g_trans_x, g_trans_y, g_weights, g_ctfs,
+		q, q + n, q + 2 * n, translation_num, oc, weight_norm, significant_weight, part_scale, tab, nullptr);
+	i86wg::cuda_kernel_i86wg_compare<0><<<64, 256, 0, stream>>>(r, q, 3 * n, sc.cnt);
+	LAUNCH_HANDLE_ERROR(cudaGetLastError());
+	unsigned long long h[2] = {0, 0};
+	cudaStreamSynchronize(stream);
+	cudaMemcpy(h, sc.cnt, sizeof(h), cudaMemcpyDeviceToHost);
+	i86wg::totals().calls++;
+	i86wg::totals().mism += h[0];
+	i86wg::totals().cmp += h[1];
+}
+#endif
+
 template<bool REFCTF, bool REF3D, bool DATA3D, int block_sz>
 void kernel_wavg(
 		XFLOAT *g_eulers,
@@ -996,10 +1049,44 @@ void kernel_wavg(
 		dim3 grid((image_size + WAVG_TILED_BLOCK_SIZE - 1) / WAVG_TILED_BLOCK_SIZE, orientation_num);
 		// I86-S2: translated-image table of this image, built by storeWeightedSums (cuda_kernels/i86_shift_table.cuh)
 		const i86tab::Ctx &tc = i86tab::ctx();
-		if (tc.wavg != nullptr && tc.T == translation_num && tc.np == image_size && tc.src_wavg == g_img_real &&
+		// (i86tab::wavgTabFits: the table variant needs 4 * T XFLOATs of dynamic shared memory; the stock kernel 3 * T)
+		if (tc.wavg != nullptr && i86tab::wavgTabFits(translation_num) && tc.T == translation_num && tc.np == image_size && tc.src_wavg == g_img_real &&
 				tc.trans_x == g_trans_x && projector.imgX == tc.wavg_imgX && projector.imgY == tc.wavg_imgY &&
 				projector.maxR == tc.wavg_maxR)
 		{
+			// I86 slice 4: groups of consecutive orientations share each table load (cuda_kernel_wavg_tiled_grp)
+			const bool tabchk = tc.chk != nullptr;
+			const int wg = (orientation_num > 1) ? i86wg::fitGroup(i86wg::groupSize(), translation_num, tabchk) : 1;
+			if (wg > 1)
+			{
+				if (i86wg::check())
+				{
+					if (wg == 8)      i86wgCheck<REFCTF,REF3D,8>(g_eulers, projector, image_size, g_img_real, g_img_imag, g_trans_x, g_trans_y, g_weights, g_ctfs, translation_num, orientation_num, weight_norm, significant_weight, part_scale, tc.wavg, stream);
+					else if (wg == 4) i86wgCheck<REFCTF,REF3D,4>(g_eulers, projector, image_size, g_img_real, g_img_imag, g_trans_x, g_trans_y, g_weights, g_ctfs, translation_num, orientation_num, weight_norm, significant_weight, part_scale, tc.wavg, stream);
+					else              i86wgCheck<REFCTF,REF3D,2>(g_eulers, projector, image_size, g_img_real, g_img_imag, g_trans_x, g_trans_y, g_weights, g_ctfs, translation_num, orientation_num, weight_norm, significant_weight, part_scale, tc.wavg, stream);
+				}
+				const dim3 ggrid(grid.x, (unsigned)((orientation_num + wg - 1) / wg));
+				const size_t gsm = i86wg::smemBytes(wg, translation_num, tabchk);
+#define I86WG_LAUNCH(WGV, TABV, CHK) \
+				cuda_kernel_wavg_tiled_grp<REFCTF,REF3D,WAVG_TILED_BLOCK_SIZE,WGV,TABV><<<ggrid,WAVG_TILED_BLOCK_SIZE,gsm,stream>>>( \
+					g_eulers, projector, image_size, g_img_real, g_img_imag, g_trans_x, g_trans_y, g_weights, g_ctfs, \
+					g_wdiff2s_parts, g_wdiff2s_AA, g_wdiff2s_XA, translation_num, orientation_num, weight_norm, \
+					significant_weight, part_scale, tc.wavg, CHK)
+				if (tabchk)
+				{
+					if (wg == 8)      I86WG_LAUNCH(8, 2, tc.chk);
+					else if (wg == 4) I86WG_LAUNCH(4, 2, tc.chk);
+					else              I86WG_LAUNCH(2, 2, tc.chk);
+				}
+				else
+				{
+					if (wg == 8)      I86WG_LAUNCH(8, 1, nullptr);
+					else if (wg == 4) I86WG_LAUNCH(4, 1, nullptr);
+					else              I86WG_LAUNCH(2, 1, nullptr);
+				}
+#undef I86WG_LAUNCH
+				return;
+			}
 			if (tc.chk != nullptr)
 				cuda_kernel_wavg_tiled<REFCTF,REF3D,WAVG_TILED_BLOCK_SIZE,2><<<grid,WAVG_TILED_BLOCK_SIZE,4*translation_num*sizeof(XFLOAT),stream>>>(
 					g_eulers, projector, image_size, g_img_real, g_img_imag, g_trans_x, g_trans_y, g_weights, g_ctfs,

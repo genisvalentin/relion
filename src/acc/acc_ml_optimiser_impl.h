@@ -4231,14 +4231,18 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 				size_t pairs = 0;
 				for (size_t i = 0; i < nw; i++)
 					pairs += (sorted_weights[i] >= sigw);
-				const size_t tab_floats = (size_t)4 * translation_num * image_size;   // two complex tables
+				// wavg table: T within the shared-memory limit of its consumer (else no consumer, no tables);
+				// back-projection table only when BP8 can take the call (T <= BP8_CAP_PAIRS, I88)
+				const bool wavg_fits = i86tab::wavgTabFits(translation_num);
+				const bool bp_tab = translation_num <= i86tab::kBp8MaxT;
+				const size_t tab_floats = (size_t)(bp_tab ? 4 : 2) * translation_num * image_size;   // one or two complex tables
 				// the wavg mapping depends on the projector's maxR (min of model and image radius): take it from the
 				// projector the wavg launches use (multi-body: this body's; otherwise the first active class's)
 				long iproj0 = -1;
 				for (unsigned long iclass = sp.iclass_min; iclass <= sp.iclass_max && iproj0 < 0; iclass++)
 					if (!((baseMLO->mymodel.pdf_class[iclass] == 0.) || (ProjectionData.class_entries[iclass] == 0)))
 						iproj0 = (baseMLO->mymodel.nr_bodies > 1) ? ibody : (long)iclass;
-				if (iproj0 >= 0 && pairs >= (size_t)4 * translation_num && tab_floats * sizeof(XFLOAT) <= i86tab::maxBytes())
+				if (iproj0 >= 0 && wavg_fits && pairs >= (size_t)4 * translation_num && tab_floats * sizeof(XFLOAT) <= i86tab::maxBytes())
 				{
 					AccProjectorKernel pk0 = AccProjectorKernel::makeKernel(accMLO->bundle->projectors[iproj0],
 							op.local_Minvsigma2.xdim, op.local_Minvsigma2.ydim, op.local_Minvsigma2.zdim,
@@ -4252,14 +4256,15 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 							&(~Fimgs)[re_offset], &(~Fimgs)[im_offset],
 							&(~trans_xyz)[trans_x_offset], &(~trans_xyz)[trans_y_offset], tab_w, (unsigned)image_size,
 							(unsigned)pk0.imgX, (unsigned)pk0.imgY, pk0.maxR);
-					i86tab::cuda_kernel_i86_shift_table<0><<<tg, 128, 0, cudaStreamPerThread>>>(
-							&(~Fimgs)[re_nomask_offset], &(~Fimgs)[im_nomask_offset],
-							&(~trans_xyz)[trans_x_offset], &(~trans_xyz)[trans_y_offset], tab_b, (unsigned)image_size,
-							(unsigned)op.local_Minvsigma2.xdim, (unsigned)op.local_Minvsigma2.ydim, 0);
+					if (bp_tab)
+						i86tab::cuda_kernel_i86_shift_table<0><<<tg, 128, 0, cudaStreamPerThread>>>(
+								&(~Fimgs)[re_nomask_offset], &(~Fimgs)[im_nomask_offset],
+								&(~trans_xyz)[trans_x_offset], &(~trans_xyz)[trans_y_offset], tab_b, (unsigned)image_size,
+								(unsigned)op.local_Minvsigma2.xdim, (unsigned)op.local_Minvsigma2.ydim, 0);
 					LAUNCH_HANDLE_ERROR(cudaGetLastError());
 					i86tab::Ctx &tc = i86tab::ctx();
 					tc.wavg = tab_w;
-					tc.bp = tab_b;
+					tc.bp = bp_tab ? tab_b : nullptr;
 					tc.src_wavg = &(~Fimgs)[re_offset];
 					tc.src_bp = &(~Fimgs)[re_nomask_offset];
 					tc.trans_x = &(~trans_xyz)[trans_x_offset];

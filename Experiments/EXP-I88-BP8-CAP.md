@@ -12,7 +12,7 @@ quality_verdict: "fail: illegal memory access when one orientation has > 512 sig
 performance_verdict: "not applicable"
 provenance: "measured"
 source_shas: ["5897ed9d0039444a38ad37890d32153539950e64"]
-artifact_paths: ["runs/I64/bp8cap/gen.py", "runs/I64/bp8cap/run.sh", "runs/I64/bp8cap/run.out", "runs/I64/bp8cap/receipt.txt"]
+artifact_paths: ["runs/I64/bp8cap/gen.py", "runs/I64/bp8cap/run.sh", "runs/I64/bp8cap/run.out", "runs/I64/bp8cap/receipt.txt", "runs/I64/bp8cap/sanitizer.out"]
 ---
 
 # BP8 pair-capacity probe
@@ -41,4 +41,8 @@ Case A's 1e-3 to 3e-2 distance from the double reference is identical for BB7 an
 
 `cuda_kernel_backproject3D_bp8` stages the significant (orientation, translation) pairs of a round in shared arrays of `BP8_CAP_PAIRS = 512` entries. The round size is `max(1, 512 / translation_num)` orientations (`BP.cuh:1203–1205`), and the compaction writes `s_pw/s_ptx/s_pty/s_po[pos]` without a bound. Once `translation_num > 512`, a round holds one orientation, and with more than 512 significant translations the stores run past the arrays. B (≤ 512 significant) is correct; C and D fault.
 
-The host dispatch admits BP8 up to `ACC_TILED_MAX_TRANSLATIONS = 4000` (`acc_helper_functions_impl.h:1002–1015`). The defect is present on every BP8 line (v11, v12, v13, `opt/int16`), on Volta and newer; Pascal keeps the scalar tiled kernel. A compute-sanitizer attribution is queued in `runs/I86/queue-s2.sh`. Fix and decision: [[I88]].
+The host dispatch admits BP8 up to `ACC_TILED_MAX_TRANSLATIONS = 4000` (`acc_helper_functions_impl.h:1002–1015`). The defect is present on every BP8 line (v11, v12, v13, `opt/int16`), on Volta and newer; Pascal keeps the scalar tiled kernel. compute-sanitizer memcheck (`runs/I86/queue-s2.sh`, `runs/I64/bp8cap/sanitizer.out`) confirms the attribution:
+- **Case B:** 0 errors.
+- **Case C:** 1,482 errors, all in `cuda_kernel_backproject3D_bp8`, beginning with out-of-bounds 8-byte `__shared__` reads (thread 96 of block 0).
+
+The overflowing stores themselves land inside the block's shared allocation (the arrays declared after `s_pw`), which memcheck cannot see. Fix and decision: [[I88]].

@@ -1157,7 +1157,7 @@ __global__ void __launch_bounds__(BP8_THREADS) cuda_kernel_backproject3D_bp8(
 		unsigned long long *g_chk = nullptr)
 {
 	__shared__ XFLOAT s_pw[BP8_CAP_PAIRS], s_ptx[BP8_CAP_PAIRS], s_pty[BP8_CAP_PAIRS];
-	__shared__ unsigned s_po[BP8_CAP_PAIRS];
+	__shared__ unsigned s_off[BP8_MAX_ROUND_ORI + 1];   // I86-S3: first pair of each orientation of the round, then the total
 	__shared__ unsigned s_pt[TAB != 0 ? BP8_CAP_PAIRS : 1];   // I86-S2: translation index of each pair
 	__shared__ XFLOAT s_eul[BP8_MAX_ROUND_ORI * 6];
 	__shared__ unsigned s_wc[BP8_THREADS / 32];
@@ -1237,9 +1237,11 @@ __global__ void __launch_bounds__(BP8_THREADS) cuda_kernel_backproject3D_bp8(
 			__syncthreads();
 			unsigned off = s_n;
 			for (unsigned ww = 0; ww < warp; ww++) off += s_wc[ww];
+			const unsigned pos = off + __popc(mask & ((1u << lane) - 1u));   // significant entries before f
+			if (f < nflat && f % translation_num == 0)
+				s_off[f / translation_num] = pos;
 			if (sig)
 			{
-				const unsigned pos = off + __popc(mask & ((1u << lane) - 1u));
 				const unsigned itrans = f % translation_num;
 				s_pw [pos] = w / weight_norm;
 				if (TAB != 1)
@@ -1249,21 +1251,20 @@ __global__ void __launch_bounds__(BP8_THREADS) cuda_kernel_backproject3D_bp8(
 				}
 				if (TAB != 0)
 					s_pt[pos] = itrans;
-				s_po [pos] = f / translation_num;      // orientation relative to o0
 			}
 			__syncthreads();
-			if (tid == 0) { unsigned t = 0; for (unsigned ww = 0; ww < BP8_THREADS / 32; ww++) t += s_wc[ww]; s_n += t; }
+			if (tid == 0) { unsigned t = 0; for (unsigned ww = 0; ww < BP8_THREADS / 32; ww++) t += s_wc[ww]; s_n += t; s_off[o1 - o0] = s_n; }
 			__syncthreads();
 		}
-		const unsigned n = s_n;
 
-		// Walk the orientations of this round in order (all lanes of a warp at the same orientation)
-		unsigned i = 0;
-		while (i < n)
+		// Walk the orientations of this round in order (all lanes of a warp at the same orientation). I86-S3: the pair
+		// range of each orientation comes from the compaction (s_off) instead of a per-thread scan of the pair list;
+		// same orientations, pairs and order.
+		for (unsigned o = 0; o < o1 - o0; o++)
 		{
-			const unsigned o = s_po[i];
-			unsigned i_end = i + 1;
-			while (i_end < n && s_po[i_end] == o) i_end++;
+			const unsigned i = s_off[o], i_end = s_off[o + 1];
+			if (i == i_end)
+				continue;
 
 			bool contrib = false;
 			unsigned base = 0;
@@ -1400,7 +1401,6 @@ __global__ void __launch_bounds__(BP8_THREADS) cuda_kernel_backproject3D_bp8(
 				cur = base; have = true;
 #endif
 			}
-			i = i_end;
 		}
 		__syncthreads();   // all lanes done with this round's pairs before they are overwritten
 	}

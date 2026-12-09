@@ -4216,6 +4216,67 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 			sorted_weights.cpToDevice();
 			delete _sws; _sws = new acc_stage_timer::Scope(acc_stage_timer::SW_GPU);
 
+#if defined(_CUDA_ENABLED) && !defined(ACC_DOUBLE_PRECISION)
+			// I86-S2: translated-image tables for the wavg and BP8 pair loops (cuda_kernels/i86_shift_table.cuh), built
+			// on the per-thread stream before the fork, used through i86tab::ctx() by the launches below, freed with this
+			// image's other buffers after the join and synchronisation. Built when every translation is reused on
+			// average at least four times by the significant pairs, within RELION_I86_TAB_MAXMB.
+			AccPtr<XFLOAT> i86tab_buf = ptrFactory.make<XFLOAT>();
+			unsigned long long *i86chk = nullptr;
+			i86tab::ctx() = i86tab::Ctx();
+			if (i86tab::mode() != 0 && accMLO->refIs3D && !accMLO->dataIs3D && !baseMLO->do_grad && image_size > 0)
+			{
+				const size_t nw = (size_t)ProjectionData.orientationNumAllClasses * translation_num;
+				const XFLOAT sigw = (XFLOAT) op.significant_weight;
+				size_t pairs = 0;
+				for (size_t i = 0; i < nw; i++)
+					pairs += (sorted_weights[i] >= sigw);
+				const size_t tab_floats = (size_t)4 * translation_num * image_size;   // two complex tables
+				// the wavg mapping depends on the projector's maxR (min of model and image radius): take it from the
+				// projector the wavg launches use (multi-body: this body's; otherwise the first active class's)
+				long iproj0 = -1;
+				for (unsigned long iclass = sp.iclass_min; iclass <= sp.iclass_max && iproj0 < 0; iclass++)
+					if (!((baseMLO->mymodel.pdf_class[iclass] == 0.) || (ProjectionData.class_entries[iclass] == 0)))
+						iproj0 = (baseMLO->mymodel.nr_bodies > 1) ? ibody : (long)iclass;
+				if (iproj0 >= 0 && pairs >= (size_t)4 * translation_num && tab_floats * sizeof(XFLOAT) <= i86tab::maxBytes())
+				{
+					AccProjectorKernel pk0 = AccProjectorKernel::makeKernel(accMLO->bundle->projectors[iproj0],
+							op.local_Minvsigma2.xdim, op.local_Minvsigma2.ydim, op.local_Minvsigma2.zdim,
+							op.local_Minvsigma2.xdim - 1);
+					i86tab_buf.setSize(tab_floats);
+					i86tab_buf.deviceAlloc();
+					float2 *tab_w = (float2 *) ~i86tab_buf;
+					float2 *tab_b = tab_w + (size_t)translation_num * image_size;
+					const dim3 tg((unsigned)((image_size + 127) / 128), (unsigned)translation_num);
+					i86tab::cuda_kernel_i86_shift_table<1><<<tg, 128, 0, cudaStreamPerThread>>>(
+							&(~Fimgs)[re_offset], &(~Fimgs)[im_offset],
+							&(~trans_xyz)[trans_x_offset], &(~trans_xyz)[trans_y_offset], tab_w, (unsigned)image_size,
+							(unsigned)pk0.imgX, (unsigned)pk0.imgY, pk0.maxR);
+					i86tab::cuda_kernel_i86_shift_table<0><<<tg, 128, 0, cudaStreamPerThread>>>(
+							&(~Fimgs)[re_nomask_offset], &(~Fimgs)[im_nomask_offset],
+							&(~trans_xyz)[trans_x_offset], &(~trans_xyz)[trans_y_offset], tab_b, (unsigned)image_size,
+							(unsigned)op.local_Minvsigma2.xdim, (unsigned)op.local_Minvsigma2.ydim, 0);
+					LAUNCH_HANDLE_ERROR(cudaGetLastError());
+					i86tab::Ctx &tc = i86tab::ctx();
+					tc.wavg = tab_w;
+					tc.bp = tab_b;
+					tc.src_wavg = &(~Fimgs)[re_offset];
+					tc.src_bp = &(~Fimgs)[re_nomask_offset];
+					tc.trans_x = &(~trans_xyz)[trans_x_offset];
+					tc.wavg_imgX = pk0.imgX;
+					tc.wavg_imgY = pk0.imgY;
+					tc.wavg_maxR = pk0.maxR;
+					tc.T = translation_num;
+					tc.np = image_size;
+					if (i86tab::mode() == 2)
+						tc.chk = i86chk = i86tab::chkBuffer();
+					i86tab::totals().images++;
+				}
+				else
+					i86tab::totals().skipped++;
+			}
+#endif
+
 			// These syncs are necessary (for multiple ranks on the same GPU), and (assumed) low-cost.
 		#ifdef _HIP_ENABLED
             for (unsigned long iclass = sp.iclass_min; iclass <= sp.iclass_max; iclass++)
@@ -4395,6 +4456,9 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 				classPos += orientation_num*translation_num;
 
 			} // end loop iclass
+#if defined(_CUDA_ENABLED) && !defined(ACC_DOUBLE_PRECISION)
+			i86tab::ctx() = i86tab::Ctx();   // I86-S2: launches done; the tables stay allocated until this image's sync
+#endif
 
 			CUSTOM_ALLOCATOR_REGION_NAME("UNSET");
 
@@ -4458,6 +4522,10 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 			// Q5-4: fetch device-resident min_diff2 for the dLL computation below
 			DEBUG_HANDLE_ERROR(h7s7::d2h(&op.min_diff2, &(accMLO->devScalars->min_diff2), sizeof(double), cudaStreamPerThread));   // H7-S7
 			}
+#ifndef ACC_DOUBLE_PRECISION
+			if (i86chk != nullptr)
+				i86tab::collect(i86chk);   // I86-S2 check mode: the consumers completed (synchronised above)
+#endif
 	#elif _SYCL_ENABLED
 			if (accMLO->useStream())
 				for (unsigned long exp_iclass = sp.iclass_min; exp_iclass <= sp.iclass_max; exp_iclass++)

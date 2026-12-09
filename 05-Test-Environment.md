@@ -62,6 +62,16 @@ Kept: scripts, text receipts, vault `artifact_paths`, files named in input manif
 - **Checkpoints.** Runs that must keep checkpoints keep only the iterations a planned replay reads, never a whole trajectory.
 - **Decided work packages.** Remove the worktree and pare the build to `source.sha` and `executables.sha256`.
 
+## One driver per testbed (2026-12-09)
+
+Two agent sessions drove the testbed at the same time on 2026-12-09:
+- **Colliding work:** one queued a job behind the other's GPU queue, committed the other's uncommitted worktree change, and edited harness scripts.
+- **Missed notifications:** the launching session missed results.
+
+**Rule (user, standing): one session drives the testbed.** That covers the GPU queue, builds, worktrees and harness scripts. The current owner is named in `testbed/OWNER.md`.
+- **Other sessions:** they report proposed testbed actions to the user instead of acting, and change the vault only for their own topic, in atomic commits.
+- **Before queuing or committing:** check `ps` for queues you did not launch and `git log` here for commits you did not make. If either appears, stop and ask the user.
+
 ## Screening vs claims (2026-11-25)
 
 [[FIX-BG-L3]] run-to-run spread on the current head is low: identical-config arms within ~0.4% ([[EXP-J8]]). **Screen a change with 1–2 alternating pairs** using `tests/l3_pairs.sh` (branch `bench/harness`: env/thread arms on one build, relopt scoring, maps removed after scoring). Extend to ≥ 3 pairs only for a performance claim ([[POL-GATES]]) or when the screen is within the spread. Quality gates apply to every run.

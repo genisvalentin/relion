@@ -56,11 +56,12 @@ constexpr unsigned long kBp8MaxT = 512;
 inline bool wavgTabFits(unsigned long T) { return (size_t)4 * T * sizeof(XFLOAT) <= kMaxDynSmem; }
 
 // I86 slice 6: BP8 evaluates each pixel's translated values once into shared memory (BP.cuh, TAB = 3) instead of
-// reading the bp table. RELION_I86_BP8COL: 0 = off (table), 1 = column, 2 = column + packed pair entries.
+// reading the bp table. RELION_I86_BP8COL: 0 = off (table), 1 = column, 2 = column + packed pair entries
+// (default: J12 on FIX-RIB-MB6K v3 436.3 / 438.1 s against 467.4 / 459.1 s off, column 437.1 / 440.6 s; runs/I86/s6-r2).
 // Only where the tables are built and the column fits: T * 128 threads * 8 bytes <= 40 KB (T <= 40).
 inline int bp8Col()
 {
-	static const int m = [] { const char *e = std::getenv("RELION_I86_BP8COL"); return (e && *e) ? atoi(e) : 0; }();
+	static const int m = [] { const char *e = std::getenv("RELION_I86_BP8COL"); return (e && *e) ? atoi(e) : 2; }();
 	return m;
 }
 constexpr unsigned long kBp8ColMaxBytes = 40 * 1024;

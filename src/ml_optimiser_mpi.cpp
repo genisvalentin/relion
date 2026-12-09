@@ -3588,6 +3588,26 @@ static void i78RandomizePhasesBeyond(MultidimArray<RFLOAT> &v, int index, const 
 	transformer.inverseFourierTransform();
 }
 
+// I78-S2: the phase randomisation of randomizePhasesBeyond applied to an existing forward transform of the same map
+// (the unmasked transform computed for the first FSC), with given phases; the caller inverse-transforms it
+static void i78RandomizeTransform(MultidimArray<Complex> &FT, int index, const RFLOAT *phases)
+{
+	int index2 = index*index;
+	size_t n = 0;
+	FOR_ALL_ELEMENTS_IN_FFTW_TRANSFORM(FT)
+	{
+		if (kp*kp + ip*ip + jp*jp >= index2)
+		{
+			RFLOAT mag = abs(DIRECT_A3D_ELEM(FT, k, i, j));
+			RFLOAT phas = phases[n];
+			n++;
+			RFLOAT realval = mag * cos(phas);
+			RFLOAT imagval = mag * sin(phas);
+			DIRECT_A3D_ELEM(FT, k, i, j) = Complex(realval, imagval);
+		}
+	}
+}
+
 // number of phases randomizePhasesBeyond draws for a transform of this shape
 static size_t i78CountBeyond(const MultidimArray<Complex> &FT, int index)
 {
@@ -3888,14 +3908,25 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 				}
 				for (int h = 0; h < 2; h++)
 				{
-					FTu[h].clear();
+					if (!s2)
+						FTu[h].clear();
 					FTm[h].clear();
 				}
 				delete ls; ls = new i49t::Scope("fsc: L randomize + mask + FFT");
 				#pragma omp parallel for num_threads(nt) schedule(static, 1)
 				for (int h = 0; h < 2; h++)
 				{
-					i78RandomizePhasesBeyond(map[h], c.randomize_at, phases + h * n, NULL);
+					if (s2)
+					{
+						// slice 2: randomise the unmasked transform of the first FSC (the forward transform of the same map
+						// that randomizePhasesBeyond computes) and inverse-transform it into the map
+						i78RandomizeTransform(FTu[h], c.randomize_at, phases + h * n);
+						FourierTransformer ti;
+						ti.inverseFourierTransform(FTu[h], map[h]);
+						FTu[h].clear();
+					}
+					else
+						i78RandomizePhasesBeyond(map[h], c.randomize_at, phases + h * n, NULL);
 					map[h] *= Imask();
 					FourierTransformer t3;
 					t3.FourierTransform(map[h], FTr[h]);

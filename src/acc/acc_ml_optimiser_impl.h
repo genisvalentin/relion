@@ -2101,11 +2101,11 @@ void getAllSquaredDifferencesFine(
                             FinePassWeights, fine_mask, chunkSize, use_fd3);
                 };
 #ifdef _CUDA_ENABLED
-                // 0: production baseline during qualification; 1: bitmap emitter;
+                // 0: legacy emitter; 1: bitmap emitter (default);
                 // 2: compare every GPU-consumed index and job against baseline.
                 static const int fine_jobs_mode = [] {
                     const char *e = std::getenv("RELION_I82_FINE_JOBS");
-                    return e ? std::atoi(e) : 0;
+                    return (e && *e) ? std::atoi(e) : 1;
                 }();
                 const bool bitmap = fine_jobs_mode > 0 && baseMLO->mymodel.nr_bodies == 1 &&
                         !op.is_tomo && !accMLO->dataIs3D && sp.nr_dir > 0 && sp.nr_psi > 0 &&
@@ -2151,6 +2151,8 @@ void getAllSquaredDifferencesFine(
                     }
                     else
                         significant_num = run_bitmap();
+                    if (significant_num && !baseMLO->i82_fine_jobs_used.load(std::memory_order_relaxed))
+                        baseMLO->i82_fine_jobs_used.store(true, std::memory_order_relaxed);
                 }
                 else
 #endif

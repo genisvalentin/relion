@@ -4271,6 +4271,8 @@ void MlOptimiser::i85FinishNoiseGrids(int rank)
 
 void MlOptimiser::i82ReportFineJobs(int rank)
 {
+    if (i82_fine_jobs_used.exchange(false, std::memory_order_relaxed))
+        std::fprintf(stderr, "I82_FINE_JOBS_USED rank=%d iter=%d\n", rank, iter);
     const auto checks = i82_fine_job_checks.exchange(0, std::memory_order_relaxed);
     if (checks)
         std::fprintf(stderr, "I82_FINE_JOBS rank=%d iter=%d checks=%lu\n", rank, iter, checks);

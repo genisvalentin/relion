@@ -1,8 +1,10 @@
-# RELION CUDA optimization v12
+# RELION CUDA optimization v13
 
 This is a source release of the optimized RELION 5.1.1 fork, not an upstream RELION release. v12 adds exact host reuse of inverse-noise grids in ordinary single-body 2D CUDA likelihood refinements. Each MPI follower builds its own read-only grids once per iteration; the likelihood and weighted-sum DC rules, sampling, and reconstruction are unchanged. Unsupported modes use the previous path. Set `RELION_I85_NOISE_GRID=0` to opt out. The normal `I85_NOISE_GRID` log lines report how many grids the rank prepared and whether it used the cache; they are not timings.
 
 Pascal scoring is unchanged from v11: the non-GEMM scorer is the default, with experimental FP32 GEMM as a CMake opt-in. Keep the existing GEMM choice when switching builds. Native P100 speed on a production refinement has not been measured.
+
+v13 adds a host-side bitmap builder for fine-scoring jobs in supported short-translation, single-body 2D CUDA searches. It preserves every emitted index and the order and boundaries of scoring jobs. `RELION_I82_FINE_JOBS=0` is the opt-out; unset is the default, and `I82_FINE_JOBS_USED` reports engagement at the end of a rank's iteration. `FourierBoxSize:` reports the actual coarse and fine scoring-window sides for each optics group. It does not change the crop or policy. Local quality checks passed; the measured local wall difference was small and does not establish P100 speed.
 
 ## Build and install
 
@@ -14,7 +16,7 @@ For a Pascal P100 (`sm_60`), with the CUDA 12 toolkit in `/usr/local/cuda-12.9`:
 cmake -S . -B build-p100 \
   -DCUDAToolkit_ROOT=/usr/local/cuda-12.9 -DCUDA_ARCH=60 \
   -DRELION_NATIVE_ARCH_VALUE=haswell \
-  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v12" -DFETCH_WEIGHTS=OFF
+  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v13" -DFETCH_WEIGHTS=OFF
 cmake --build build-p100 --parallel 8
 cmake --install build-p100
 ```

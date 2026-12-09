@@ -2,7 +2,7 @@
 type: "experiment"
 id: "EXP-INT14-MB"
 title: "opt/int14 (v12 + I66 + I77 + I78 + I67): multi-body head, per-point attribution and L3-MBRIB qualification"
-issues: ["[[I66]]", "[[I67]]", "[[I77]]", "[[I78]]"]
+issues: ["[[I66]]", "[[I67]]", "[[I77]]", "[[I78]]", "[[I86]]"]
 kind: "qualification"
 test_layer: "L3"
 fixture_id: "FIX-RIB-MB6K"
@@ -12,7 +12,7 @@ quality_verdict: "pass on run 1 (largest delta +0.039 A, LSU 0.143); run 2 pendi
 performance_verdict: "faster; L3 launch wall 1,299.8 s vs control 2,485.0 s (-47.7%) on run 1"
 provenance: "measured"
 source_shas: ["8225086f42573a96419b066fbb8d98938b68f651", "759c8aad2bc42bbb73944797c5eac161a1783e65"]
-artifact_paths: ["runs/INT14/build.sh", "runs/INT14/queue-r3.sh", "runs/INT14/check-r1", "runs/INT14/ab-r1/summary.md", "runs/INT14/ab-r1/summary.json", "runs/I66/l3.py", "runs/INT14/queue-r7.sh", "runs/INT15/l3-r1/body_fsc.json", "runs/INT15/l3-r1/quality.json", "runs/INT15/l3-r1/exit.json", "runs/INT14/diag-r1", "runs/INT14/stage_table.py"]
+artifact_paths: ["runs/INT14/build.sh", "runs/INT14/queue-r3.sh", "runs/INT14/check-r1", "runs/INT14/ab-r1/summary.md", "runs/INT14/ab-r1/summary.json", "runs/I66/l3.py", "runs/INT14/queue-r7.sh", "runs/INT15/l3-r1/body_fsc.json", "runs/INT15/l3-r1/quality.json", "runs/INT15/l3-r1/exit.json", "runs/INT14/diag-r1", "runs/INT14/stage_table.py", "runs/INT15/trace-r1/U1-NX/trace/census_r1.json", "runs/INT15/trace-r1/J14-NX/trace/census_r1.json", "runs/INT15/device_union.py", "runs/INT15/stage_api_split.py"]
 ---
 
 # opt/int14 multi-body head
@@ -70,6 +70,20 @@ Set-up is mostly `setFourierTransformMaps` for the 9 PPref entries: 3.5–4.0 s,
 - **Thread occupancy:** the workers are inside these stages for 96% (U1, U7) and 98.6% (J14) of 2 × loop wall.
 - **J14:** the follower threads mostly wait on weighted-sum and weight kernels. Before I66, the I63 trace showed a per-follower GPU union of 56–58% at J14, 88% of it from the head body; the INT15 trace (`runs/INT15/trace-r1`) will measure it after I66.
 - **The FSC phase is now the largest serial step:** 18% (U1) and 19% (U7) of the update; [[I78]]'s remaining designs cover it.
+
+## GPU traces of the remaining cost
+
+INT15 under `nsys -t cuda,nvtx` on both followers, `runs/INT15/trace-r1`; per-follower census by `runs/I63/trace_census.py`, device union by `runs/INT15/device_union.py`, API split by `runs/INT15/stage_api_split.py`.
+
+| point | loop s | device union, both followers | per-follower union | BP8 kernel | fine diff2 | wavg | coarse diff2 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| U1 | 50.8 | 40.5 s of the 67.9 s span (≈ 80% of the loop) | 22.4 s | 13.2–13.4 s (65%) | 2.4 s | 1.7 s | 0.7 s |
+| J14 | 640 | 638.0 s of 670.3 s (95.2%) | 537 s | 257 s (48%) | 141 s (26%) | 135–137 s (25%) | 6.4 s |
+
+- **J14 is device-saturated.** The followers' contexts time-slice the GPU, so per-process kernel durations overlap (1,075 s of per-process union against 638 s of device union). Kernel shares are meaningful; absolute per-process sums are not. Owners: BP8 [[I64]], fine diff2 [[I65]], `wavg_tiled` [[I86]] (new).
+- **U1 is device-heavy.** About 80% of the loop has GPU activity, and BP8 is 65% of it.
+- **Weight conversion is waiting, not working.** At U1, 10.96 s (coarse) and 10.75 s (fine) of the 12.3/12.0 s host time per follower is spent in `cudaStreamSynchronize`, while their own kernels take ≈ 0.5 s. The threads queue behind back-projections (their own and, by time-slicing, the other follower's). A faster BP8 shortens these waits too.
+- **Consequences for the host-side issues:** host-side savings at U1 compete with GPU queueing, so [[I72]]'s host slice can only show where the host is the limit. Raising `--j` gives 8.5–12.9% at U1 and 1.6% at J14 ([[EXP-I71-JSWEEP]]).
 
 ## L3-MBRIB
 

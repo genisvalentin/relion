@@ -13,6 +13,7 @@
 #include "src/error.h"
 */
 #ifdef _CUDA_ENABLED
+#include <cstdint>
 #include "src/acc/cuda/architecture_policy.h"
 #include "src/acc/cuda/cuda_kernels/diff2_coarse_tiled.cuh"
 	using deviceStream_t = cudaStream_t;
@@ -103,6 +104,79 @@ long int makeJobsForDiff2Fine(
 //	}
 	return(w);
 }
+
+#ifdef _CUDA_ENABLED
+// For short rows, decode the coarse mask once for all consecutive oversampled
+// orientations of the same parent. Consume set bits in increasing order.
+size_t makeJobsForDiff2FineRuns(const OptimisationParamters &op, const SamplingParameters &sp,
+        size_t rows, size_t translation_num, const ProjectionParams &projection,
+        size_t nr_over_orient, size_t nr_over_trans, IndexedDataArray &fpw,
+        IndexedDataArrayMask &mask, size_t chunk, bool grouped)
+{
+    mask.setNumberOfJobs(rows * translation_num);
+    mask.jobOrigin.freeHostIfSet();
+    mask.jobExtent.freeHostIfSet();
+    mask.jobOrigin.hostAlloc();
+    mask.jobExtent.hostAlloc();
+    auto *origin = mask.jobOrigin.getHostPtr(), *extent = mask.jobExtent.getHostPtr();
+    auto *rid = fpw.rot_id.getHostPtr() + mask.firstPos;
+    auto *rot = fpw.rot_idx.getHostPtr() + mask.firstPos;
+    auto *trans = fpw.trans_idx.getHostPtr() + mask.firstPos;
+    auto *hidden = fpw.ihidden_overs.getHostPtr() + mask.firstPos;
+    const size_t children = sp.nr_oversampled_trans;
+    const size_t orientations_per_class = size_t(sp.nr_dir) * sp.nr_psi;
+    size_t jobs = 0, weights = 0, parent = 0, rid_value = 0;
+    uint64_t significant = 0;
+    for (size_t i = 0; i < rows; ++i)
+    {
+        const size_t current = projection.iorientclasses[i];
+        if (i == 0 || current != parent)
+        {
+            parent = current;
+            rid_value = parent % orientations_per_class;
+            significant = 0;
+            const bool *row = op.Mcoarse_significant.data + parent * sp.nr_trans;
+            for (size_t t = 0; t < size_t(sp.nr_trans); ++t)
+                significant |= uint64_t(row[t]) << t;
+        }
+
+        const size_t over_rot = projection.iover_rots[i];
+        size_t room = 0, previous = 0;
+        for (uint64_t bits = significant; bits; bits &= bits - 1)
+        {
+            const size_t t = __builtin_ctzll(bits);
+            if (!grouped && t != previous + 1)
+                room = 0;
+            previous = t;
+            const size_t trans_base = t * children;
+            const size_t hidden_base = ((parent * sp.nr_trans + t) * nr_over_orient + over_rot) * nr_over_trans;
+            for (size_t child = 0; child < children;)
+            {
+                if (room == 0)
+                {
+                    origin[jobs] = weights;
+                    extent[jobs++] = 0;
+                    room = chunk;
+                }
+                const size_t take = std::min(room, children - child);
+                room -= take;
+                extent[jobs - 1] += take;
+                const size_t end = child + take;
+                for (; child < end; ++child, ++weights)
+                {
+                    rid[weights] = rid_value;
+                    rot[weights] = i;
+                    trans[weights] = trans_base + child;
+                    hidden[weights] = hidden_base + child;
+                }
+            }
+        }
+    }
+    mask.setNumberOfJobs(jobs);
+    mask.setNumberOfWeights(weights);
+    return weights;
+}
+#endif
 
 long int  makeJobsForCollect(IndexedDataArray &FPW,
     IndexedDataArrayMask &dataMask, unsigned long NewJobNum) // FPW=FinePassWeights

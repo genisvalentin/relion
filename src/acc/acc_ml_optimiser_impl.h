@@ -2075,17 +2075,6 @@ void getAllSquaredDifferencesFine(
                 if (FPCMasks[exp_iclass].weightNum==0)
                     FPCMasks[exp_iclass].firstPos = newDataSize;
 
-                long unsigned ihidden(0);
-                std::vector< long unsigned > iover_transes, ihiddens;
-
-                for (long int itrans = sp.itrans_min; itrans <= sp.itrans_max; itrans++, ihidden++)
-                {
-                    for (long int iover_trans = 0; iover_trans < sp.nr_oversampled_trans; iover_trans++)
-                    {
-                        ihiddens.push_back(ihidden);
-                        iover_transes.push_back(iover_trans);
-                    }
-                }
 
                 int chunkSize(0);
                 if(accMLO->dataIs3D)
@@ -2098,17 +2087,74 @@ void getAllSquaredDifferencesFine(
                 if (use_fd3)
                     chunkSize = fd3_chunk;
 
-                // Do more significance checks on translations and create jobDivision
-                significant_num = makeJobsForDiff2Fine(op,
-                                                       sp,                                                // alot of different type inputs...
-                                                       orientation_num, translation_num,
-                                                       thisClassProjectionData,
-                                                       iover_transes, ihiddens,
-                                                       nr_over_orient, nr_over_trans,
-                                                       FinePassWeights,
-                                                       FPCMasks[exp_iclass],   // ..and output into index-arrays mask...
-                                                       chunkSize,                     // ..based on a given maximum chunk-size
-                                                       use_fd3);                      // H13-FD3: one job per orientation
+                auto &fine_mask = FPCMasks[exp_iclass];
+                auto legacy_jobs = [&]() {
+                    std::vector<unsigned long> over, parent;
+                    for (long t = sp.itrans_min; t <= sp.itrans_max; ++t)
+                        for (long child = 0; child < sp.nr_oversampled_trans; ++child)
+                        {
+                            parent.push_back(t - sp.itrans_min);
+                            over.push_back(child);
+                        }
+                    return makeJobsForDiff2Fine(op, sp, orientation_num, translation_num,
+                            thisClassProjectionData, over, parent, nr_over_orient, nr_over_trans,
+                            FinePassWeights, fine_mask, chunkSize, use_fd3);
+                };
+#ifdef _CUDA_ENABLED
+                // 0: production baseline during qualification; 1: bitmap emitter;
+                // 2: compare every GPU-consumed index and job against baseline.
+                static const int fine_jobs_mode = [] {
+                    const char *e = std::getenv("RELION_I82_FINE_JOBS");
+                    return e ? std::atoi(e) : 0;
+                }();
+                const bool bitmap = fine_jobs_mode > 0 && baseMLO->mymodel.nr_bodies == 1 &&
+                        !op.is_tomo && !accMLO->dataIs3D && sp.nr_dir > 0 && sp.nr_psi > 0 &&
+                        sp.nr_trans > 0 && sp.nr_trans <= 64 &&
+                        sp.nr_trans == sp.itrans_max - sp.itrans_min + 1 &&
+                        sp.nr_oversampled_trans > 0 && chunkSize > 0 &&
+                        translation_num == size_t(sp.nr_trans) * sp.nr_oversampled_trans;
+                if (bitmap)
+                {
+                    auto run_bitmap = [&]() {
+                        return makeJobsForDiff2FineRuns(op, sp, orientation_num, translation_num,
+                                thisClassProjectionData, nr_over_orient, nr_over_trans,
+                                FinePassWeights, fine_mask, chunkSize, use_fd3);
+                    };
+                    if (fine_jobs_mode == 2)
+                    {
+                        const size_t n = legacy_jobs(), j = fine_mask.jobNum, start = fine_mask.firstPos;
+                        if (n == 0)
+                        {
+                            if (run_bitmap() != 0 || fine_mask.jobNum != j)
+                                REPORT_ERROR("I82 changed the empty fine-job stream");
+                        }
+                        else
+                        {
+                            size_t *idx[] = {FinePassWeights.rot_id.getHostPtr() + start,
+                                    FinePassWeights.rot_idx.getHostPtr() + start,
+                                    FinePassWeights.trans_idx.getHostPtr() + start,
+                                    FinePassWeights.ihidden_overs.getHostPtr() + start};
+                            std::vector<size_t> expected[4];
+                            for (int a = 0; a < 4; ++a) expected[a].assign(idx[a], idx[a] + n);
+                            const std::vector<size_t> origin(fine_mask.jobOrigin.getHostPtr(), fine_mask.jobOrigin.getHostPtr() + j);
+                            const std::vector<size_t> extent(fine_mask.jobExtent.getHostPtr(), fine_mask.jobExtent.getHostPtr() + j);
+                            significant_num = run_bitmap();
+                            if (significant_num != n || j != fine_mask.jobNum ||
+                                !std::equal(origin.begin(), origin.end(), fine_mask.jobOrigin.getHostPtr()) ||
+                                !std::equal(extent.begin(), extent.end(), fine_mask.jobExtent.getHostPtr()))
+                                REPORT_ERROR("I82 changed the fine-job partition");
+                            for (int a = 0; a < 4; ++a)
+                                if (!std::equal(expected[a].begin(), expected[a].end(), idx[a]))
+                                    REPORT_ERROR("I82 changed a fine-job index stream");
+                            baseMLO->i82_fine_job_checks.fetch_add(1, std::memory_order_relaxed);
+                        }
+                    }
+                    else
+                        significant_num = run_bitmap();
+                }
+                else
+#endif
+                    significant_num = legacy_jobs();
 #ifdef _CUDA_ENABLED
                 if (use_fd3 && fd3_mode == 2 && significant_num > 0)
                 {

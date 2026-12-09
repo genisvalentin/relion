@@ -3994,6 +3994,7 @@ void MlOptimiser::expectation()
     if (verb > 0)
         progress_bar(my_nr_particles);
     i85FinishNoiseGrids(0);
+    i82ReportFineJobs(0);
 
 #if defined _CUDA_ENABLED || defined _HIP_ENABLED
     if (do_gpu)
@@ -4266,6 +4267,13 @@ void MlOptimiser::i85FinishNoiseGrids(int rank)
                 int(i85_noise_used.load(std::memory_order_relaxed)), int(i85NoiseGridMode() == 2));
     i85_noise_grids.clear();
     i85_noise_bytes = i85_noise_count = 0;
+}
+
+void MlOptimiser::i82ReportFineJobs(int rank)
+{
+    const auto checks = i82_fine_job_checks.exchange(0, std::memory_order_relaxed);
+    if (checks)
+        std::fprintf(stderr, "I82_FINE_JOBS rank=%d iter=%d checks=%lu\n", rank, iter, checks);
 }
 
 void MlOptimiser::expectationSetupCheckMemory(int myverb)

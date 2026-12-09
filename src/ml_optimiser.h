@@ -695,6 +695,8 @@ public:
 	std::atomic<bool> i85_noise_used{false};
 	void i85PrepareNoiseGrids();
 	void i85FinishNoiseGrids(int rank);
+	std::atomic<unsigned long> i82_fine_job_checks{0};
+	void i82ReportFineJobs(int rank);
 
 	// Verbosity flag
 	int verb;

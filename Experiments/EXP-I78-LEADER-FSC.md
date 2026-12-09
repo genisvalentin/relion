@@ -12,7 +12,7 @@ quality_verdict: "not-scored; per-body FSC curves bitwise identical, L3 gates in
 performance_verdict: "faster; U1 -4.2 s per update (-5.8% of the INT14 update), n=2"
 provenance: "measured"
 source_shas: ["f8f2a8989b781f5576135f682391ccdebf41ade9", "8225086f42573a96419b066fbb8d98938b68f651"]
-artifact_paths: ["runs/INT14/build.sh", "runs/INT14/check-r1", "runs/INT14/ab-r1/summary.md", "runs/INT14/ab-r1/summary.json"]
+artifact_paths: ["runs/INT14/build.sh", "runs/INT14/check-r1", "runs/INT14/ab-r1/summary.md", "runs/INT14/ab-r1/summary.json", "runs/I78/queue-r6.sh", "runs/I78/trpv5-check-r1/run.log"]
 ---
 
 # I78: leader solvent-corrected FSC
@@ -36,6 +36,7 @@ artifact_paths: ["runs/INT14/build.sh", "runs/INT14/check-r1", "runs/INT14/ab-r1
   | U12 | MC | 1 | 21 |
   | J14 | MC | 3 | 21, 19, 14 |
 
+- **Single-body check** (`runs/I78/trpv5-check-r1`, `runs/I78/queue-r6.sh`): one regular TRPV5-50K iteration from trunk it015, `builds/INT14`, `RELION_I78_FSC=2`. Output was `I78_CHECK ok body=1 randomize_at=32 phases=16768024`, exit 0, 136.8 s.
 - **Timing** (`runs/INT14/ab-r1`, same binary, interleaved with the other INT14 opt-outs):
 
   | point | all on (M) | stock FSC only (MF, `RELION_I78_FSC=0`) | delta |

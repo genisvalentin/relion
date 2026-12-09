@@ -8,11 +8,11 @@ test_layer: "L3"
 fixture_id: "FIX-RIB-MB6K"
 policy_id: "POL-GATES"
 execution_state: "running"
-quality_verdict: "pending"
-performance_verdict: "pending"
+quality_verdict: "pass on run 1 (largest delta +0.039 A, LSU 0.143); run 2 pending"
+performance_verdict: "faster; L3 launch wall 1,299.8 s vs control 2,485.0 s (-47.7%) on run 1"
 provenance: "measured"
-source_shas: ["8225086f42573a96419b066fbb8d98938b68f651"]
-artifact_paths: ["runs/INT14/build.sh", "runs/INT14/queue-r3.sh", "runs/INT14/check-r1", "runs/INT14/ab-r1/summary.md", "runs/INT14/ab-r1/summary.json", "runs/I66/l3.py"]
+source_shas: ["8225086f42573a96419b066fbb8d98938b68f651", "759c8aad2bc42bbb73944797c5eac161a1783e65"]
+artifact_paths: ["runs/INT14/build.sh", "runs/INT14/queue-r3.sh", "runs/INT14/check-r1", "runs/INT14/ab-r1/summary.md", "runs/INT14/ab-r1/summary.json", "runs/I66/l3.py", "runs/INT14/queue-r7.sh", "runs/INT15/l3-r1/body_fsc.json", "runs/INT15/l3-r1/quality.json", "runs/INT15/l3-r1/exit.json", "runs/INT14/diag-r1", "runs/INT14/stage_table.py"]
 ---
 
 # opt/int14 multi-body head
@@ -73,6 +73,28 @@ Set-up is mostly `setFourierTransformMaps` for the 9 PPref entries: 3.5–4.0 s,
 
 ## L3-MBRIB
 
-Pending:
-- **Control:** `runs/I79/control-r1` (V11-Ada, PTX JIT on).
-- **Candidate:** `runs/INT15/l3-r1` (INT15 = INT14 + I72-H1) if the I72 check passes, else `runs/INT14/l3-r1`.
+- **Candidate:** INT15 @ `759c8aad`, which is INT14 plus I72-H1 and the opt-in I78 timers. I72-H1 is exact and was neutral in this build ([[EXP-I72-HOSTSUB]]); the timers were off. The run used `runs/I66/l3.py --build INT15`, the frozen 288 restart, n3/j2 and default env.
+- **References:**
+  - Timing control: `runs/I79/control-r1` (V11-Ada `5897ed9d`, PTX JIT on).
+  - Native repeats: `runs/I62/baseline-288-r1/native-a|b`.
+
+**Run 1** (`runs/INT15/l3-r1`):
+- Exit 0, 0 I49 fallback lines.
+- Same schedule: 12 regular updates, update 13 with all bodies fixed, then the joined pass.
+
+| update | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | final | launch wall |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| control s | 90 | 108 | 101 | 100 | 104 | 80 | 84 | 82 | 155 | 146 | 196 | 201 | 8 | 1,021 | **2,485.0** |
+| INT15 s | 68 | 79 | 70 | 64 | 70 | 38 | 42 | 43 | 42 | 43 | 24 | 24 | 7 | 677 | **1,299.8** |
+
+Launch wall is −47.7% against the control (1.91×).
+
+Per-body corrected masked crossings, Δ against native-a at 0.143 / 0.5 in Å ([[POL-GATES]]: ≤ +0.10 one-sided):
+
+| body | native-b (repeat) | control | INT15 run 1 | verdict |
+|---|---|---|---|---|
+| LSU | +0.038 / +0.003 | −0.001 / +0.003 | +0.039 / +0.003 | pass |
+| SSU body | +0.006 / −0.019 | +0.005 / −0.030 | +0.007 / +0.001 | pass |
+| SSU head | −0.025 / −0.009 | −0.028 / −0.005 | +0.001 / +0.012 | pass |
+
+Run 2 (`runs/INT15/l3-r2`) is queued; the POL-GATES run budget requires two candidate runs.

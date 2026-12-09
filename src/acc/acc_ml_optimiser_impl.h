@@ -4234,7 +4234,9 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 				// wavg table: T within the shared-memory limit of its consumer (else no consumer, no tables);
 				// back-projection table only when BP8 can take the call (T <= BP8_CAP_PAIRS, I88)
 				const bool wavg_fits = i86tab::wavgTabFits(translation_num);
-				const bool bp_tab = translation_num <= i86tab::kBp8MaxT;
+				// slice 6: with the BP8 column the bp table is not needed (still built in check mode, as the reference)
+				const bool bp_col = i86tab::bp8Col() != 0 && translation_num <= i86tab::kBp8MaxT && i86tab::bp8ColFits(translation_num);
+				const bool bp_tab = translation_num <= i86tab::kBp8MaxT && (!bp_col || i86tab::mode() == 2);
 				const size_t tab_floats = (size_t)(bp_tab ? 4 : 2) * translation_num * image_size;   // one or two complex tables
 				// the wavg mapping depends on the projector's maxR (min of model and image radius): take it from the
 				// projector the wavg launches use (multi-body: this body's; otherwise the first active class's)
@@ -4265,6 +4267,7 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 					i86tab::Ctx &tc = i86tab::ctx();
 					tc.wavg = tab_w;
 					tc.bp = bp_tab ? tab_b : nullptr;
+					tc.bp_col = bp_col;
 					tc.src_wavg = &(~Fimgs)[re_offset];
 					tc.src_bp = &(~Fimgs)[re_nomask_offset];
 					tc.trans_x = &(~trans_xyz)[trans_x_offset];

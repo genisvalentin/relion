@@ -35,6 +35,7 @@ struct Ctx
 	unsigned long T = 0;                 // translation_num
 	unsigned long np = 0;                // image_size
 	unsigned long long *chk = nullptr;   // check mode: device {mismatches, comparisons}
+	bool bp_col = false;                 // slice 6: BP8 builds its own translated column (TAB = 3) instead of bp
 };
 
 // Set by storeWeightedSums around its wavg and back-projection launches (worker thread only).
@@ -53,6 +54,17 @@ inline int mode()
 constexpr size_t kMaxDynSmem = 48 * 1024;
 constexpr unsigned long kBp8MaxT = 512;
 inline bool wavgTabFits(unsigned long T) { return (size_t)4 * T * sizeof(XFLOAT) <= kMaxDynSmem; }
+
+// I86 slice 6: BP8 evaluates each pixel's translated values once into shared memory (BP.cuh, TAB = 3) instead of
+// reading the bp table. RELION_I86_BP8COL: 0 = off (table), 1 = column, 2 = column + packed pair entries.
+// Only where the tables are built and the column fits: T * 128 threads * 8 bytes <= 40 KB (T <= 40).
+inline int bp8Col()
+{
+	static const int m = [] { const char *e = std::getenv("RELION_I86_BP8COL"); return (e && *e) ? atoi(e) : 0; }();
+	return m;
+}
+constexpr unsigned long kBp8ColMaxBytes = 40 * 1024;
+inline bool bp8ColFits(unsigned long T) { return T * 128 * 8 <= kBp8ColMaxBytes; }
 
 inline size_t maxBytes()
 {

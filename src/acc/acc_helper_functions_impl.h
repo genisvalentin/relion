@@ -1086,8 +1086,48 @@ void runBackProjectKernel(
 							const dim3 nblk(npxb, ny);
 							// I86-S2: translated-image table of this image, built by storeWeightedSums (i86_shift_table.cuh)
 							const i86tab::Ctx &tc = i86tab::ctx();
-							if (tc.bp != nullptr && tc.T == translation_num && tc.np == (unsigned long)imgX*imgY &&
-									tc.src_bp == d_img_real && tc.trans_x == trans_x)
+							const bool tc_same = tc.T == translation_num && tc.np == (unsigned long)imgX*imgY &&
+									tc.src_bp == d_img_real && tc.trans_x == trans_x;
+							if (tc.bp_col && tc_same)
+							{
+								// I86 slice 6: per-thread translated column in dynamic shared memory (BP.cuh TAB = 3); in check
+								// mode it is compared bitwise with the bp table (tc.bp and tc.chk set)
+								const size_t colsm = (size_t)translation_num * BP8_THREADS * sizeof(float2);
+								const bool pack = i86tab::bp8Col() == 2;
+								// H13 orientation ranges with this kernel's occupancy (its shared memory depends on T)
+								unsigned nyc = ny;
+								if (bp8_split_env <= 0 && h13_policy)
+								{
+									int dev = 0, nsm = 1, bps = 1;
+									cudaGetDevice(&dev);
+									cudaDeviceGetAttribute(&nsm, cudaDevAttrMultiProcessorCount, dev);
+									cudaOccupancyMaxActiveBlocksPerMultiprocessor(&bps, pack ? cuda_kernel_backproject3D_bp8<false, 3, true> :
+											cuda_kernel_backproject3D_bp8<false, 3, false>, BP8_THREADS, colsm);
+									const unsigned res_c = (unsigned)std::max(1, nsm * std::max(1, bps));
+									nyc = 1;
+									if (npxb < res_c)
+									{
+										nyc = std::min(16u, (4u * res_c + npxb - 1) / npxb);
+										nyc = std::min(nyc, (unsigned)std::max(1ul, imageCount / 8));
+									}
+									if (nyc > imageCount) nyc = std::max(1ul, imageCount);
+									if (nyc < 1) nyc = 1;
+								}
+								const dim3 nblkc(npxb, nyc);
+#define I86_BP8_COL_LAUNCH(PREM, PACK) \
+								cuda_kernel_backproject3D_bp8<PREM, 3, PACK><<<nblkc,BP8_THREADS,colsm,optStream>>>( \
+									d_img_real, d_img_imag, trans_x, trans_y, \
+									d_weights, d_Minvsigma2s, d_ctfs, \
+									(unsigned)translation_num, (unsigned)imageCount, significant_weight, weight_norm, d_eulers, \
+									BP.d_mdlReal, BP.d_mdlImag, BP.d_mdlWeight, \
+									BP.maxR2, BP.padding_factor, \
+									imgX, imgY, imgX*imgY, \
+									BP.mdlX, BP.mdlY, BP.mdlInitY, BP.mdlInitZ, tc.bp, tc.chk)
+								if (ctf_premultiplied) { if (pack) I86_BP8_COL_LAUNCH(true, true); else I86_BP8_COL_LAUNCH(true, false); }
+								else                   { if (pack) I86_BP8_COL_LAUNCH(false, true); else I86_BP8_COL_LAUNCH(false, false); }
+#undef I86_BP8_COL_LAUNCH
+							}
+							else if (tc.bp != nullptr && tc_same)
 							{
 #define I86_BP8_TAB_LAUNCH(PREM, TABMODE, CHK) \
 								cuda_kernel_backproject3D_bp8<PREM, TABMODE><<<nblk,BP8_THREADS,0,optStream>>>( \

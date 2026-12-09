@@ -996,7 +996,8 @@ void kernel_wavg(
 		dim3 grid((image_size + WAVG_TILED_BLOCK_SIZE - 1) / WAVG_TILED_BLOCK_SIZE, orientation_num);
 		// I86-S2: translated-image table of this image, built by storeWeightedSums (cuda_kernels/i86_shift_table.cuh)
 		const i86tab::Ctx &tc = i86tab::ctx();
-		if (tc.wavg != nullptr && tc.T == translation_num && tc.np == image_size && tc.src_wavg == g_img_real &&
+		// (i86tab::wavgTabFits: the table variant needs 4 * T XFLOATs of dynamic shared memory; the stock kernel 3 * T)
+		if (tc.wavg != nullptr && i86tab::wavgTabFits(translation_num) && tc.T == translation_num && tc.np == image_size && tc.src_wavg == g_img_real &&
 				tc.trans_x == g_trans_x && projector.imgX == tc.wavg_imgX && projector.imgY == tc.wavg_imgY &&
 				projector.maxR == tc.wavg_maxR)
 		{

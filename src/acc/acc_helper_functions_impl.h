@@ -1012,6 +1012,7 @@ void runBackProjectKernel(
 						const bool bb7 = relion_cuda::allowsVoltaPaths(cudaComputeMajor) && bb7_requested;
 						// BP8: orientation-looped kernel with a shared-memory voxel accumulator (RELION_BP8=0 = BB7/K2 kernel)
 						static const bool bp8 = !(std::getenv("RELION_BP8") != nullptr && std::getenv("RELION_BP8")[0] == '0');
+						static_assert(i86tab::kBp8MaxT == BP8_CAP_PAIRS, "i86tab::kBp8MaxT must equal BP8_CAP_PAIRS");
 						// I88: BP8 stages a round's significant pairs in BP8_CAP_PAIRS shared slots; with more translations than
 						// that, one orientation alone can exceed them (out-of-bounds shared stores). Such calls take BB7.
 						if (bp8 && bb7 && translation_num <= BP8_CAP_PAIRS)

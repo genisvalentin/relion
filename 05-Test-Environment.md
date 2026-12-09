@@ -79,6 +79,20 @@ On 2026-12-09 the testbed owner misattributed its own work (verified from the pr
 - **Other sessions:** they report proposed testbed actions to the user instead of acting, and change the vault only for their own topic, in atomic commits.
 - **Before queuing or committing:** check `ps` for queues you did not launch and `git log` here for commits you did not make. If either appears, stop and ask the user.
 
+## Cleanup audit (2026-12-09)
+
+- **Whole-testbed sweep:** `clean_runs.py` over every `runs/*/` except the live `runs/INT18`. Only the completed, shipped [[I82]] campaign still held intermediates.
+  - **Deleted:** 1,486 files, 27.5 GB (maps and `*_data.star` in `qual-r1`, `v13-stage`, `screen-r1`), plus the 1.9 GB CMake tree `v13-stage/build/`.
+  - **Kept:** `install/` (pinned by `executables.sha256`), `export/`, and every vault-pinned or `*.sha256`-listed file. The manifest is `runs/I82/DELETED_PATHS.txt`.
+  - **Result:** 512 GB free.
+- **Worktrees:** the clean worktrees of decided or superseded packages were removed (I72, I78, I86d/e/f, I88, INT16, RELV3, RELV4); their branches stay.
+  - **Kept:** the release sources (I82 = v13, I85 = v12, Release11 = v11), INT17 and INT18.
+- **Builds:** I86, I86b, I86c, I86d, I86e, I86f and INT16 were cut to `source.sha` and `executables.sha256`. Kept: V11-Ada (head control), INT17 (qualified, INT18 bracket) and INT18.
+- **Fixture finding:** the restart fixture `runs/I62/baseline-288-r2/native-a` has its `run_body00{1,2,3}_mask.mrc` rewritten when a J14 replay starts.
+  - **Content unchanged:** the payload is byte-identical to the masks a fresh L3 run writes; only the header's write time (bytes 248–251) differs.
+  - **Not detected by receipts:** neither `restart.sha256` nor `checkpoints.sha256` lists the masks, so a different mask would go unnoticed.
+  - **Follow-up (low priority):** add payload hashes of the masks to the restart receipt, or stop replays from writing into the fixture.
+
 ## Screening vs claims (2026-11-25)
 
 [[FIX-BG-L3]] run-to-run spread on the current head is low: identical-config arms within ~0.4% ([[EXP-J8]]). **Screen a change with 1–2 alternating pairs** using `tests/l3_pairs.sh` (branch `bench/harness`: env/thread arms on one build, relopt scoring, maps removed after scoring). Extend to ≥ 3 pairs only for a performance claim ([[POL-GATES]]) or when the screen is within the spread. Quality gates apply to every run.

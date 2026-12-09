@@ -10,4 +10,6 @@ Imported results are prior records, not new validation. A positive scientific ga
 
 **Haswell/P100 host-path review:** [[EXP-I81-P100-HOST]] records the reported lower sampled GPU utilization with GEMM but similar iteration times, and source-backed next tests. No matched native trace, timing claim, or decision to change defaults.
 
+**Cluster production runs:** [[EXP-I81-CLUSTER-WALL]] records original RELION job `660575` (`1-02:43:39`, 2 nodes / 60 allocated CPUs) and v11 job `672980` (`17:14:07`, 1 node / 30 allocated CPUs). The 1.551× observed elapsed ratio is across different allocations, not a code-only or scientific comparison. v12 is queued; no result yet.
+
 ![[Experiments.base]]

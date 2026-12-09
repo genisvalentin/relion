@@ -1093,8 +1093,8 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_backproject3D_tiled(
  * float atomics per particle). Consecutive fine orientations (oversampled children of one coarse orientation)
  * differ by about one fine step, so for most pixels they land in the same 2x2x2 voxel cell. Here each block takes
  * BP8_THREADS consecutive pixels and loops over ALL significant orientations of the particle in order; a thread keeps
- * the eight corner sums of its two most recent voxel cells in registers and only scatters a cell when a third one
- * displaces it, and at the end. Per (orientation, pixel) the weighted sum over the significant translations, the
+ * the eight corner sums of its CELLS (one or two) most recent voxel cells in registers and only scatters a cell when
+ * another one displaces it, and at the end. Per (orientation, pixel) the weighted sum over the significant translations, the
  * radius test, the Fweight > 0 test and the trilinear weights use the same expressions and order as the tiled kernel;
  * only the association of the per-voxel float additions changes (as with any atomic order).
  *
@@ -1104,9 +1104,16 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_backproject3D_tiled(
 #define BP8_THREADS 128
 #define BP8_CAP_PAIRS 512
 #define BP8_MAX_ROUND_ORI 128
-// Two held voxel cells per pixel: consecutive fine orientations often alternate between two cells (psi children).
-#ifndef BP8_ONE_CELL
-#define BP8_TWO_CELLS
+// I86 slice 5: CELLS = voxel cells held per pixel. Two cells (H6) halve the scatters when consecutive fine orientations
+// alternate between two cells (psi children), but their 48 accumulators take the kernel to 128 registers (4 blocks per
+// SM, occupancy 1/3); one cell uses 64. MINB = __launch_bounds__ minimum blocks per SM (register cap; 0 = none, which
+// compiles to the same SASS as the pre-slice-5 kernel). Production picks the variant at run time (i86bp8::variant below,
+// acc_helper_functions_impl.h); the defaults below are what test harnesses get.
+#ifndef BP8_DEFAULT_CELLS
+#define BP8_DEFAULT_CELLS 2
+#endif
+#ifndef BP8_DEFAULT_MINB
+#define BP8_DEFAULT_MINB 0
 #endif
 
 // Add the eight corner sums of one voxel cell to the volumes. (Warp aggregation as in BB7 does not pay here: after
@@ -1127,8 +1134,8 @@ __device__ __forceinline__ void bp8_scatter_cell(unsigned i000, unsigned mdl_x, 
 
 // I86-S2: TAB = 0 stock (translatePixel per pair), 1 = load the translated pixel from g_tab (i86_shift_table.cuh),
 // 2 = load it and also evaluate translatePixel, counting bitwise differences in g_chk = {mismatches, comparisons}.
-template < bool CTF_PREMULTIPLIED, int TAB = 0 >
-__global__ void __launch_bounds__(BP8_THREADS) cuda_kernel_backproject3D_bp8(
+template < bool CTF_PREMULTIPLIED, int TAB = 0, int CELLS = BP8_DEFAULT_CELLS, int MINB = BP8_DEFAULT_MINB >
+__global__ void __launch_bounds__(BP8_THREADS, MINB) cuda_kernel_backproject3D_bp8(
 		const XFLOAT * __restrict__ g_img_real,
 		const XFLOAT * __restrict__ g_img_imag,
 		const XFLOAT * __restrict__ g_trans_x,
@@ -1196,13 +1203,13 @@ __global__ void __launch_bounds__(BP8_THREADS) cuda_kernel_backproject3D_bp8(
 	XFLOAT acc_r[8], acc_i[8], acc_w[8];
 #pragma unroll
 	for (int k = 0; k < 8; k++) { acc_r[k] = 0.; acc_i[k] = 0.; acc_w[k] = 0.; }
-#ifdef BP8_TWO_CELLS
+	static_assert(CELLS == 1 || CELLS == 2, "BP8 holds one or two voxel cells");
+	// second cell (CELLS == 2 only; unused and eliminated otherwise)
 	bool have2 = false;
 	unsigned cur2 = 0;
 	XFLOAT acc2_r[8], acc2_i[8], acc2_w[8];
 #pragma unroll
 	for (int k = 0; k < 8; k++) { acc2_r[k] = 0.; acc2_i[k] = 0.; acc2_w[k] = 0.; }
-#endif
 
 	// blockIdx.y selects a contiguous orientation range (more blocks for small images; merging restarts per range)
 	const unsigned ori_begin = (unsigned)(((unsigned long long)orientation_num * blockIdx.y) / gridDim.y);
@@ -1369,50 +1376,76 @@ __global__ void __launch_bounds__(BP8_THREADS) cuda_kernel_backproject3D_bp8(
 				const XFLOAT mfx = (XFLOAT)1.0 - fx, mfy = (XFLOAT)1.0 - fy, mfz = (XFLOAT)1.0 - fz;
 				const XFLOAT dd[8] = { mfz * mfy * mfx, mfz * mfy * fx, mfz * fy * mfx, mfz * fy * fx,
 				                        fz * mfy * mfx,  fz * mfy * fx,  fz * fy * mfx,  fz * fy * fx };
-#ifdef BP8_TWO_CELLS
-				if (have2 && base == cur2 && base != cur)
+				if (CELLS == 2)
 				{
+					if (have2 && base == cur2 && base != cur)
+					{
 #pragma unroll
-					for (int k = 0; k < 8; k++) { acc2_r[k] += dd[k] * d_r; acc2_i[k] += dd[k] * d_i; acc2_w[k] += dd[k] * d_w; }
+						for (int k = 0; k < 8; k++) { acc2_r[k] += dd[k] * d_r; acc2_i[k] += dd[k] * d_i; acc2_w[k] += dd[k] * d_w; }
+					}
+					else
+					{
+						if (have && base != cur)
+						{
+							// current cell becomes the second one; the old second one is scattered
+							if (have2) bp8_scatter_cell(cur2, mdl_x, mdl_xy, acc2_r, acc2_i, acc2_w, g_model_real, g_model_imag, g_model_weight);
+#pragma unroll
+							for (int k = 0; k < 8; k++) { acc2_r[k] = acc_r[k]; acc2_i[k] = acc_i[k]; acc2_w[k] = acc_w[k]; acc_r[k] = 0.; acc_i[k] = 0.; acc_w[k] = 0.; }
+							cur2 = cur; have2 = true;
+						}
+#pragma unroll
+						for (int k = 0; k < 8; k++) { acc_r[k] += dd[k] * d_r; acc_i[k] += dd[k] * d_i; acc_w[k] += dd[k] * d_w; }
+						cur = base; have = true;
+					}
 				}
 				else
 				{
 					if (have && base != cur)
 					{
-						// current cell becomes the second one; the old second one is scattered
-						if (have2) bp8_scatter_cell(cur2, mdl_x, mdl_xy, acc2_r, acc2_i, acc2_w, g_model_real, g_model_imag, g_model_weight);
+						bp8_scatter_cell(cur, mdl_x, mdl_xy, acc_r, acc_i, acc_w, g_model_real, g_model_imag, g_model_weight);
 #pragma unroll
-						for (int k = 0; k < 8; k++) { acc2_r[k] = acc_r[k]; acc2_i[k] = acc_i[k]; acc2_w[k] = acc_w[k]; acc_r[k] = 0.; acc_i[k] = 0.; acc_w[k] = 0.; }
-						cur2 = cur; have2 = true;
+						for (int k = 0; k < 8; k++) { acc_r[k] = 0.; acc_i[k] = 0.; acc_w[k] = 0.; }
 					}
 #pragma unroll
 					for (int k = 0; k < 8; k++) { acc_r[k] += dd[k] * d_r; acc_i[k] += dd[k] * d_i; acc_w[k] += dd[k] * d_w; }
 					cur = base; have = true;
 				}
-#else
-				if (have && base != cur)
-				{
-					bp8_scatter_cell(cur, mdl_x, mdl_xy, acc_r, acc_i, acc_w, g_model_real, g_model_imag, g_model_weight);
-#pragma unroll
-					for (int k = 0; k < 8; k++) { acc_r[k] = 0.; acc_i[k] = 0.; acc_w[k] = 0.; }
-				}
-#pragma unroll
-				for (int k = 0; k < 8; k++) { acc_r[k] += dd[k] * d_r; acc_i[k] += dd[k] * d_i; acc_w[k] += dd[k] * d_w; }
-				cur = base; have = true;
-#endif
 			}
 		}
 		__syncthreads();   // all lanes done with this round's pairs before they are overwritten
 	}
 	if (have) bp8_scatter_cell(cur, mdl_x, mdl_xy, acc_r, acc_i, acc_w, g_model_real, g_model_imag, g_model_weight);
-#ifdef BP8_TWO_CELLS
-	if (have2) bp8_scatter_cell(cur2, mdl_x, mdl_xy, acc2_r, acc2_i, acc2_w, g_model_real, g_model_imag, g_model_weight);
-#endif
+	if (CELLS == 2 && have2) bp8_scatter_cell(cur2, mdl_x, mdl_xy, acc2_r, acc2_i, acc2_w, g_model_real, g_model_imag, g_model_weight);
 	if (TAB == 2 && ncmp > 0)
 	{
 		atomicAdd(&g_chk[0], nmis);
 		atomicAdd(&g_chk[1], ncmp);
 	}
+}
+
+// I86 slice 5 host side: BP8 variant compiled into production (acc_helper_functions_impl.h).
+// RELION_I86_BP8V: unset or c2 = two cells, no register cap (128 registers; H6 default); c1 = one cell, no cap (64);
+// c2b5 = two cells capped for 5 blocks per SM (96 registers, small spills); c1b10 = one cell capped for 10 blocks (48).
+// Every variant performs the same per-(orientation, pixel) arithmetic; only the grouping of the volume additions
+// (how often a held cell is scattered) and the register allocation differ.
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+namespace i86bp8
+{
+inline int variant()
+{
+	static const int v = [] {
+		const char *e = std::getenv("RELION_I86_BP8V");
+		if (e == nullptr || *e == '\0' || std::strcmp(e, "c2") == 0) return 0;
+		if (std::strcmp(e, "c1") == 0) return 1;
+		if (std::strcmp(e, "c2b5") == 0) return 2;
+		if (std::strcmp(e, "c1b10") == 0) return 3;
+		std::fprintf(stderr, "RELION_I86_BP8V=%s not recognised (c2, c1, c2b5, c1b10); using c2\n", e);
+		return 0;
+	}();
+	return v;
+}
 }
 
 #endif /* CUDA_PB_KERNELS_CUH_ */

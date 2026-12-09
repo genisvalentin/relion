@@ -1,0 +1,47 @@
+---
+type: "experiment"
+id: "EXP-I71-JSWEEP"
+title: "I71: --j sweep for multi-body on opt/int14 with matched all-off controls"
+issues: ["[[I71]]"]
+kind: "comparison"
+test_layer: "L2"
+fixture_id: "FIX-RIB-MB6K"
+policy_id: null
+execution_state: "running"
+quality_verdict: "not-scored; layout change only"
+performance_verdict: "pending"
+provenance: "measured"
+source_shas: ["8225086f42573a96419b066fbb8d98938b68f651"]
+artifact_paths: ["runs/I71/queue-r4.sh", "runs/I71/jsweep-r1/summary.md", "runs/I71/jsweep-r1/summary.json"]
+---
+
+# I71: `--j` sweep for multi-body
+
+## Setup
+
+- **Build and layout:** `builds/INT14` @ `8225086f`, n3 (leader + two followers), one GPU, no MPS, default splits.
+- **Arms:**
+  - **M:** all INT14 changes on.
+  - **M0:** all off (≈ v12 with H10 turns: `RELION_I66_BODYPRIOR=0`, `RELION_H10_TURNS=2`, `RELION_I78_FSC=0`, `RELION_I67_REFPREP=0`).
+- **Order:** interleaved n = 2 per arm.
+- **Measure:** update wall from the run's own STARs, on AC power. All runs were valid with no I49 fallback.
+
+## U1 (three active bodies)
+
+| `--j` | M update s | M vs M j2 | M0 update s | M0 vs M0 j2 | M vs M0 |
+|---:|---|---:|---|---:|---:|
+| 2 | 67.1, 67.1 | — | 88.4, 88.4 | — | −24.1% |
+| 4 | 61.7, 61.2 | −8.5% | 72.9, 72.2 | −17.9% | −15.4% |
+| 6 | 59.3, 59.5 | −11.5% | | | |
+| 8 | 58.4, 58.5 | −12.9% | | | |
+
+- **Memory:** follower host VmHWM at most 4.7 GiB for all-on and 3.7 GiB for all-off at every `--j`. Device use was 5.9 GiB and the cgroup peak at most 16.6 of 24 GiB.
+
+## J14 (joined pass, three bodies)
+
+Pending.
+
+## Reading
+
+- **No code credit for higher `--j`.** The all-off build scales better (−17.9% at j4) than INT14 (−8.5%) because INT14 removed host work that `--j` would otherwise parallelise.
+- **Diminishing returns.** INT14 still gains 8.5–12.9% at U1 from j4–j8, and the gain flattens beyond j6. The serial leader FSC phase and set-up (≈ 16 s at j2, [[EXP-INT14-MB]]) do not scale with `--j`.

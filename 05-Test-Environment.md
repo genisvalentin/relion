@@ -64,9 +64,16 @@ Kept: scripts, text receipts, vault `artifact_paths`, files named in input manif
 
 ## One driver per testbed (2026-12-09)
 
-On 2026-12-09 the testbed owner lost track of its own work:
-- **Two threads of work in one session:** an interrupted turn of the same session had committed a worktree change and queued a GPU job behind the owner's queue. The owner took these for another session's work and stopped the job.
-- **A separate session, vault only:** another session was meanwhile committing to this vault on an unrelated topic (cluster launch templates, [[I81]]) and did not touch the testbed.
+On 2026-12-09 the testbed owner misattributed its own work (verified from the process registry, session history and Git):
+- **A second run of the owner's turn:** between 16:50:53 and 16:51:41 a second run under the owner's session ID handled the same user message. It:
+  - opened [[I89]] (`377aff0`);
+  - committed the owner's uncommitted [[I86]] slice-3 change (`3ff72844`);
+  - recorded INT17 L3 r1 and the smoke fix (`97998c2`);
+  - queued the smoke re-run (`proc_c25975ee493a`).
+
+  The process registry lists the owner's session as that process's owner, but none of these messages are in the session's saved history. The owner took the work for another session's and stopped the waiter; the smoke was re-queued and passed.
+- **The separate session:** in that window it only committed the [[I81]] cluster templates (`f18415e`, `8b516cd`). Earlier that day it ran three ~10 s GPU census runs for [[I87]] (`runs/I87/rg3-census-r1`, 14:12:56–14:13:25) under both locks. They ran between the I86-S2 build and its U1 runs, so no measurement overlapped.
+- **Locks hold across sessions:** `gpu_lock.sh` locks `testbed/gpu.lock` on the shared `/opt` and refuses to start while another compute process is on the GPU.
 
 **Rule (user, standing): one session drives the testbed.** That covers the GPU queue, builds, worktrees and harness scripts. The current owner is named in `testbed/OWNER.md`.
 - **Other sessions:** they report proposed testbed actions to the user instead of acting, and change the vault only for their own topic, in atomic commits.

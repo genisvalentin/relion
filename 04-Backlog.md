@@ -36,8 +36,8 @@ The accepted [[FIX-RIB-MB6K|6k three-body ribosome fixture]] and two native base
     - all per-body gates pass, and both exactness checks are clean.
 
     It replaces `opt/int17` as the multi-body candidate. The joined pass is now 460 of 1,018 s (45%).
-  - **FIX-RIB-MB6K v3** (user's new body masks; the SSU head was problematic) is being built (`runs/I62/rebuild288_v3.py`, [[FIX-RIB-MB6K]]). All future jobs use it.
-    - **Waiting for v3:** a J14 kernel profile of INT18 (`runs/INT18/queue-ncu.sh`, arm N18N) re-ranks BP8, grouped wavg and fine diff2. It runs on v3 because the head's cost structure may change with the new masks.
+  - **FIX-RIB-MB6K v3 built** ([[EXP-I62-RESTART-V3]]) and the harness default (`FIX_RIB_VERSION`). Native-a: 12 updates, joined pass at 12. In a same-mask comparison the head improves and the LSU is about 0.1 Å coarser.
+    - **Ready:** the INT18 joined-pass kernel profile on v3 (`runs/INT18/queue-ncu.sh`, point J12, arm N18N) re-ranks BP8, grouped wavg and fine diff2.
   - [[I88]] (new, priority 2): BP8's 512-pair shared buffer overflows when one orientation has more than 512 significant translations. Every BP8 release has it, but it needs a very broad translational posterior: a G3 wide-search probe at T = 2,452 peaked at 9 significant translations per orientation. The exact dispatch guard (`wp/I88-bp8-cap` @ `d04e51d3`) joins the next integration branch.
   - [[I64]] closed (accept). Against an exact accumulation of the same float contributions, BP8 is the most accurate back-projection kernel: head body 2.1e-6, against BB7 2.2e-5 and scalar 2.5e-5 ([[EXP-I64-BP-EXACT]]). The map difference to upstream is the atomic kernels' accumulation error, and the identical-launch "floor" understates it about 100×.
 - **New, from user review:** [[I89]] (priority 2). All bodies share one sampling, set by the best body. On FIX-RIB-MB6K the head (about 6° accuracy) is frozen for it6–13, then searched at 0.234° in the final pass, where it dominates the joined-pass cost. Per-body auto-refine sampling, with the diameter estimated from the body mask, is a scientific-behaviour change and must pass per-body gates.

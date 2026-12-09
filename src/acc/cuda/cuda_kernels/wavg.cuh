@@ -561,7 +561,7 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_wavg_tiled_grp(
 }
 
 /*
- * I86 slice 4 host side. RELION_I86_WGRP: unset = 4, 0 or 1 = off (per-orientation table kernel), 2 / 4 / 8 = group
+ * I86 slice 4 host side. RELION_I86_WGRP: unset = 8, 0 or 1 = off (per-orientation table kernel), 2 / 4 / 8 = group
  * size (the largest one whose shared memory fits is used). RELION_I86_WGRP_CHECK=1: for every grouped call, both
  * kernels also write per-(orientation, pixel) sums of the first 64 orientations into scratch, which are compared
  * bitwise; summary line I86_WGRP_CHECK at exit.
@@ -572,7 +572,7 @@ inline int groupSize()
 {
 	static const int g = [] {
 		const char *e = std::getenv("RELION_I86_WGRP");
-		const int v = (e && *e) ? atoi(e) : 4;
+		const int v = (e && *e) ? atoi(e) : 8;   // default 8: J14 -5.5 s vs 4 (I86, runs/I86/s4g8-r1)
 		return (v <= 1) ? 1 : (v >= 8 ? 8 : (v >= 4 ? 4 : 2));
 	}();
 	return g;

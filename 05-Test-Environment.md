@@ -37,7 +37,7 @@ See [[POL-INTEGRATION]] when a measured local speedup does not change full-refin
 At the user's request, `/opt/relion-opt-tools` was cleaned from 98% to 72% full: 492 GB freed. Manifest and script: `testbed/reports/cleanup-2026-11-24/{cleanup.py,manifest.tsv,apply.log}`.
 
 - **Run maps:** all `.mrc`/`.mrcs` in `testbed/runs` were removed. Star files, logs, JSON receipts and `pp/postprocess.star` remain, so FSC gates and earlier experiment numbers stay checkable. **Kept:** the final maps (`run_half{1,2}_class001_unfil.mrc`, `run_class001.mrc`, `pp/*.mrc`) of the pinned references `runs/L3/baseline_pad1`, `runs/EMPIAR-10028/baseline-30k-r1` and `runs/EMPIAR-10097/baseline-50k-r1`. Going forward, delete a campaign's maps once it has been scored.
-- **I62 retention exception:** keep [[FIX-RIB-MB6K]] inputs, the complete numbered split-half restart, both final independent pairs for every body, and the numbered checkpoints needed for I63 early/late replay. Do not sweep this fixture/campaign as ordinary scratch.
+- **I62 retention exception** (v1 restart halves and replay checkpoints lost on 2026-12-09, see Disk hygiene rule): keep [[FIX-RIB-MB6K]] inputs, the complete numbered split-half restart, both final independent pairs for every body, and the numbered checkpoints needed for I63 early/late replay. Do not sweep this fixture/campaign as ordinary scratch.
 - **Datasets:** removed the retired EMPIAR-10256 ([[EXP-FIXTURES]]) and EMPIAR-13510 ([[I32]]) together with their runs. Also removed superseded parent subsets (10k for both, 10097 30k) and download fragments (`ranges/`). The fixture stacks `EMPIAR-10028/30k/subset.mrcs` ([[FIX-RIB-30K]]) and `EMPIAR-10097/50k/subset.mrcs` ([[FIX-HA-50K]]) are self-contained and hash-verified after cleanup; provenance manifests stay.
 - **Builds kept:** `I52` (active), `INT3` (`opt/int3`), `INT2-bench` (`opt/int2`, [[06-Releases#v1 — relion-opt-v1|REL-v1]]), `I21-capture` (`L2-K1-REPLAY`), `baseline-bench` and `baseline-prof` (pristine upstream). The postprocess tool `relion-fixed` and its build tree are also kept. 32 deprecated work-package builds were removed; worktrees and branches are untouched, so any of them can be rebuilt from git.
 
@@ -46,6 +46,21 @@ At the user's request, `/opt/relion-opt-tools` was cleaned from 98% to 72% full:
 Removed 15,862 files (8.44 GiB of allocated blocks) under the testbed lock: CMake objects, static link archives and compiler probes; duplicate build-tree tools already present in the v11 Ada/Pascal installs; and scratch MRCs from the completed reference recovery. No run maps, checkpoint pairs, source trees, or toolkit files were removed. Manifest and removal receipt: `testbed/reports/cleanup-latest/{manifest.json,removed.jsonl,apply.log}`.
 
 All 60 recorded build/install binary hashes still match, as do the v11 archive, canonical ribosome/HA reference receipts and I07/I50 artifact receipts. Use the installed v11 trees for ancillary tools; the pared-down build trees retain the benchmark binaries and receipts but must regenerate removed intermediates before a fresh install.
+
+## Disk hygiene rule (2026-12-09)
+
+The shared disk filled and the host crashed. The user deleted files to recover, among them the [[FIX-RIB-MB6K]] v1 restart half maps and the native-a replay checkpoints. The follow-up cleanup took `testbed/` from 374 GB to 18 GB:
+- **Run intermediates:** 272.5 GB of maps, particle STARs, traces and `tmp/` dirs, then 13.9 GB of per-iteration model and sampling STARs (`tools/clean_runs.py`).
+- **Closed issues:** 7.4 GB of non-script data in run dirs of closed issues; manifest `runs/cleanup_manifest_20261209_closed_issues.txt`.
+- **Code and builds:** 119 clean worktrees of decided work packages (`tools/prune_worktrees.sh`; branches kept) and 44 superseded builds pared to their receipts (3.8 GB).
+
+Kept: scripts, text receipts, vault `artifact_paths`, files named in input manifests, `fixtures/`, `datasets/`, and directories marked with a `KEEP` file (L3 baselines, D4 trunks, the TRPV5-50K trunk, I62). `check_vault.py` passes afterwards.
+
+**Rule (user, standing): every test job deletes its intermediates once it is scored.**
+- **Harnesses clean automatically.** `runs/I63/census.py` and `runs/I66/l3.py` sweep each finished run with `tools/clean_runs.py`, and `runs/H10/ab.sh` and `runs/TRPV5P/replay.sh` already cleaned. `KEEP_OUTPUTS=1` keeps everything; traced census arms keep the nsys sqlite until the campaign's trace analysis, then the campaign is swept.
+- **Disk guards.** Census runs refuse to start below 40 GB free, L3 runs below 60 GB.
+- **Checkpoints.** Runs that must keep checkpoints keep only the iterations a planned replay reads, never a whole trajectory.
+- **Decided work packages.** Remove the worktree and pare the build to `source.sha` and `executables.sha256`.
 
 ## Screening vs claims (2026-11-25)
 

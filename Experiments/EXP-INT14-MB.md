@@ -7,12 +7,12 @@ kind: "qualification"
 test_layer: "L3"
 fixture_id: "FIX-RIB-MB6K"
 policy_id: "POL-GATES"
-execution_state: "running"
-quality_verdict: "pass on run 1 (largest delta +0.039 A, LSU 0.143); run 2 pending"
-performance_verdict: "faster; L3 launch wall 1,299.8 s vs control 2,485.0 s (-47.7%) on run 1"
+execution_state: "complete"
+quality_verdict: "pass on both runs (largest coarser delta +0.039 A, LSU 0.143, run 1)"
+performance_verdict: "faster; L3 launch wall 1,299.8 / 1,297.2 s vs control 2,485.0 s (-47.7%, 1.91x)"
 provenance: "measured"
 source_shas: ["8225086f42573a96419b066fbb8d98938b68f651", "759c8aad2bc42bbb73944797c5eac161a1783e65"]
-artifact_paths: ["runs/INT14/build.sh", "runs/INT14/queue-r3.sh", "runs/INT14/check-r1", "runs/INT14/ab-r1/summary.md", "runs/INT14/ab-r1/summary.json", "runs/I66/l3.py", "runs/INT14/queue-r7.sh", "runs/INT15/l3-r1/body_fsc.json", "runs/INT15/l3-r1/quality.json", "runs/INT15/l3-r1/exit.json", "runs/INT14/diag-r1", "runs/INT14/stage_table.py", "runs/INT15/trace-r1/U1-NX/trace/census_r1.json", "runs/INT15/trace-r1/J14-NX/trace/census_r1.json", "runs/INT15/device_union.py", "runs/INT15/stage_api_split.py"]
+artifact_paths: ["runs/INT14/build.sh", "runs/INT14/queue-r3.sh", "runs/INT14/check-r1", "runs/INT14/ab-r1/summary.md", "runs/INT14/ab-r1/summary.json", "runs/I66/l3.py", "runs/INT14/queue-r7.sh", "runs/INT15/l3-r1/body_fsc.json", "runs/INT15/l3-r1/quality.json", "runs/INT15/l3-r1/exit.json", "runs/INT15/l3-r2/body_fsc.json", "runs/INT15/l3-r2/quality.json", "runs/INT15/l3-r2/exit.json", "runs/INT15/queue-r12.sh", "runs/INT14/diag-r1", "runs/INT14/stage_table.py", "runs/INT15/trace-r1/U1-NX/trace/census_r1.json", "runs/INT15/trace-r1/J14-NX/trace/census_r1.json", "runs/INT15/device_union.py", "runs/INT15/stage_api_split.py"]
 ---
 
 # opt/int14 multi-body head
@@ -100,8 +100,9 @@ INT15 under `nsys -t cuda,nvtx` on both followers, `runs/INT15/trace-r1`; per-fo
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | control s | 90 | 108 | 101 | 100 | 104 | 80 | 84 | 82 | 155 | 146 | 196 | 201 | 8 | 1,021 | **2,485.0** |
 | INT15 s | 68 | 79 | 70 | 64 | 70 | 38 | 42 | 43 | 42 | 43 | 24 | 24 | 7 | 677 | **1,299.8** |
+| INT15 run 2 s | 68 | 79 | 69 | 64 | 70 | 38 | 42 | 43 | 42 | 43 | 24 | 24 | 6 | 677 | **1,297.2** |
 
-Launch wall is −47.7% against the control (1.91×).
+Launch wall is −47.7% against the control on run 1 and −47.8% on run 2 (mean 1,298.5 s, 1.91×).
 
 Per-body corrected masked crossings, Δ against native-a at 0.143 / 0.5 in Å ([[POL-GATES]]: ≤ +0.10 one-sided):
 
@@ -111,4 +112,14 @@ Per-body corrected masked crossings, Δ against native-a at 0.143 / 0.5 in Å ([
 | SSU body | +0.006 / −0.019 | +0.005 / −0.030 | +0.007 / +0.001 | pass |
 | SSU head | −0.025 / −0.009 | −0.028 / −0.005 | +0.001 / +0.012 | pass |
 
-Run 2 (`runs/INT15/l3-r2`) is queued; the POL-GATES run budget requires two candidate runs.
+**Run 2** (`runs/INT15/l3-r2`): exit 0, 0 I49 fallback lines, the same schedule (updates 1–12, 14) and the same in-run FSC warnings as run 1.
+
+| body | INT15 run 2 | verdict |
+|---|---|---|
+| LSU | −0.008 / −0.002 | pass |
+| SSU body | +0.007 / −0.025 | pass |
+| SSU head | −0.036 / −0.016 | pass |
+
+Both candidate runs pass every body at both thresholds; the run budget of [[POL-GATES]] is met. The deltas lie inside the native repeat spread.
+
+**Restart lost after these runs.** On 2026-12-09 the v1 restart half maps (`consensus/run_it002_half{1,2}_class001.mrc`) and the native-a replay checkpoints were deleted to free disk. The fixture inputs and the native final half maps survived. Later multi-body numbers use the rebuilt v2 restart (`runs/I62/baseline-288-r2`, [[FIX-RIB-MB6K]]) and are not comparable with the v1 numbers above.

@@ -7,12 +7,12 @@ kind: "comparison"
 test_layer: "L2"
 fixture_id: "FIX-RIB-MB6K"
 policy_id: null
-execution_state: "running"
-quality_verdict: "not-scored; masked other-body sums bitwise identical (INT15 check)"
-performance_verdict: "pending; INT15 build neutral because of a cache bug, fixed build queued"
+execution_state: "complete"
+quality_verdict: "not-scored; masked other-body sums bitwise identical (INT15 and INT16 checks)"
+performance_verdict: "faster; fixed build U1 -0.7 s (-1.1%), U7 -0.6 s (-1.5%) per update, n=2"
 provenance: "measured"
 source_shas: ["153b5ce5abf243449102c5fcdeb920ae816efb41", "759c8aad2bc42bbb73944797c5eac161a1783e65", "5c23286f421f61c1abb415bdf2e3fb4a97b25710"]
-artifact_paths: ["runs/I72/probe/fftpair_split.cpp", "runs/INT15/build.sh", "runs/INT15/queue-r5.sh", "runs/INT15/check-r1", "runs/INT15/ab-r1/summary.md", "runs/INT15/ab-r1/summary.json"]
+artifact_paths: ["runs/I72/probe/fftpair_split.cpp", "runs/INT15/build.sh", "runs/INT15/queue-r5.sh", "runs/INT15/check-r1", "runs/INT15/ab-r1/summary.md", "runs/INT15/ab-r1/summary.json", "runs/INT16/queue-r11.sh", "runs/INT16/check72-r1", "runs/INT16/ab72-r1/summary.md", "runs/INT16/ab72-r1/summary.json", "runs/INT16/diag-r1/U1-OD/run.log", "runs/INT16/diag-r1/U1-ODH/run.log", "runs/INT16/diag-r1/U7-OD/run.log", "runs/INT16/diag-r1/U7-ODH/run.log"]
 ---
 
 # I72-H1: host masked subtraction
@@ -41,4 +41,18 @@ Probe (`runs/I72/probe/fftpair_split.cpp`, 288 px, plans reused): the stock pair
 
 ## Fixed build: opt/int16 (I72 @ 5c23286f)
 
-The fix keeps one table per (shape, origin, radius, width), up to 16 per worker. Queued (`runs/INT16/queue-r11.sh`): same-call check at U1/U7, then H1 on/off timing at U1/U7 and the stage-timer pair.
+The fix keeps one table per (shape, origin, radius, width), up to 16 per worker (`builds/INT16` @ `08fa2092`, `runs/INT16/queue-r11.sh`).
+
+- **Same-call check** (`runs/INT16/check72-r1`, OK72 arm): bitwise identical on every call; the last `ok` lines are at 8,192 calls (U1) and 4,096 calls (U7) per worker.
+- **Timing** (`runs/INT16/ab72-r1`, same binary, interleaved O, OH, OH, O, update wall):
+
+  | point | H1 on (O) | H1 off (OH) | delta |
+  |---|---|---|---:|
+  | U1 | 65.2, 66.0 | 66.1, 66.6 | −0.7 s (−1.1%) |
+  | U7 | 41.0, 41.2 | 41.7, 41.8 | −0.6 s (−1.5%) |
+
+- **Stage timers** (`runs/INT16/diag-r1`, OD vs ODH, nested worker s per follower): `ft: rest` 20.6/20.5 vs 24.4/24.0 at U1 (−3.8 s), 28.4/28.9 vs 29.4/29.3 at U7 (−0.6 to −1.0 s). At U1 the masked FFT pair dominates the subtraction; at U7 the other-body projection does, which H1 does not touch.
+
+## Conclusion
+
+Exact and kept. The wall gain is smaller than the worker-time gain at U1 because the workers then queue behind back-projection ([[EXP-INT14-MB]] traces). The other-body projection, the U7 cost, is left to the CUDA producer of [[I72]].

@@ -15,6 +15,7 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 | Release | Tag | Commit | Date | Headline (code-only, beta-gal L3) |
 |---|---|---|---|---|
+| v13 | `relion-opt-v13` | `5119645236dad3e59ba3e5432452261801a40655` | 2026-12-09 | Exact fine-job bitmap reuse and Fourier scoring-window logs; strict masked FSC; no reliable wall gain claimed. |
 | v12 | `relion-opt-v12` | `d2f7f0a03d2ff7d7f5989c850ceb91631d458c0e` | 2026-12-08 | Exact inverse-noise grid reuse; strict FSC in three Ada pairs; local median paired wall −0.90% near repeat spread. |
 | v11 | `relion-opt-v11` | `3701edccc2592562e76692584e1d1fb82933dc52` | 2026-12-07 | Standard CMake source release; H15 fix and Pascal compatibility. No new speedup credited. |
 | v10 | `relion-opt-v10` | `3b5f1654c19226f79a765a97ff484d834c02de19` | 2026-12-07 | 64.2 s twice at n3/j8, 9.36× vs pinned 601.0 s; strict FSC pass |
@@ -33,6 +34,14 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 ## Unreleased
 
 The next work is tracked in [[02-Roadmap]] and [[04-Backlog]].
+
+---
+
+## v13 — relion-opt-v13
+
+- **Tag and artifact:** annotated `relion-opt-v13` at `5119645236dad3e59ba3e5432452261801a40655` in the shared testbed repository. Source-only `/workspace/projects/relion-opt-releases/relion-opt-v13.tar.gz`; SHA-256 `15a0de171bcf92aada2aa63e37d1f6b1e95d6942f2175d8a8e537b9a94b8059b`. Not published upstream.
+- **Changes:** [[I82]] reuses scalar bitmaps in eligible short-translation, single-body 2D CUDA fine-job construction. `RELION_I82_FINE_JOBS=0` restores the legacy builder. [[I60]] logs actual Fourier scoring windows per optics group; no crop, sampling, rescoring, or Pascal GEMM policy change. No multi-body optimization included. Use bundled `README-opt.md` for the cluster CMake recipe; keep the previous GEMM selection.
+- **Verification:** [[EXP-I82-FINE-JOB-RUNS]] records exact same-call GPU worklist audits and three paired local strict FSC passes. The release archive built and installed from a fresh non-Git extraction and its installed default and opt-out passed a fourth scientific comparison and the 21-iteration Fourier-box oracle. Native `sm_60` and `sm_89` images were checked; runtime tests were on Ada only. Wall differences were near run-to-run variation; no P100 or production wall claim. [[I81]] tracks the normal production runs.
 
 ---
 

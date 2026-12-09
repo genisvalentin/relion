@@ -64,9 +64,9 @@ Kept: scripts, text receipts, vault `artifact_paths`, files named in input manif
 
 ## One driver per testbed (2026-12-09)
 
-Two agent sessions drove the testbed at the same time on 2026-12-09:
-- **Colliding work:** one queued a job behind the other's GPU queue, committed the other's uncommitted worktree change, and edited harness scripts.
-- **Missed notifications:** the launching session missed results.
+On 2026-12-09 the testbed owner lost track of its own work:
+- **Two threads of work in one session:** an interrupted turn of the same session had committed a worktree change and queued a GPU job behind the owner's queue. The owner took these for another session's work and stopped the job.
+- **A separate session, vault only:** another session was meanwhile committing to this vault on an unrelated topic (cluster launch templates, [[I81]]) and did not touch the testbed.
 
 **Rule (user, standing): one session drives the testbed.** That covers the GPU queue, builds, worktrees and harness scripts. The current owner is named in `testbed/OWNER.md`.
 - **Other sessions:** they report proposed testbed actions to the user instead of acting, and change the vault only for their own topic, in atomic commits.

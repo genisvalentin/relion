@@ -11,6 +11,7 @@ from pathlib import Path
 
 _TIMER = re.compile(r'^(?P<label>.+?)\s*: (?P<sec>-?[0-9.]+(?:e[-+]?\d+)?) sec \((?P<us>-?\d+) microsec/operation\)\s*$')
 _PATTERNS = {
+    'version': re.compile(r'^\s*RELION version:\s+(\S+)'),
     'iteration': re.compile(r'^\s*Expectation iteration (\d+)'),
     'auto_iter': re.compile(r'^\s*Auto-refine: Iteration= (\d+)'),
     'auto_res': re.compile(r'^\s*Auto-refine: Resolution= (\S+) \(no gain for (\d+) iter\)'),
@@ -22,6 +23,9 @@ _PATTERNS = {
     'oversampling': re.compile(r'^\s*Oversampling= (\d+) NrHiddenVariableSamplingPoints= (\d+)'),
     'orient': re.compile(r'^\s*OrientationalSampling= (\S+) NrOrientations= (\d+)'),
     'trans': re.compile(r'^\s*TranslationalSampling= (\S+) NrTranslations= (\d+)'),
+    'fourier': re.compile(r'^\s*FourierBoxSize: iteration=(\d+) optics_group=(\d+) coarse=(\d+) fine=(\d+|n/a) Fourier_pixels\b'),
+    'i82_used': re.compile(r'^\s*I82_FINE_JOBS_USED rank=(\d+) iter=(\d+)\b'),
+    'i85_used': re.compile(r'^\s*I85_NOISE_GRID rank=(\d+) iter=(\d+) grids=\d+ bytes=\d+ used=1\b'),
     'mpi': re.compile(r'^\s*\+ Number of MPI processes\s*= (\d+)'),
     'threads': re.compile(r'^\s*\+ Number of threads per MPI process\s*= (\d+)'),
     'mapped': re.compile(r'^\s*Thread (\d+) on follower (\d+) mapped to device (\d+)'),
@@ -45,7 +49,9 @@ def parse_refine_log(path_or_text):
     text = str(path_or_text) if isinstance(path_or_text, str) and '\n' in path_or_text else Path(path_or_text).read_text(errors='replace')
     out = {'wall_seconds': None, 'exit_code': None, 'loadavg_start': None, 'mpi_processes': None,
            'threads_per_process': None, 'cuda_mapping': {}, 'iterations': [], 'converged': False,
-           'final_resolution_unmasked': None, 'accuracy': [], 'warnings': [], 'errors': []}
+           'relion_version': None, 'final_resolution_unmasked': None, 'accuracy': [], 'warnings': [], 'errors': []}
+    windows, inconsistent_windows = {}, set()
+    used_ranks = {'i82_used': {}, 'i85_used': {}}
     pending = {}          # sampling seen since the last expectation header
     cur = None            # current iteration record (timers attach to it)
     for raw in text.splitlines():
@@ -61,7 +67,9 @@ def parse_refine_log(path_or_text):
             if not m:
                 continue
             g = m.groups()
-            if key == 'iteration':
+            if key == 'version':
+                out['relion_version'] = g[0]
+            elif key == 'iteration':
                 cur = {'iteration': int(g[0]), **pending}
                 pending = {}
                 out['iterations'].append(cur)
@@ -87,6 +95,14 @@ def parse_refine_log(path_or_text):
                 if pending.get('_os'): pending['_os'][-1].update(orient_sampling=_f(g[0]), n_orientations=int(g[1]))
             elif key == 'trans':
                 if pending.get('_os'): pending['_os'][-1].update(trans_sampling=_f(g[0]), n_translations=int(g[1]))
+            elif key == 'fourier':
+                iteration = int(g[0])
+                box = [int(g[2]), None if g[3] == 'n/a' else int(g[3])]
+                by_optics = windows.setdefault(iteration, {})
+                if by_optics.setdefault(g[1], box) != box:
+                    inconsistent_windows.add(iteration)
+            elif key in used_ranks:
+                used_ranks[key].setdefault(int(g[1]), set()).add(int(g[0]))
             elif key == 'mpi':
                 out['mpi_processes'] = int(g[0])
             elif key == 'threads':
@@ -111,6 +127,14 @@ def parse_refine_log(path_or_text):
         elif 'WARNING' in line:
             out['warnings'].append(line.strip()[:300])
     for it in out['iterations']:
+        iteration = it['iteration']
+        if iteration in inconsistent_windows:
+            it['fourier_windows_conflict'] = True
+        elif iteration in windows:
+            it['fourier_windows'] = windows[iteration]
+        for label, key in [('i82_fine_jobs_ranks', 'i82_used'), ('i85_noise_grid_ranks', 'i85_used')]:
+            if iteration in used_ranks[key]:
+                it[label] = sorted(used_ranks[key][iteration])
         os_ = it.pop('_os', [])
         it['sampling'] = os_
         if os_:

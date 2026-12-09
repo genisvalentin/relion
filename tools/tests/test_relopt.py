@@ -75,6 +75,30 @@ def postprocess_star(d, shift=0.0):
 
 
 class TestLogs(unittest.TestCase):
+    def test_version_and_diagnostics_attach_by_explicit_iteration(self):
+        source = 'RELION version: 5.1.1-relion-opt-v13 \n' + LOG
+        source = source.replace(' Expectation iteration 1\n',
+            ' FourierBoxSize: iteration=1 optics_group=2 coarse=20 fine=80 Fourier_pixels\n'
+            ' FourierBoxSize: iteration=1 optics_group=1 coarse=16 fine=n/a Fourier_pixels\n'
+            ' Expectation iteration 1\n')
+        source += ('I82_FINE_JOBS_USED rank=2 iter=1\n'
+                   'I82_FINE_JOBS_USED rank=2 iter=1\n'
+                   'I85_NOISE_GRID rank=1 iter=2 grids=1 bytes=24 used=1 audited=0\n'
+                   'I85_NOISE_GRID rank=2 iter=2 grids=1 bytes=24 used=0 audited=0\n')
+        r = logs.parse_refine_log(source)
+        self.assertEqual(r['relion_version'], '5.1.1-relion-opt-v13')
+        a, b = r['iterations']
+        self.assertEqual(a['fourier_windows'], {'1': [16, None], '2': [20, 80]})
+        self.assertEqual(a['i82_fine_jobs_ranks'], [2])
+        self.assertEqual(b['i85_noise_grid_ranks'], [1])
+        self.assertNotIn('fourier_windows', b)
+
+        conflict = logs.parse_refine_log(source +
+            ' FourierBoxSize: iteration=1 optics_group=2 coarse=22 fine=80 Fourier_pixels\n')
+        self.assertTrue(conflict['iterations'][0]['fourier_windows_conflict'])
+        self.assertNotIn('fourier_windows', conflict['iterations'][0])
+        self.assertEqual(stats.iteration_matched(r, conflict)['first_fourier_conflict_iteration'], 1)
+
     def test_synthetic(self):
         r = logs.parse_refine_log(LOG)
         self.assertEqual((r['wall_seconds'], r['exit_code'], r['mpi_processes'], r['threads_per_process']), (227.3, 0, 3, 2))
@@ -107,6 +131,27 @@ class TestLogs(unittest.TestCase):
 
 
 class TestStats(unittest.TestCase):
+    def test_geometry_mismatch_and_missing_timer_do_not_create_false_match(self):
+        a = logs.parse_refine_log(LOG)
+        b = logs.parse_refine_log(LOG)
+        a['iterations'][0]['fourier_windows'] = {'1': [16, 76]}
+        b['iterations'][0]['fourier_windows'] = {'1': [16, 74]}
+        self.assertEqual(stats.iteration_matched(a, b)['first_fourier_mismatch_iteration'], 1)
+        del b['iterations'][0]['fourier_windows']
+        del a['iterations'][0]['timers']['expectation']
+        del b['iterations'][1]['timers']['expectation']
+        r = stats.iteration_matched(a, b)
+        self.assertEqual(r['matched_iterations'], 2)
+        self.assertEqual(r['fourier_windows_compared'], 0)
+        self.assertEqual(r['matched_timed_iterations'], 0)
+        self.assertIsNone(r['matched_delta_pct'])
+
+    def test_restart_reports_iteration_number_at_sampling_split(self):
+        text = LOG.replace('Expectation iteration 1', 'Expectation iteration 12').replace(
+            'Expectation iteration 2', 'Expectation iteration 13')
+        a, b = logs.parse_refine_log(text), logs.parse_refine_log(text.replace('NrTranslations= 3', 'NrTranslations= 5'))
+        self.assertEqual(stats.iteration_matched(a, b)['first_divergent_iteration'], 13)
+
     def test_paired(self):
         p = [{'c': {'wall': 100}, 'x': {'wall': 95}, 'first': 'c'}, {'c': {'wall': 100}, 'x': {'wall': 97}, 'first': 'x'},
              {'c': {'wall': 100}, 'x': {'wall': 96}, 'first': 'c'}]

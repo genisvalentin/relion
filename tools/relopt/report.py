@@ -86,8 +86,18 @@ def md_comparison(c):
         g = r.get('fsc_vs_control') or {}
         im = r.get('iteration_matched') or {}
         d = 100 * (r['candidate']['wall'] / r['control']['wall'] - 1)
-        mi = (f'{_f(im.get("matched_delta_pct"), 2, True)}% ({im.get("matched_iterations")} it'
-              + ('' if im.get('schedules_identical') else f', split at {im.get("first_divergent_iteration")}') + ')') if im else '—'
+        mi = '—'
+        if im:
+            delta = im.get('matched_delta_pct')
+            mi = 'no paired timers' if delta is None else f'{_f(delta, 2, True)}%'
+            details = [f'{im["matched_timed_iterations"]}/{im["matched_iterations"]} timed',
+                       f'{im["fourier_windows_compared"]} window comparisons']
+            for key, label in [('first_divergent_iteration', 'sampling split'),
+                               ('first_fourier_mismatch_iteration', 'window mismatch'),
+                               ('first_fourier_conflict_iteration', 'conflicting windows')]:
+                if im.get(key) is not None:
+                    details.append(f'{label} at {im[key]}')
+            mi += f' ({", ".join(details)})'
         L.append(f'| {r["index"]} | {r["first"] or "—"} | {_f(r["control"]["wall"])} | {_f(r["candidate"]["wall"])} | {_f(d, 2, True)}% '
                  f'| {r["control"]["n_expectations"]}/{r["candidate"]["n_expectations"]} | {mi} '
                  f'| {_f(g.get("delta_0143"), 4, True)} / {_f(g.get("delta_05"), 4, True)} '

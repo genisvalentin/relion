@@ -122,4 +122,6 @@ Per-body corrected masked crossings, Δ against native-a at 0.143 / 0.5 in Å ([
 
 Both candidate runs pass every body at both thresholds; the run budget of [[POL-GATES]] is met. The deltas lie inside the native repeat spread.
 
+**Cross-session caveat** ([[EXP-I62-RESTART-V2]]): the control ran at a mean CPU clock of 1,798 MHz and INT15 run 2 at 1,638 MHz. The same V11-Ada binary later ran 11.7% faster at 2,083 MHz. The 1.91× is therefore a cross-session ratio, with the candidate at the lower clock, not a paired result.
+
 **Restart lost after these runs.** On 2026-12-09 the v1 restart half maps (`consensus/run_it002_half{1,2}_class001.mrc`) and the native-a replay checkpoints were deleted to free disk. The fixture inputs and the native final half maps survived. Later multi-body numbers use the rebuilt v2 restart (`runs/I62/baseline-288-r2`, [[FIX-RIB-MB6K]]) and are not comparable with the v1 numbers above.

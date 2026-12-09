@@ -3554,6 +3554,8 @@ void MlOptimiserMpi::joinTwoHalvesAtLowResolution()
 // those phases, and abort unless every FSC curve matches bitwise. Results do not depend on the thread count: each half
 // sees the same operations as in the stock code, and the stock code draws n phases for half 1 and then n for half 2 in
 // FFTW-transform element order, which is the order used here.
+// Slice 2 (modes 1 and 2): the followers' COM translation of the unregularised maps is row-threaded (mode 2 also checks
+// it against selfTranslate) and the per-body barrier/broadcast is deferred (see the function); 3 = slice 1 only.
 static int i78Mode()
 {
 	static const int m = [] { const char *e = getenv("RELION_I78_FSC"); return (e != NULL && *e) ? atoi(e) : 1; }();
@@ -3633,6 +3635,124 @@ static int i78RandomizeAt(const MultidimArray<RFLOAT> &fsc_unmasked)
 	return -1;
 }
 
+
+// I78-S2: selfTranslate(V, shift, DONT_WRAP) for 3D maps with the output rows split over the --j host threads. Each row
+// starts from applyGeometry's xp/yp/zp expression and increments it in the same order (3D, wrap = false, outside = 0),
+// so every voxel is the stock value (same scheme as I67's i67MaskTranslate, without the mask).
+static void i78Translate(const MultidimArray<RFLOAT> &V1, const Matrix1D<RFLOAT> &shift, MultidimArray<RFLOAT> &V2)
+{
+	Matrix2D<RFLOAT> A;
+	translation3DMatrix(shift, A);
+	V2.resize(V1);
+	V2.xinit = V1.xinit; V2.yinit = V1.yinit; V2.zinit = V1.zinit;
+	const int nt = h13HostThreads();
+	if (A.isIdentity())
+	{
+		#pragma omp parallel for num_threads(nt) schedule(static)
+		for (long int k = 0; k < ZSIZE(V1); k++)
+			for (long int n = k * YXSIZE(V1); n < (k + 1) * YXSIZE(V1); n++)
+				DIRECT_MULTIDIM_ELEM(V2, n) = DIRECT_MULTIDIM_ELEM(V1, n);
+		return;
+	}
+	const Matrix2D<RFLOAT> Aref = A.inv();
+	const int cen_z = (int)(V2.zdim / 2), cen_y = (int)(V2.ydim / 2), cen_x = (int)(V2.xdim / 2);
+	const int cen_zp = (int)(V1.zdim / 2), cen_yp = (int)(V1.ydim / 2), cen_xp = (int)(V1.xdim / 2);
+	const RFLOAT minxp = -cen_xp, minyp = -cen_yp, minzp = -cen_zp;
+	const RFLOAT maxxp = V1.xdim - cen_xp - 1, maxyp = V1.ydim - cen_yp - 1, maxzp = V1.zdim - cen_zp - 1;
+	#pragma omp parallel for num_threads(nt) schedule(static)
+	for (int k = 0; k < (int)V2.zdim; k++)
+		for (int i = 0; i < (int)V2.ydim; i++)
+		{
+			int m1, n1, o1, m2, n2, o2;
+			RFLOAT x, y, z, xp, yp, zp, wx, wy, wz;
+			x = -cen_x;
+			y = i - cen_y;
+			z = k - cen_z;
+			xp = x * Aref(0, 0) + y * Aref(0, 1) + z * Aref(0, 2) + Aref(0, 3);
+			yp = x * Aref(1, 0) + y * Aref(1, 1) + z * Aref(1, 2) + Aref(1, 3);
+			zp = x * Aref(2, 0) + y * Aref(2, 1) + z * Aref(2, 2) + Aref(2, 3);
+			for (int j = 0; j < (int)V2.xdim; j++)
+			{
+				bool interp = true;
+				RFLOAT tmp;
+				if (xp < minxp - XMIPP_EQUAL_ACCURACY || xp > maxxp + XMIPP_EQUAL_ACCURACY)
+					interp = false;
+				if (yp < minyp - XMIPP_EQUAL_ACCURACY || yp > maxyp + XMIPP_EQUAL_ACCURACY)
+					interp = false;
+				if (zp < minzp - XMIPP_EQUAL_ACCURACY || zp > maxzp + XMIPP_EQUAL_ACCURACY)
+					interp = false;
+				if (interp)
+				{
+					wx = xp + cen_xp;
+					m1 = (int) wx;
+					wx = wx - m1;
+					m2 = m1 + 1;
+					wy = yp + cen_yp;
+					n1 = (int) wy;
+					wy = wy - n1;
+					n2 = n1 + 1;
+					wz = zp + cen_zp;
+					o1 = (int) wz;
+					wz = wz - o1;
+					o2 = o1 + 1;
+					tmp  = (RFLOAT)((1 - wz) * (1 - wy) * (1 - wx) * DIRECT_A3D_ELEM(V1, o1, n1, m1));
+					if (m2 < V1.xdim)
+						tmp += (RFLOAT)((1 - wz) * (1 - wy) * wx * DIRECT_A3D_ELEM(V1, o1, n1, m2));
+					if (n2 < V1.ydim)
+					{
+						tmp += (RFLOAT)((1 - wz) * wy * (1 - wx) * DIRECT_A3D_ELEM(V1, o1, n2, m1));
+						if (m2 < V1.xdim)
+							tmp += (RFLOAT)((1 - wz) * wy * wx * DIRECT_A3D_ELEM(V1, o1, n2, m2));
+					}
+					if (o2 < V1.zdim)
+					{
+						tmp += (RFLOAT)(wz * (1 - wy) * (1 - wx) * DIRECT_A3D_ELEM(V1, o2, n1, m1));
+						if (m2 < V1.xdim)
+							tmp += (RFLOAT)(wz * (1 - wy) * wx * DIRECT_A3D_ELEM(V1, o2, n1, m2));
+						if (n2 < V1.ydim)
+						{
+							tmp += (RFLOAT)(wz * wy * (1 - wx) * DIRECT_A3D_ELEM(V1, o2, n2, m1));
+							if (m2 < V1.xdim)
+								tmp += (RFLOAT)(wz * wy * wx * DIRECT_A3D_ELEM(V1, o2, n2, m2));
+						}
+					}
+					dAkij(V2, k, i, j) = tmp;
+				}
+				else
+					dAkij(V2, k, i, j) = 0;
+				xp += Aref(0, 0);
+				yp += Aref(1, 0);
+				zp += Aref(2, 0);
+			}
+		}
+}
+
+// follower: translate the unregularised body map back to its COM; check: also run the stock selfTranslate and abort
+// unless the maps are bitwise identical
+static void i78SelfTranslate(MultidimArray<RFLOAT> &V, const Matrix1D<RFLOAT> &com, bool check, int ibody)
+{
+	if (V.getDim() != 3)
+	{
+		selfTranslate(V, com, DONT_WRAP);
+		return;
+	}
+	MultidimArray<RFLOAT> ref;
+	if (check)
+	{
+		ref = V;
+		selfTranslate(ref, com, DONT_WRAP);
+	}
+	MultidimArray<RFLOAT> aux = V;
+	i78Translate(aux, com, V);
+	if (check)
+	{
+		if (!ref.sameShape(V) || ref.xinit != V.xinit || ref.yinit != V.yinit || ref.zinit != V.zinit ||
+		    std::memcmp(MULTIDIM_ARRAY(ref), MULTIDIM_ARRAY(V), MULTIDIM_SIZE(V) * sizeof(RFLOAT)) != 0)
+			REPORT_ERROR("I78_CHECK: threaded COM translation of the unregularised map differs from selfTranslate");
+		std::cout << " I78_TRANSLATE_CHECK ok body=" << ibody + 1 << std::endl;
+	}
+}
+
 void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC()
 {
 	if (!do_grad && subset_size > 0)
@@ -3641,11 +3761,204 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 	if (fn_mask == "")
 		return;
 
+	// I78-S2: with RELION_I78_FSC != 0 and split halves the per-body barrier and broadcast are deferred. The followers
+	// reconstruct and write every active body back to back and notify the leader after each map (reconstruct_rank1 with
+	// the stock current_size message, reconstruct_rank2 with a token); the leader scores the bodies in body order as
+	// their maps arrive, and the curves are broadcast in body order at the end. Nothing inside the loop reads
+	// fsc_halves_class and the leader's draws keep their order, so every map and curve is unchanged.
+	// RELION_I78_FSC=3 keeps slice 1 only (concurrent halves on the leader, stock per-body barrier and translation).
+	const int i78m = i78Mode();
+	const bool s2 = (i78m == 1 || i78m == 2);
+	const bool pipelined = (s2 && do_split_random_halves && mymodel.ref_dim == 3);
+
+	auto leaderFsc = [&](int ibody)
+	{
+		I49_SCOPE("fsc: L per-body FSC (total)");
+		if (mymodel.nr_bodies > 1)
+			std::cout << " Calculating solvent-corrected gold-standard FSC for " << ibody+1 << "th body ..."<< std::endl;
+		else
+			std::cout << " Calculating solvent-corrected gold-standard FSC ..."<< std::endl;
+
+		// Read in the half-reconstruction from rank2 and perform the postprocessing-like FSC correction
+		FileName fn_root1, fn_root2;
+		if (iter > -1)
+			fn_root1.compose(fn_out+"_it", iter, "", 3);
+		else
+			fn_root1 = fn_out;
+		if (mymodel.nr_bodies > 1)
+		{
+			fn_root2.compose(fn_root1+"_half2_body", ibody+1, "", 3);
+			fn_root1.compose(fn_root1+"_half1_body", ibody+1, "", 3);
+		}
+		else
+		{
+			fn_root2.compose(fn_root1+"_half2_class", 1, "", 3);
+			fn_root1.compose(fn_root1+"_half1_class", 1, "", 3);
+		}
+		fn_root1 += "_unfil.mrc";
+		fn_root2 += "_unfil.mrc";
+
+		Image<RFLOAT> Imask;
+		if (mymodel.nr_bodies > 1)
+		{
+			Imask() = mymodel.masks_bodies[ibody];
+		}
+		else
+		{
+			Imask.read(fn_mask);
+		}
+		Imask().setXmippOrigin();
+
+		// The stock sequential code; record != NULL records the drawn phases (half 1, then half 2)
+		auto stock = [&](I78Curves &c, std::vector<RFLOAT> *record)
+		{
+			Image<RFLOAT> Iunreg1, Iunreg2;
+			Iunreg1.read(fn_root1);
+			Iunreg2.read(fn_root2);
+			Iunreg1().setXmippOrigin();
+			Iunreg2().setXmippOrigin();
+			c.xsize = XSIZE(Iunreg1());
+
+			// Calculate FSC of the unmasked maps
+			getFSC(Iunreg1(), Iunreg2(), c.unmasked);
+
+			Iunreg1() *= Imask();
+			Iunreg2() *= Imask();
+			getFSC(Iunreg1(), Iunreg2(), c.masked);
+
+			// To save memory re-read the same input maps again and randomize phases before masking
+			Iunreg1.read(fn_root1);
+			Iunreg2.read(fn_root2);
+			Iunreg1().setXmippOrigin();
+			Iunreg2().setXmippOrigin();
+
+			c.randomize_at = i78RandomizeAt(c.unmasked);
+			if (c.randomize_at > 0)
+			{
+				i78RandomizePhasesBeyond(Iunreg1(), c.randomize_at, NULL, record);
+				i78RandomizePhasesBeyond(Iunreg2(), c.randomize_at, NULL, record);
+				// Mask randomized phases maps and calculated fsc_random_masked
+				Iunreg1() *= Imask();
+				Iunreg2() *= Imask();
+				getFSC(Iunreg1(), Iunreg2(), c.random_masked);
+				i78FscTrue(c);
+			}
+		};
+
+		// I78 path: both halves concurrently; phases == NULL draws them here in the stock order
+		auto halves = [&](I78Curves &c, const RFLOAT *phases)
+		{
+			MultidimArray<RFLOAT> map[2];
+			MultidimArray<Complex> FTu[2], FTm[2], FTr[2];
+			const int nt = std::min(2, h13HostThreads());
+			i49t::Scope *ls = new i49t::Scope("fsc: L read + unmasked/masked FFTs");
+			#pragma omp parallel for num_threads(nt) schedule(static, 1)
+			for (int h = 0; h < 2; h++)
+			{
+				Image<RFLOAT> I;
+				I.read(h == 0 ? fn_root1 : fn_root2);
+				I().setXmippOrigin();
+				map[h] = I();
+				{
+					FourierTransformer t1;
+					t1.FourierTransform(map[h], FTu[h]);
+				}
+				MultidimArray<RFLOAT> m = map[h];
+				m *= Imask();
+				FourierTransformer t2;
+				t2.FourierTransform(m, FTm[h]);
+			}
+			delete ls; ls = new i49t::Scope("fsc: L getFSC + phase draws");
+			c.xsize = XSIZE(map[0]);
+			getFSC(FTu[0], FTu[1], c.unmasked);
+			getFSC(FTm[0], FTm[1], c.masked);
+			c.randomize_at = i78RandomizeAt(c.unmasked);
+			if (c.randomize_at > 0)
+			{
+				const size_t n = i78CountBeyond(FTu[0], c.randomize_at);
+				if (i78CountBeyond(FTu[1], c.randomize_at) != n)
+					REPORT_ERROR("I78: half maps have different transform shapes");
+				std::vector<RFLOAT> drawn;
+				if (phases == NULL)
+				{
+					drawn.resize(2 * n);
+					for (size_t q = 0; q < 2 * n; q++)
+						drawn[q] = rnd_unif(0., 2.*PI);
+					phases = drawn.data();
+				}
+				for (int h = 0; h < 2; h++)
+				{
+					FTu[h].clear();
+					FTm[h].clear();
+				}
+				delete ls; ls = new i49t::Scope("fsc: L randomize + mask + FFT");
+				#pragma omp parallel for num_threads(nt) schedule(static, 1)
+				for (int h = 0; h < 2; h++)
+				{
+					i78RandomizePhasesBeyond(map[h], c.randomize_at, phases + h * n, NULL);
+					map[h] *= Imask();
+					FourierTransformer t3;
+					t3.FourierTransform(map[h], FTr[h]);
+				}
+				getFSC(FTr[0], FTr[1], c.random_masked);
+				i78FscTrue(c);
+			}
+			delete ls;
+		};
+
+		I78Curves c;
+		const int mode = i78Mode();
+		if (mode == 0)
+			stock(c, NULL);
+		else if (mode == 2)
+		{
+			std::vector<RFLOAT> record;
+			stock(c, &record);
+			I78Curves c2;
+			halves(c2, record.empty() ? NULL : record.data());
+			auto same = [](const MultidimArray<RFLOAT> &a, const MultidimArray<RFLOAT> &b)
+			{ return MULTIDIM_SIZE(a) == MULTIDIM_SIZE(b) && (MULTIDIM_SIZE(a) == 0 ||
+			         std::memcmp(MULTIDIM_ARRAY(a), MULTIDIM_ARRAY(b), MULTIDIM_SIZE(a) * sizeof(RFLOAT)) == 0); };
+			const bool rnd = c.randomize_at > 0;
+			if (c2.randomize_at != c.randomize_at || !same(c.unmasked, c2.unmasked) || !same(c.masked, c2.masked) ||
+			    (rnd && (!same(c.random_masked, c2.random_masked) || !same(c.fsc_true, c2.fsc_true))))
+				REPORT_ERROR("I78_CHECK: solvent-corrected FSC of the concurrent path differs from the stock code");
+			std::cout << " I78_CHECK ok body=" << ibody + 1 << " randomize_at=" << c.randomize_at << " phases=" << record.size() << std::endl;
+		}
+		else
+			halves(c, NULL);
+
+		if (c.randomize_at > 0)
+		{
+			if (verb > 0)
+			{
+				std::cout.width(35); std::cout << std::left << "  + randomize phases beyond: "; std::cout << c.xsize * mymodel.pixel_size / c.randomize_at << " Angstroms" << std::endl;
+			}
+			mymodel.fsc_halves_class[ibody] = c.fsc_true;
+		}
+		else
+		{
+			std::cerr << " WARNING: FSC curve between unmasked maps never drops below 0.8. Using unmasked FSC as FSC_true... "<<std::endl;
+			std::cerr << " WARNING: This message should go away during the later stages of refinement!" << std::endl;
+
+			mymodel.fsc_halves_class[ibody] = c.unmasked;
+		}
+
+		// Set fsc_halves_class explicitly to zero beyond the current_size
+		for (int idx = mymodel.current_size / 2 + 1; idx < MULTIDIM_SIZE(mymodel.fsc_halves_class[ibody]); idx++)
+			DIRECT_A1D_ELEM(mymodel.fsc_halves_class[ibody], idx) = 0.;
+	};
+
+	std::vector<int> active;
+	std::vector<MPI_Request> notes;
+	std::vector<int> note_buf;
+	note_buf.reserve(mymodel.nr_bodies);   // stable addresses for the pending sends
 	for (int ibody = 0; ibody< mymodel.nr_bodies; ibody++ )
 	{
 
 		if (mymodel.nr_bodies > 1 && mymodel.keep_fixed_bodies[ibody] > 0)
 			continue;
+		active.push_back(ibody);
 
 		int reconstruct_rank1 = 2 * (ibody % ( (node->size - 1)/2 ) ) + 1;
 		int reconstruct_rank2 = 2 * (ibody % ( (node->size - 1)/2 ) ) + 2;
@@ -3678,7 +3991,10 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 			{
 				I49_SCOPE("fsc: F selfTranslate to COM");
 				// 19may2015 translate the reconstruction back to its C.O.M.
-				selfTranslate(Iunreg(), mymodel.com_bodies[ibody], DONT_WRAP);
+				if (!s2)
+					selfTranslate(Iunreg(), mymodel.com_bodies[ibody], DONT_WRAP);
+				else
+					i78SelfTranslate(Iunreg(), mymodel.com_bodies[ibody], i78m == 2, ibody);
 			}
 
 			{
@@ -3690,6 +4006,17 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 				// And write the resulting model to disc
 				Iunreg.write(fn_root+"_unfil.mrc");
 			}
+		}
+
+		if (pipelined)
+		{
+			if (node->rank == reconstruct_rank1 || node->rank == reconstruct_rank2)
+			{
+				note_buf.push_back(node->rank == reconstruct_rank1 ? mymodel.current_size : 1);
+				notes.emplace_back();
+				MPI_Isend(&note_buf.back(), 1, MPI_INT, 0, MPITAG_INT, MPI_COMM_WORLD, &notes.back());
+			}
+			continue;
 		}
 
 		// reconstruct_rank1 also sends the current_size to the leader, so that it knows where to cut the FSC to zero
@@ -3705,183 +4032,7 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 		}
 
 		if (node->rank == 0) // Let's do this on the leader (hopefully it has more memory)
-		{
-			I49_SCOPE("fsc: L per-body FSC (total)");
-			if (mymodel.nr_bodies > 1)
-				std::cout << " Calculating solvent-corrected gold-standard FSC for " << ibody+1 << "th body ..."<< std::endl;
-			else
-				std::cout << " Calculating solvent-corrected gold-standard FSC ..."<< std::endl;
-
-			// Read in the half-reconstruction from rank2 and perform the postprocessing-like FSC correction
-			FileName fn_root1, fn_root2;
-			if (iter > -1)
-				fn_root1.compose(fn_out+"_it", iter, "", 3);
-			else
-				fn_root1 = fn_out;
-			if (mymodel.nr_bodies > 1)
-			{
-				fn_root2.compose(fn_root1+"_half2_body", ibody+1, "", 3);
-				fn_root1.compose(fn_root1+"_half1_body", ibody+1, "", 3);
-			}
-			else
-			{
-				fn_root2.compose(fn_root1+"_half2_class", 1, "", 3);
-				fn_root1.compose(fn_root1+"_half1_class", 1, "", 3);
-			}
-			fn_root1 += "_unfil.mrc";
-			fn_root2 += "_unfil.mrc";
-
-			Image<RFLOAT> Imask;
-			if (mymodel.nr_bodies > 1)
-			{
-				Imask() = mymodel.masks_bodies[ibody];
-			}
-			else
-			{
-				Imask.read(fn_mask);
-			}
-			Imask().setXmippOrigin();
-
-			// The stock sequential code; record != NULL records the drawn phases (half 1, then half 2)
-			auto stock = [&](I78Curves &c, std::vector<RFLOAT> *record)
-			{
-				Image<RFLOAT> Iunreg1, Iunreg2;
-				Iunreg1.read(fn_root1);
-				Iunreg2.read(fn_root2);
-				Iunreg1().setXmippOrigin();
-				Iunreg2().setXmippOrigin();
-				c.xsize = XSIZE(Iunreg1());
-
-				// Calculate FSC of the unmasked maps
-				getFSC(Iunreg1(), Iunreg2(), c.unmasked);
-
-				Iunreg1() *= Imask();
-				Iunreg2() *= Imask();
-				getFSC(Iunreg1(), Iunreg2(), c.masked);
-
-				// To save memory re-read the same input maps again and randomize phases before masking
-				Iunreg1.read(fn_root1);
-				Iunreg2.read(fn_root2);
-				Iunreg1().setXmippOrigin();
-				Iunreg2().setXmippOrigin();
-
-				c.randomize_at = i78RandomizeAt(c.unmasked);
-				if (c.randomize_at > 0)
-				{
-					i78RandomizePhasesBeyond(Iunreg1(), c.randomize_at, NULL, record);
-					i78RandomizePhasesBeyond(Iunreg2(), c.randomize_at, NULL, record);
-					// Mask randomized phases maps and calculated fsc_random_masked
-					Iunreg1() *= Imask();
-					Iunreg2() *= Imask();
-					getFSC(Iunreg1(), Iunreg2(), c.random_masked);
-					i78FscTrue(c);
-				}
-			};
-
-			// I78 path: both halves concurrently; phases == NULL draws them here in the stock order
-			auto halves = [&](I78Curves &c, const RFLOAT *phases)
-			{
-				MultidimArray<RFLOAT> map[2];
-				MultidimArray<Complex> FTu[2], FTm[2], FTr[2];
-				const int nt = std::min(2, h13HostThreads());
-				i49t::Scope *ls = new i49t::Scope("fsc: L read + unmasked/masked FFTs");
-				#pragma omp parallel for num_threads(nt) schedule(static, 1)
-				for (int h = 0; h < 2; h++)
-				{
-					Image<RFLOAT> I;
-					I.read(h == 0 ? fn_root1 : fn_root2);
-					I().setXmippOrigin();
-					map[h] = I();
-					{
-						FourierTransformer t1;
-						t1.FourierTransform(map[h], FTu[h]);
-					}
-					MultidimArray<RFLOAT> m = map[h];
-					m *= Imask();
-					FourierTransformer t2;
-					t2.FourierTransform(m, FTm[h]);
-				}
-				delete ls; ls = new i49t::Scope("fsc: L getFSC + phase draws");
-				c.xsize = XSIZE(map[0]);
-				getFSC(FTu[0], FTu[1], c.unmasked);
-				getFSC(FTm[0], FTm[1], c.masked);
-				c.randomize_at = i78RandomizeAt(c.unmasked);
-				if (c.randomize_at > 0)
-				{
-					const size_t n = i78CountBeyond(FTu[0], c.randomize_at);
-					if (i78CountBeyond(FTu[1], c.randomize_at) != n)
-						REPORT_ERROR("I78: half maps have different transform shapes");
-					std::vector<RFLOAT> drawn;
-					if (phases == NULL)
-					{
-						drawn.resize(2 * n);
-						for (size_t q = 0; q < 2 * n; q++)
-							drawn[q] = rnd_unif(0., 2.*PI);
-						phases = drawn.data();
-					}
-					for (int h = 0; h < 2; h++)
-					{
-						FTu[h].clear();
-						FTm[h].clear();
-					}
-					delete ls; ls = new i49t::Scope("fsc: L randomize + mask + FFT");
-					#pragma omp parallel for num_threads(nt) schedule(static, 1)
-					for (int h = 0; h < 2; h++)
-					{
-						i78RandomizePhasesBeyond(map[h], c.randomize_at, phases + h * n, NULL);
-						map[h] *= Imask();
-						FourierTransformer t3;
-						t3.FourierTransform(map[h], FTr[h]);
-					}
-					getFSC(FTr[0], FTr[1], c.random_masked);
-					i78FscTrue(c);
-				}
-				delete ls;
-			};
-
-			I78Curves c;
-			const int mode = i78Mode();
-			if (mode == 0)
-				stock(c, NULL);
-			else if (mode == 2)
-			{
-				std::vector<RFLOAT> record;
-				stock(c, &record);
-				I78Curves c2;
-				halves(c2, record.empty() ? NULL : record.data());
-				auto same = [](const MultidimArray<RFLOAT> &a, const MultidimArray<RFLOAT> &b)
-				{ return MULTIDIM_SIZE(a) == MULTIDIM_SIZE(b) && (MULTIDIM_SIZE(a) == 0 ||
-				         std::memcmp(MULTIDIM_ARRAY(a), MULTIDIM_ARRAY(b), MULTIDIM_SIZE(a) * sizeof(RFLOAT)) == 0); };
-				const bool rnd = c.randomize_at > 0;
-				if (c2.randomize_at != c.randomize_at || !same(c.unmasked, c2.unmasked) || !same(c.masked, c2.masked) ||
-				    (rnd && (!same(c.random_masked, c2.random_masked) || !same(c.fsc_true, c2.fsc_true))))
-					REPORT_ERROR("I78_CHECK: solvent-corrected FSC of the concurrent path differs from the stock code");
-				std::cout << " I78_CHECK ok body=" << ibody + 1 << " randomize_at=" << c.randomize_at << " phases=" << record.size() << std::endl;
-			}
-			else
-				halves(c, NULL);
-
-			if (c.randomize_at > 0)
-			{
-				if (verb > 0)
-				{
-					std::cout.width(35); std::cout << std::left << "  + randomize phases beyond: "; std::cout << c.xsize * mymodel.pixel_size / c.randomize_at << " Angstroms" << std::endl;
-				}
-				mymodel.fsc_halves_class[ibody] = c.fsc_true;
-			}
-			else
-			{
-				std::cerr << " WARNING: FSC curve between unmasked maps never drops below 0.8. Using unmasked FSC as FSC_true... "<<std::endl;
-				std::cerr << " WARNING: This message should go away during the later stages of refinement!" << std::endl;
-
-				mymodel.fsc_halves_class[ibody] = c.unmasked;
-			}
-
-			// Set fsc_halves_class explicitly to zero beyond the current_size
-			for (int idx = mymodel.current_size / 2 + 1; idx < MULTIDIM_SIZE(mymodel.fsc_halves_class[ibody]); idx++)
-				DIRECT_A1D_ELEM(mymodel.fsc_halves_class[ibody], idx) = 0.;
-
-		}
+			leaderFsc(ibody);
 
 		// Now the leader sends the fsc curve to everyone else
 		{
@@ -3890,6 +4041,33 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 		}
 
 	} // end loop over all bodies
+
+	if (pipelined)
+	{
+		if (node->rank == 0)
+		{
+			for (int ibody : active)
+			{
+				const int reconstruct_rank1 = 2 * (ibody % ( (node->size - 1)/2 ) ) + 1;
+				const int reconstruct_rank2 = 2 * (ibody % ( (node->size - 1)/2 ) ) + 2;
+				{
+					I49_SCOPE("fsc: L wait for half maps");
+					MPI_Status status;
+					int token = 0;
+					node->relion_MPI_Recv(&mymodel.current_size, 1, MPI_INT, reconstruct_rank1, MPITAG_INT, MPI_COMM_WORLD, status);
+					node->relion_MPI_Recv(&token, 1, MPI_INT, reconstruct_rank2, MPITAG_INT, MPI_COMM_WORLD, status);
+				}
+				leaderFsc(ibody);
+			}
+		}
+		if (!notes.empty())
+			MPI_Waitall((int)notes.size(), notes.data(), MPI_STATUSES_IGNORE);
+		for (int ibody : active)
+		{
+			I49_SCOPE("fsc: Bcast (followers wait for the leader)");
+			node->relion_MPI_Bcast(MULTIDIM_ARRAY(mymodel.fsc_halves_class[ibody]), MULTIDIM_SIZE(mymodel.fsc_halves_class[ibody]), MY_MPI_DOUBLE, 0, MPI_COMM_WORLD);
+		}
+	}
 }
 
 void MlOptimiserMpi::writeTemporaryDataAndWeightArrays()

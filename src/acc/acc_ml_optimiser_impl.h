@@ -30,8 +30,9 @@ using deviceStream_t = virtualSYCL*;
 // I72-H1: host producer of the multi-body masked subtraction (inverse FFT -> soft mask -> forward FFT of the summed
 // other-body projections). The stock code transforms into the particle's own image array, so the worker's FFTW plans
 // are rebuilt for every particle and body, and softMaskOutsideMap evaluates sqrt and cos for every pixel twice.
-// Here each worker keeps one real scratch array (plans are reused) and a table of the pixels at or beyond the mask
-// radius with their raised-cosine weights, computed once with the stock expressions; the background sum and the
+// Here each worker keeps one real scratch array (plans are reused) and, per mask radius (it depends on the target
+// body), a table of the pixels at or beyond the radius with their raised-cosine weights, computed once with the stock
+// expressions; the background sum and the
 // masking visit those pixels in the stock order with the stock arithmetic. RELION_I72_HOSTSUB: unset/1 = on,
 // 0 = stock, 2 = run both and abort unless the masked other-body sum is bitwise identical.
 static inline int i72HostSubMode()
@@ -55,10 +56,31 @@ static inline void i72SoftMaskOutsideMap(MultidimArray<RFLOAT> &vol, RFLOAT radi
 	vol.setXmippOrigin();
 	if (radius < 0)
 		radius = (RFLOAT)XSIZE(vol)/2.;
-	thread_local I72MaskTable t;
-	if (t.xdim != XSIZE(vol) || t.ydim != YSIZE(vol) || t.zdim != ZSIZE(vol) || t.x0 != STARTINGX(vol) ||
-	    t.y0 != STARTINGY(vol) || t.z0 != STARTINGZ(vol) || t.radius != radius || t.width != cosine_width)
+	// One table per (shape, origin, radius, width): the multi-body radius depends on the target body
+	// (max_radius_mask_bodies[ibody] + offset range), and a worker alternates bodies from call to call.
+	thread_local std::vector<I72MaskTable> cache;
+	thread_local size_t next_slot = 0;
+	I72MaskTable *tp = NULL;
+	for (I72MaskTable &c : cache)
+		if (c.xdim == XSIZE(vol) && c.ydim == YSIZE(vol) && c.zdim == ZSIZE(vol) && c.x0 == STARTINGX(vol) &&
+		    c.y0 == STARTINGY(vol) && c.z0 == STARTINGZ(vol) && c.radius == radius && c.width == cosine_width)
+		{
+			tp = &c;
+			break;
+		}
+	if (tp == NULL)
 	{
+		if (cache.size() < 16)
+		{
+			cache.emplace_back();
+			tp = &cache.back();
+		}
+		else
+		{
+			tp = &cache[next_slot];
+			next_slot = (next_slot + 1) % cache.size();
+		}
+		I72MaskTable &t = *tp;
 		t.xdim = XSIZE(vol); t.ydim = YSIZE(vol); t.zdim = ZSIZE(vol);
 		t.x0 = STARTINGX(vol); t.y0 = STARTINGY(vol); t.z0 = STARTINGZ(vol);
 		t.radius = radius; t.width = cosine_width;
@@ -82,6 +104,7 @@ static inline void i72SoftMaskOutsideMap(MultidimArray<RFLOAT> &vol, RFLOAT radi
 			}
 		}
 	}
+	const I72MaskTable &t = *tp;
 	RFLOAT *d = MULTIDIM_ARRAY(vol);
 	RFLOAT sum_bg = 0., sum = 0.;
 	const size_t nt = t.idx.size();

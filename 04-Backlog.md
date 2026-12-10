@@ -25,6 +25,16 @@ For iteration reduction, start with [[D0]] and see [[02-Roadmap#Next research �
 
   FIX-BG-L3 57.8 / 57.6 s, **10.42×**; same session −2.4% against `opt/int22`. S5 (power-spectrum skip) was parked: it does not engage on beta-gal.
 
+  **S1 crash fix → `opt/int24` @ `80eba324`** ([[EXP-I95-PROBE]]): a deferred `fftw_cleanup()` while the overlap thread holds plans. CPU-path runs segfaulted on `opt/int22`/`opt/int23`. Exact; beta-gal L3 strict PASS.
+- [[I94]] — ready: accelerate the in-run FSC and the solvent-corrected phase randomisation.
+  - **Multi-body:** the leader still does 9.25 s of FFT/FSC work per three-body update while both followers wait. Estimated 11–12% of an L3-MBRIB run (UNVERIFIED).
+  - **Beta-gal:** `compareTwoHalves` costs 1.3 s per run.
+  - **Designs:** move the exact transforms to the followers, then optionally cuFFT.
+- [[I95]] — active: GPU 3D classification without alignment (`--skip_align`, CPU-only in RELION).
+  - **Probe on FIX-RIB-CLS** (FIX-RIB-MB6K particles with the user's LSU mask, K = 4): native 25 s, `opt/int24` 18.5 s per iteration.
+  - **Split:** about 75% volume work (projector set-up, reconstruction), 3 s particle loop.
+  - **Plan:** Phase 1 runs the volume work through existing GPU code; Phase 2 is a batched particle E-step (not GEMM-shaped: one pose per particle).
+
 ### CPU Bayesian polishing
 
 Separate from the CUDA speedup ledger: [[POL-M01]] (streamed-frame extraction), [[POL-M02]] (STAR/PDF finalization), [[POL-M03]] (native TIFF decoding) and [[POL-M04]] (reference FFTs and resume). [[POL-M05]] tracks the per-rank memory budget and the reported v14 run at four ranks/node; [[POL-M06]] records the overlap test and when to reconsider physical tiling. [[POL-M07]] tracks deduplicating and parallelizing FCC/B/k-factor fitting; [[POL-M08]] tracks inherited streamed-frame indexing when `--first_frame > 1`. See [[FIX-POL-CPU-922371]] for the local fixture and test entry points. The running cluster job has not been changed.

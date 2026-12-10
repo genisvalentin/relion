@@ -10,8 +10,6 @@
 #include <cstdlib>
 #include <algorithm>
 #include <vector>
-#include <cstring>
-#include <thread>
 #include "src/acc/cuda/i49_recon.h"
 #include "src/i49_timer.h"
 
@@ -247,175 +245,9 @@ __global__ void k_mask_grid(MaskParams m, const double *__restrict__ bg, double 
 struct PlanCache { int N = 0; cufftHandle plan = 0; size_t ws = 0; cudaStream_t stream = 0; };
 static PlanCache g_plan;
 
-// ---------------------------------------------------------------------------------------------------------------
-// I93-V1: row-packed transfers of the Fourier-space half volumes (x index from 0, so a row's useful part is a prefix).
-// Row (z, y) moves only its first ext[row] elements: for reconstruct the analytic extent of the sphere the chain reads
-// (r2 <= max(max_r2, round_max_r2 - 1)); for symmetrise the input's last nonzero (host scan from the row end) and, on the
-// way back, max(input extent, the symmetrisation sphere r2 <= rmax2), outside which the output equals the (zero) input.
-// The device arrays are zero-filled first, so every element a kernel reads holds the stock value; bytes are copied,
-// never converted. RELION_I93_VOLPACK: 1 (default) packed, 0 stock full copies, 2 check (packed on copies, then the
-// stock path; outputs compared bitwise, counters printed at exit).
-int volpackMode()
-{
-	static const int m = [] { const char *e = std::getenv("RELION_I93_VOLPACK"); return (e != nullptr && *e) ? std::atoi(e) : 1; }();
-	return m;
-}
-
-struct VolpackStats
-{
-	unsigned long long calls[2] = {0, 0}, full_bytes = 0, moved_bytes = 0, checks = 0, check_bad = 0;
-	bool announced = false;
-	~VolpackStats()
-	{
-		if (calls[0] + calls[1] == 0) return;
-		const char *r = std::getenv("OMPI_COMM_WORLD_RANK");
-		std::fprintf(stderr, "I93_VOLPACK rank=%s mode=%d symmetrise_calls=%llu reconstruct_calls=%llu bytes_full=%llu bytes_moved=%llu (%.1f%%)"
-		             " checks=%llu mismatching=%llu\n", r ? r : "-", volpackMode(), calls[0], calls[1], full_bytes, moved_bytes,
-		             full_bytes ? 100. * (double)moved_bytes / (double)full_bytes : 0., checks, check_bad);
-	}
-};
-static VolpackStats g_vp;
-
-static void announceVolpack()
-{
-	if (g_vp.announced) return;
-	g_vp.announced = true;
-	const char *r = std::getenv("OMPI_COMM_WORLD_RANK");
-	std::fprintf(stderr, "I93_VOLPACK rank=%s mode=%d: row-packed volume transfers for GPU symmetrise/reconstruct%s [opt-out: RELION_I93_VOLPACK=0]\n",
-	             r ? r : "-", volpackMode(), volpackMode() == 2 ? " (check: packed vs stock, bitwise)" : "");
-}
-
-// exact floor(sqrt(v)) for v >= 0
-static long isqrtl(long v)
-{
-	long s = (long)std::sqrt((double)v);
-	while (s > 0 && s * s > v) s--;
-	while ((s + 1) * (s + 1) <= v) s++;
-	return s;
-}
-
-// Extent of every row of a (bz, by, bx) array with logical origins (bz0, by0, x from 0): elements with
-// x^2 + y^2 + z^2 <= r2max, as a prefix length, capped at bx.
-static void sphereExtents(std::vector<int> &ext, int bz, int by, int bx, long bz0, long by0, long r2max)
-{
-	ext.assign((size_t)bz * by, 0);
-	for (int k = 0; k < bz; k++)
-		for (int i = 0; i < by; i++)
-		{
-			const long z = k + bz0, y = i + by0, v = r2max - z * z - y * y;
-			ext[(size_t)k * by + i] = (v < 0) ? 0 : (int)std::min<long>(bx, isqrtl(v) + 1);
-		}
-}
-
-static unsigned volpackThreads() { const unsigned h = std::thread::hardware_concurrency(); return std::max(1u, std::min(8u, h ? h : 1u)); }
-
-template <class F> static void parRows(long nrows, F f)
-{
-	const unsigned nt = volpackThreads();
-	if (nt <= 1 || nrows < 64) { f(0L, nrows); return; }
-	std::vector<std::thread> th;
-	for (unsigned t = 0; t < nt; t++)
-		th.emplace_back([&, t] { f(nrows * t / nt, nrows * (t + 1) / nt); });
-	for (auto &x : th) x.join();
-}
-
-// element offsets (prefix sums of ext), nrows + 1 entries
-static long rowOffsets(const std::vector<int> &ext, std::vector<long> &off)
-{
-	off.resize(ext.size() + 1);
-	off[0] = 0;
-	for (size_t r = 0; r < ext.size(); r++) off[r + 1] = off[r] + ext[r];
-	return off.back();
-}
-
-// Host side: pack the row prefixes of `src` (rows of rowlen elements of wpe 8-byte words) into dst
-static void hostPack(unsigned long long *dst, const unsigned long long *src, const std::vector<long> &off, long rowlen, int wpe)
-{
-	const long nrows = (long)off.size() - 1;
-	parRows(nrows, [&](long a, long b) {
-		for (long r = a; r < b; r++)
-			std::memcpy(dst + off[r] * wpe, src + r * rowlen * wpe, (size_t)(off[r + 1] - off[r]) * wpe * 8);
-	});
-}
-static void hostUnpack(unsigned long long *dst, const unsigned long long *src, const std::vector<long> &off, long rowlen, int wpe)
-{
-	const long nrows = (long)off.size() - 1;
-	parRows(nrows, [&](long a, long b) {
-		for (long r = a; r < b; r++)
-			std::memcpy(dst + r * rowlen * wpe, src + off[r] * wpe, (size_t)(off[r + 1] - off[r]) * wpe * 8);
-	});
-}
-
-// Device side: one block per row (grid-stride over rows), words copied between the row prefix and the packed range
-__global__ void k_unpack_rows(unsigned long long *__restrict__ dst, const unsigned long long *__restrict__ src,
-                              const long *__restrict__ off, long nrows, long rowlen, int wpe)
-{
-	for (long r = blockIdx.x; r < nrows; r += gridDim.x)
-	{
-		const long a = off[r] * wpe, n = (off[r + 1] - off[r]) * wpe;
-		for (long i = threadIdx.x; i < n; i += blockDim.x) dst[r * rowlen * wpe + i] = src[a + i];
-	}
-}
-__global__ void k_pack_rows(unsigned long long *__restrict__ dst, const unsigned long long *__restrict__ src,
-                            const long *__restrict__ off, long nrows, long rowlen, int wpe)
-{
-	for (long r = blockIdx.x; r < nrows; r += gridDim.x)
-	{
-		const long a = off[r] * wpe, n = (off[r + 1] - off[r]) * wpe;
-		for (long i = threadIdx.x; i < n; i += blockDim.x) dst[a + i] = src[r * rowlen * wpe + i];
-	}
-}
-
-// Persistent pageable host staging (pages stay touched between calls)
-static std::vector<unsigned long long> g_stage;
-static unsigned long long *stage(size_t words) { if (g_stage.size() < words) g_stage.resize(words + words / 8); return g_stage.data(); }
-
-// Upload data (double2) + weight (double) rows packed by `off`; d_off receives the offsets; d_pk is a device scratch of
-// at least 3 * off.back() words. The destination arrays are zero-filled first.
-static cudaError_t packedUpload(double2 *d_data, double *d_w, const MultidimArray<Complex> &data, const MultidimArray<RFLOAT> &weight,
-                                const std::vector<long> &off, long *d_off, unsigned long long *d_pk, cudaStream_t st)
-{
-	const long nrows = (long)off.size() - 1, bx = XSIZE(data), nb = MULTIDIM_SIZE(data), ne = off.back();
-	unsigned long long *h = stage((size_t)3 * ne);
-	hostPack(h, (const unsigned long long *)MULTIDIM_ARRAY(data), off, bx, 2);
-	hostPack(h + 2 * ne, (const unsigned long long *)MULTIDIM_ARRAY(weight), off, bx, 1);
-	cudaError_t e;
-	if ((e = cudaMemsetAsync(d_data, 0, nb * sizeof(double2), st)) != cudaSuccess) return e;
-	if ((e = cudaMemsetAsync(d_w, 0, nb * sizeof(double), st)) != cudaSuccess) return e;
-	if ((e = cudaMemcpyAsync(d_off, off.data(), off.size() * sizeof(long), cudaMemcpyHostToDevice, st)) != cudaSuccess) return e;
-	if ((e = cudaMemcpyAsync(d_pk, h, (size_t)3 * ne * 8, cudaMemcpyHostToDevice, st)) != cudaSuccess) return e;
-	const int g = (int)std::min<long>(nrows, 65535);
-	k_unpack_rows<<<g, 128, 0, st>>>((unsigned long long *)d_data, d_pk, d_off, nrows, bx, 2);
-	k_unpack_rows<<<g, 128, 0, st>>>((unsigned long long *)d_w, d_pk + 2 * ne, d_off, nrows, bx, 1);
-	g_vp.full_bytes += (unsigned long long)nb * 24; g_vp.moved_bytes += (unsigned long long)ne * 24;
-	return cudaGetLastError();
-}
-
-// Download data + weight rows packed by `off` (d_off already holds them) into the host arrays; elements beyond each
-// row's extent are left untouched (the caller guarantees they are zero on both sides).
-static cudaError_t packedDownload(MultidimArray<Complex> &data, MultidimArray<RFLOAT> &weight, const double2 *d_data, const double *d_w,
-                                  const std::vector<long> &off, const long *d_off, unsigned long long *d_pk, cudaStream_t st)
-{
-	const long nrows = (long)off.size() - 1, bx = XSIZE(data), nb = MULTIDIM_SIZE(data), ne = off.back();
-	const int g = (int)std::min<long>(nrows, 65535);
-	k_pack_rows<<<g, 128, 0, st>>>(d_pk, (const unsigned long long *)d_data, d_off, nrows, bx, 2);
-	k_pack_rows<<<g, 128, 0, st>>>(d_pk + 2 * ne, (const unsigned long long *)d_w, d_off, nrows, bx, 1);
-	cudaError_t e;
-	if ((e = cudaGetLastError()) != cudaSuccess) return e;
-	unsigned long long *h = stage((size_t)3 * ne);
-	if ((e = cudaMemcpyAsync(h, d_pk, (size_t)3 * ne * 8, cudaMemcpyDeviceToHost, st)) != cudaSuccess) return e;
-	if ((e = cudaStreamSynchronize(st)) != cudaSuccess) return e;
-	hostUnpack((unsigned long long *)MULTIDIM_ARRAY(data), h, off, bx, 2);
-	hostUnpack((unsigned long long *)MULTIDIM_ARRAY(weight), h + 2 * ne, off, bx, 1);
-	g_vp.full_bytes += (unsigned long long)nb * 24; g_vp.moved_bytes += (unsigned long long)ne * 24;
-	return cudaSuccess;
-}
-
-static bool sameBytes(const void *a, const void *b, size_t n) { return std::memcmp(a, b, n) == 0; }
-
-static bool reconstructImpl(const MultidimArray<Complex> &data, const MultidimArray<RFLOAT> &weight,
-                            const MultidimArray<RFLOAT> &tau2, const ReconParams &rp,
-                            MultidimArray<RFLOAT> &vol_out, double *gpu_ms, bool packed)
+bool reconstructGpu(const MultidimArray<Complex> &data, const MultidimArray<RFLOAT> &weight,
+                    const MultidimArray<RFLOAT> &tau2, const ReconParams &rp,
+                    MultidimArray<RFLOAT> &vol_out, double *gpu_ms)
 {
 #ifdef RELION_SINGLE_PRECISION
 	return false;
@@ -470,15 +302,6 @@ static bool reconstructImpl(const MultidimArray<Complex> &data, const MultidimAr
 	double *d_R = nullptr, *d_V = nullptr, *d_bgpart = nullptr, *d_bg = nullptr; int *d_pcnt = nullptr, *d_err = nullptr;
 	void *d_ws = nullptr; int h_err = 0; size_t mfree = 0, mtot = 0, need = 0;
 	int cur = -1;
-	// I93-V1: only the rows' prefixes inside the sphere the chain reads (k_shell_sums: r2 < round_max_r2;
-	// k_divide_window: r2 <= max_r2) are uploaded; x must start at 0
-	std::vector<int> vp_ext; std::vector<long> vp_off; long *d_off = nullptr; unsigned long long *d_pk = nullptr;
-	packed = packed && p.bx0 == 0;
-	if (packed)
-	{
-		sphereExtents(vp_ext, p.bz, p.by, p.bx, p.bz0, p.by0, std::max<long>(p.max_r2, (long)p.round_max_r2 - 1));
-		rowOffsets(vp_ext, vp_off);
-	}
 
 	I49_CK(cudaGetDevice(&cur));
 	if (cur != g_device) I49_CK(cudaSetDevice(g_device));
@@ -492,7 +315,7 @@ static bool reconstructImpl(const MultidimArray<Complex> &data, const MultidimAr
 		I49_CF(cufftSetStream(g_plan.plan, g_plan.stream));
 		g_plan.N = N;
 	}
-	need = (packed ? (size_t)vp_off.back() * 24 + vp_off.size() * sizeof(long) : 0) + nb * (sizeof(double2) + sizeof(double)) + nF * sizeof(double2) + nR * sizeof(double) + (alias ? 0 : nV * sizeof(double)) + g_plan.ws + ((size_t)64 << 20);
+	need = nb * (sizeof(double2) + sizeof(double)) + nF * sizeof(double2) + nR * sizeof(double) + (alias ? 0 : nV * sizeof(double)) + g_plan.ws + ((size_t)64 << 20);
 	I49_CK(cudaMemGetInfo(&mfree, &mtot));
 	if (mfree < need + ((size_t)256 << 20))
 	{
@@ -520,18 +343,8 @@ static bool reconstructImpl(const MultidimArray<Complex> &data, const MultidimAr
 		phase("i49: cudaMalloc", st);
 
 		I49_CK(cudaMemsetAsync(d_err, 0, sizeof(int), st));
-		if (packed)
-		{
-			I49_CK(cudaMalloc(&d_off, vp_off.size() * sizeof(long)));
-			I49_CK(cudaMalloc(&d_pk, std::max<long>(1, 3 * vp_off.back()) * 8));
-			I49_CK(packedUpload(d_data, d_w, data, weight, vp_off, d_off, d_pk, st));
-			g_vp.calls[1]++;
-		}
-		else
-		{
-			I49_CK(cudaMemcpyAsync(d_data, MULTIDIM_ARRAY(data), nb * sizeof(double2), cudaMemcpyHostToDevice, st));
-			I49_CK(cudaMemcpyAsync(d_w, MULTIDIM_ARRAY(weight), nb * sizeof(double), cudaMemcpyHostToDevice, st));
-		}
+		I49_CK(cudaMemcpyAsync(d_data, MULTIDIM_ARRAY(data), nb * sizeof(double2), cudaMemcpyHostToDevice, st));
+		I49_CK(cudaMemcpyAsync(d_w, MULTIDIM_ARRAY(weight), nb * sizeof(double), cudaMemcpyHostToDevice, st));
 		if (XSIZE(tau2) > 0) I49_CK(cudaMemcpyAsync(d_tau2, MULTIDIM_ARRAY(tau2), XSIZE(tau2) * sizeof(double), cudaMemcpyHostToDevice, st));
 
 		phase("i49: H2D (data, weight, tau2)", st);
@@ -562,8 +375,6 @@ static bool reconstructImpl(const MultidimArray<Complex> &data, const MultidimAr
 		phase("i49: D2H (map)", st);
 	}
 done:
-	if (d_off) cudaFree(d_off);
-	if (d_pk) cudaFree(d_pk);
 	if (d_data) cudaFree(d_data);
 	if (d_w) cudaFree(d_w);
 	if (d_tau2) cudaFree(d_tau2);
@@ -582,28 +393,6 @@ done:
 	if (gpu_ms) *gpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 	return ok;
 #endif
-}
-
-
-bool reconstructGpu(const MultidimArray<Complex> &data, const MultidimArray<RFLOAT> &weight,
-                    const MultidimArray<RFLOAT> &tau2, const ReconParams &rp,
-                    MultidimArray<RFLOAT> &vol_out, double *gpu_ms)
-{
-	const int vm = volpackMode();
-	announceVolpack();
-	if (vm != 2)
-		return reconstructImpl(data, weight, tau2, rp, vol_out, gpu_ms, vm == 1);
-	// check: packed into a copy, then the stock path into vol_out; bitwise comparison of the two maps
-	MultidimArray<RFLOAT> vp;
-	const bool okp = reconstructImpl(data, weight, tau2, rp, vp, nullptr, true);
-	const bool ok = reconstructImpl(data, weight, tau2, rp, vol_out, gpu_ms, false);
-	if (okp && ok)
-	{
-		g_vp.checks++;
-		const bool same = MULTIDIM_SIZE(vp) == MULTIDIM_SIZE(vol_out) && sameBytes(MULTIDIM_ARRAY(vp), MULTIDIM_ARRAY(vol_out), MULTIDIM_SIZE(vp) * sizeof(RFLOAT));
-		if (!same) { g_vp.check_bad++; std::fprintf(stderr, "I93_VOLPACK_CHECK reconstruct MISMATCH (map bytes differ)\n"); }
-	}
-	return ok;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -676,7 +465,7 @@ __global__ void k_symmetrise(const double2 *__restrict__ data, const double *__r
 	}
 }
 
-static bool symmetriseImpl(MultidimArray<Complex> &data, MultidimArray<RFLOAT> &weight, const std::vector<double> &Rs, int rmax2, bool packed)
+bool symmetriseGpu(MultidimArray<Complex> &data, MultidimArray<RFLOAT> &weight, const std::vector<double> &Rs, int rmax2)
 {
 #ifdef RELION_SINGLE_PRECISION
 	return false;
@@ -691,27 +480,7 @@ static bool symmetriseImpl(MultidimArray<Complex> &data, MultidimArray<RFLOAT> &
 	const int nops = (int)(Rs.size() / 9);
 	double2 *d_data = nullptr, *d_sdata = nullptr; double *d_w = nullptr, *d_sw = nullptr, *d_R = nullptr; int *d_err = nullptr;
 	int h_err = 0, cur = -1; size_t mfree = 0, mtot = 0;
-	// I93-V1: upload each row up to its last nonzero (data or weight); download up to max(that, the sphere r2 <= rmax2)
-	std::vector<int> ein, eout; std::vector<long> oin, oout; long *d_off = nullptr; unsigned long long *d_pk = nullptr;
-	if (packed)
-	{
-		const long bz = ZSIZE(data), by = YSIZE(data), bx = XSIZE(data), nrows = bz * by;
-		ein.assign(nrows, 0);
-		const unsigned long long *hd = (const unsigned long long *)MULTIDIM_ARRAY(data), *hw = (const unsigned long long *)MULTIDIM_ARRAY(weight);
-		parRows(nrows, [&](long a, long b) {
-			for (long r = a; r < b; r++)
-			{
-				long x = bx;
-				while (x > 0 && hd[(r * bx + x - 1) * 2] == 0ull && hd[(r * bx + x - 1) * 2 + 1] == 0ull && hw[r * bx + x - 1] == 0ull) x--;
-				ein[r] = (int)x;
-			}
-		});
-		sphereExtents(eout, (int)bz, (int)by, (int)bx, STARTINGZ(data), STARTINGY(data), rmax2);
-		for (long r = 0; r < nrows; r++) eout[r] = std::max(eout[r], ein[r]);
-		rowOffsets(ein, oin);
-		rowOffsets(eout, oout);
-	}
-	const size_t need = nb * 2 * (sizeof(double2) + sizeof(double)) + (packed ? (size_t)oout.back() * 24 + 2 * oout.size() * sizeof(long) : 0);
+	const size_t need = nb * 2 * (sizeof(double2) + sizeof(double));
 	cudaStream_t st = 0;
 	I49_CK(cudaGetDevice(&cur));
 	if (cur != g_device) I49_CK(cudaSetDevice(g_device));
@@ -726,18 +495,8 @@ static bool symmetriseImpl(MultidimArray<Complex> &data, MultidimArray<RFLOAT> &
 	I49_CK(cudaMalloc(&d_R, Rs.size() * sizeof(double)));
 	I49_CK(cudaMalloc(&d_err, sizeof(int)));
 	I49_CK(cudaMemsetAsync(d_err, 0, sizeof(int), st));
-	if (packed)
-	{
-		I49_CK(cudaMalloc(&d_off, 2 * oout.size() * sizeof(long)));
-		I49_CK(cudaMalloc(&d_pk, std::max<long>(1, 3 * oout.back()) * 8));
-		I49_CK(packedUpload(d_data, d_w, data, weight, oin, d_off, d_pk, st));
-		g_vp.calls[0]++;
-	}
-	else
-	{
-		I49_CK(cudaMemcpyAsync(d_data, MULTIDIM_ARRAY(data), nb * sizeof(double2), cudaMemcpyHostToDevice, st));
-		I49_CK(cudaMemcpyAsync(d_w, MULTIDIM_ARRAY(weight), nb * sizeof(double), cudaMemcpyHostToDevice, st));
-	}
+	I49_CK(cudaMemcpyAsync(d_data, MULTIDIM_ARRAY(data), nb * sizeof(double2), cudaMemcpyHostToDevice, st));
+	I49_CK(cudaMemcpyAsync(d_w, MULTIDIM_ARRAY(weight), nb * sizeof(double), cudaMemcpyHostToDevice, st));
 	I49_CK(cudaMemcpyAsync(d_R, Rs.data(), Rs.size() * sizeof(double), cudaMemcpyHostToDevice, st));
 	k_symmetrise<<<1024, 256, 0, st>>>(d_data, d_w, d_sdata, d_sw, (int)ZSIZE(data), (int)YSIZE(data), (int)XSIZE(data),
 	                                   STARTINGZ(data), STARTINGY(data), rmax2, d_R, nops, d_err);
@@ -745,21 +504,10 @@ static bool symmetriseImpl(MultidimArray<Complex> &data, MultidimArray<RFLOAT> &
 	I49_CK(cudaMemcpyAsync(&h_err, d_err, sizeof(int), cudaMemcpyDeviceToHost, st));
 	I49_CK(cudaStreamSynchronize(st));
 	if (h_err != 0) { ok = false; goto done; }
-	if (packed)
-	{
-		// the second offsets table sits behind the first one in d_off (the upload's table is no longer needed)
-		I49_CK(cudaMemcpyAsync(d_off + oout.size(), oout.data(), oout.size() * sizeof(long), cudaMemcpyHostToDevice, st));
-		I49_CK(packedDownload(data, weight, d_sdata, d_sw, oout, d_off + oout.size(), d_pk, st));
-	}
-	else
-	{
-		I49_CK(cudaMemcpyAsync(MULTIDIM_ARRAY(data), d_sdata, nb * sizeof(double2), cudaMemcpyDeviceToHost, st));
-		I49_CK(cudaMemcpyAsync(MULTIDIM_ARRAY(weight), d_sw, nb * sizeof(double), cudaMemcpyDeviceToHost, st));
-	}
+	I49_CK(cudaMemcpyAsync(MULTIDIM_ARRAY(data), d_sdata, nb * sizeof(double2), cudaMemcpyDeviceToHost, st));
+	I49_CK(cudaMemcpyAsync(MULTIDIM_ARRAY(weight), d_sw, nb * sizeof(double), cudaMemcpyDeviceToHost, st));
 	I49_CK(cudaStreamSynchronize(st));
 done:
-	if (d_off) cudaFree(d_off);
-	if (d_pk) cudaFree(d_pk);
 	if (d_data) cudaFree(d_data);
 	if (d_sdata) cudaFree(d_sdata);
 	if (d_w) cudaFree(d_w);
@@ -769,29 +517,6 @@ done:
 	if (cur >= 0 && cur != g_device) cudaSetDevice(cur);
 	return ok;
 #endif
-}
-
-bool symmetriseGpu(MultidimArray<Complex> &data, MultidimArray<RFLOAT> &weight, const std::vector<double> &Rs, int rmax2)
-{
-	const int vm = volpackMode();
-	announceVolpack();
-	if (vm != 2)
-		return symmetriseImpl(data, weight, Rs, rmax2, vm == 1);
-	// check: packed on copies, then the stock path in place; bitwise comparison of data and weight
-	MultidimArray<Complex> cd(data);     // copies keep shape and logical origins
-	MultidimArray<RFLOAT> cw(weight);
-	const bool okp = symmetriseImpl(cd, cw, Rs, rmax2, true);
-	const bool ok = symmetriseImpl(data, weight, Rs, rmax2, false);
-	if (okp && ok)
-	{
-		g_vp.checks++;
-		const bool same = sameBytes(MULTIDIM_ARRAY(cd), MULTIDIM_ARRAY(data), MULTIDIM_SIZE(data) * sizeof(Complex)) &&
-		                  sameBytes(MULTIDIM_ARRAY(cw), MULTIDIM_ARRAY(weight), MULTIDIM_SIZE(weight) * sizeof(RFLOAT));
-		if (!same) { g_vp.check_bad++; std::fprintf(stderr, "I93_VOLPACK_CHECK symmetrise MISMATCH (data/weight bytes differ)\n"); }
-	}
-	else if (okp != ok)
-		std::fprintf(stderr, "I93_VOLPACK_CHECK symmetrise served by one path only (packed %d, stock %d)\n", (int)okp, (int)ok);
-	return ok;
 }
 
 void reportCheck(const MultidimArray<RFLOAT> &gpu, const MultidimArray<RFLOAT> &cpu,

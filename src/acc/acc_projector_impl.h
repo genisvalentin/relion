@@ -258,6 +258,8 @@ void AccProjector::initMdl(XFLOAT *real, XFLOAT *imag)
 				for(int n=0; n<3; n++)
 					texDesc.addressMode[n]=cudaAddressModeClamp;
 				HANDLE_ERROR(cudaCreateTextureObject(&mdlCplx, &resDesc, &texDesc, NULL));
+				texDesc.filterMode       = cudaFilterModePoint;   // I72-G1: the same array, exact voxel values
+				HANDLE_ERROR(cudaCreateTextureObject(&mdlCplxPoint, &resDesc, &texDesc, NULL));
 			}
 			std::vector<float> inter(2 * mdlXYZ);
 			for (size_t i = 0; i < mdlXYZ; i++)
@@ -377,8 +379,11 @@ void AccProjector::clear()
 			if (mdlCplx != 0)
 			{
 				cudaDestroyTextureObject(mdlCplx);
+				if (mdlCplxPoint != 0)
+					cudaDestroyTextureObject(mdlCplxPoint);
 				cudaFreeArray(texArrayCplx);
 				mdlCplx = 0;
+				mdlCplxPoint = 0;
 				texArrayCplx = 0;
 			}
 		#elif _HIP_ENABLED

@@ -5,8 +5,9 @@
 // For a target body, the stock code (acc_ml_optimiser_impl.h, getFourierTransformsAndCtfs) projects every other body
 // on the host (Projector::project, double trilinear interpolation of PPref[pointer_body_overlap(ibody,obody)]),
 // phase-shifts it (shiftImageInFourierTransform, double sincos per pixel) and sums the results in body order. Here
-// one kernel does the same per pixel, in double, from the device copy of the same projector (its real and imaginary
-// arrays, read with point filtering so every voxel value is exact; the host interpolates the double map, so the only input
+// one kernel does the same per pixel, in double, from the device copy of the same projector (the K1 interleaved copy,
+// or else its real and imaginary arrays, read with point filtering so every voxel value is exact; the host interpolates
+// the double map, so the only input
 // difference is the float rounding of the map, about 6e-8 relative). Coordinates, bounds, the r_max test, the
 // conjugate rule, the interpolation order, the shift formula and the summation order follow the host code. The
 // sum is downloaded into Fsum_obody (double); CTF, the masked FFT pair and the subtraction stay on the host.
@@ -40,6 +41,7 @@ struct Body
 	double xs, ys;                         // shift / (-oridim), as in shiftImageInFourierTransform
 	double rmax2;                          // r_max_ref_2 of project() (an int there)
 	cudaTextureObject_t re, im;            // point-filtered real / imaginary arrays of the device projector
+	cudaTextureObject_t cplx;              // point-filtered K1 interleaved copy (same values); used when non-zero
 	int xdim, ydim, zdim, yinit, zinit;
 	int noshift;
 };
@@ -98,7 +100,7 @@ static __global__ void obody_sum(double *__restrict__ out, int Y, int X, Bodies 
 				if (!(x0 < 0 || x0 + 1 >= b.xdim || y0 < 0 || y0 + 1 >= b.ydim || z0 < 0 || z0 + 1 >= b.zdim))
 				{
 					const float X0 = x0 + 0.5f, X1 = x0 + 1.5f, Y0 = y0 + 0.5f, Y1 = y0 + 1.5f, Z0 = z0 + 0.5f, Z1 = z0 + 1.5f;
-#define I72_V(X, Y, Z) make_float2(tex3D<float>(b.re, X, Y, Z), tex3D<float>(b.im, X, Y, Z))
+#define I72_V(X, Y, Z) (b.cplx ? tex3D<float2>(b.cplx, X, Y, Z) : make_float2(tex3D<float>(b.re, X, Y, Z), tex3D<float>(b.im, X, Y, Z)))
 					const float2 d000 = I72_V(X0, Y0, Z0), d001 = I72_V(X1, Y0, Z0);
 					const float2 d010 = I72_V(X0, Y1, Z0), d011 = I72_V(X1, Y1, Z0);
 					const float2 d100 = I72_V(X0, Y0, Z1), d101 = I72_V(X1, Y0, Z1);

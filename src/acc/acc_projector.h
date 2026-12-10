@@ -43,6 +43,8 @@ class AccProjector
 		// I72-G1: point-filtered textures on texArrayReal / texArrayImag (exact voxel values for the other-body
 		// producer); 3D models only, 0 otherwise
 		cudaTextureObject_t mdlRealPoint, mdlImagPoint;
+		// I72-G1: point-filtered texture on the K1 interleaved copy (texArrayCplx), 0 if absent
+		cudaTextureObject_t mdlCplxPoint;
 	#elif _HIP_ENABLED
 		hipArray_t *texArrayReal, *texArrayImag;
 		hipTextureObject_t *mdlReal, *mdlImag;	
@@ -82,6 +84,7 @@ public:
 		mdlCplx = 0;
 		mdlRealPoint = 0;
 		mdlImagPoint = 0;
+		mdlCplxPoint = 0;
 #endif
 #else
 		mdlComplex = 0;
@@ -114,6 +117,7 @@ public:
 	// I72-G1 accessors (read-only)
 	cudaTextureObject_t i72RealTex() const { return mdlRealPoint; }
 	cudaTextureObject_t i72ImagTex() const { return mdlImagPoint; }
+	cudaTextureObject_t i72CplxTex() const { return mdlCplxPoint; }
 	int i72X() const { return mdlX; }
 	int i72Y() const { return mdlY; }
 	int i72Z() const { return mdlZ; }

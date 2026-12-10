@@ -1422,7 +1422,7 @@ void getFourierTransformsAndCtfs(long int part_id,
 					const Projector &P = baseMLO->mymodel.PPref[oobody];
 					const AccProjector &D = accMLO->bundle->projectors[oobody];
 					if (B.n >= i72g::MAXB || P.interpolator != TRILINEAR || P.data_dim != 2 || P.ref_dim != 3 ||
-					    D.i72RealTex() == 0 || D.i72X() != (int)XSIZE(P.data) || D.i72Y() != (int)YSIZE(P.data) ||
+					    (D.i72RealTex() == 0 && D.i72CplxTex() == 0) || D.i72X() != (int)XSIZE(P.data) || D.i72Y() != (int)YSIZE(P.data) ||
 					    D.i72Z() != (int)ZSIZE(P.data) || D.i72InitY() != (int)STARTINGY(P.data) ||
 					    D.i72InitZ() != (int)STARTINGZ(P.data))
 					{
@@ -1440,6 +1440,7 @@ void getFourierTransformsAndCtfs(long int part_id,
 					b.rmax2 = r_max_ref_2;
 					b.re = D.i72RealTex();
 					b.im = D.i72ImagTex();
+					b.cplx = D.i72CplxTex();
 					b.xdim = XSIZE(P.data); b.ydim = YSIZE(P.data); b.zdim = ZSIZE(P.data);
 					b.yinit = STARTINGY(P.data); b.zinit = STARTINGZ(P.data);
 					Matrix1D<RFLOAT> other_projected_com(2);

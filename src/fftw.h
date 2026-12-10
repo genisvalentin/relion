@@ -148,6 +148,13 @@
  *	Vmag(k,i,j)=20*log10(abs(Vfft(k,i,j)));
  * @endcode
  */
+/** I93 fix: fftw_cleanup() makes every existing FFTW plan undefined, so it must not run while another thread holds plans
+    (I93-S1 runs initialiseReferences on a second thread during the noise estimation, whose transformers call cleanup()).
+    While a hold is active, FourierTransformer::cleanup() only clears its object and defers the planner-wide
+    fftw_cleanup(); releasing the last hold runs the deferred one. Memory housekeeping only: no numeric effect. */
+void relionFftwCleanupHold();
+void relionFftwCleanupRelease();
+
 class FourierTransformer
 {
 public:

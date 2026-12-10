@@ -911,12 +911,14 @@ will still yield good performance and possibly a more stable execution. \n" << s
 		if (i93_initovl == 2)
 			i93_pre = mymodel.Iref;
 		std::exception_ptr i93_err;
+		relionFftwCleanupHold();   // no planner-wide fftw_cleanup() while both threads hold plans (I93 fix)
 		std::thread i93_ref([&]() {
 			try { I49_SCOPE("I: initialiseReferences (I93 thread)"); MlOptimiser::initialiseReferences(); }
 			catch (...) { i93_err = std::current_exception(); }
 		});
 		{ I49_SCOPE("I: initialiseSigma2Noise"); MlOptimiser::initialiseSigma2Noise(); }
 		{ I49_SCOPE("I: I93 join initialiseReferences"); i93_ref.join(); }
+		relionFftwCleanupRelease();
 		if (i93_err)
 			std::rethrow_exception(i93_err);
 		std::string chk;

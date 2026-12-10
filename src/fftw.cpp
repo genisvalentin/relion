@@ -48,6 +48,7 @@
 #include "src/args.h"
 #include <string.h>
 #include <math.h>
+#include <mutex>
 
 //#define TIMING_FFTW
 #ifdef TIMING_FFTW
@@ -114,17 +115,51 @@ void FourierTransformer::clear()
 
 }
 
+static std::mutex relion_fftw_hold_mu;
+static int relion_fftw_holds = 0;
+static bool relion_fftw_cleanup_deferred = false;
+
+static void relionFftwPlannerCleanup()
+{
+	// planner-wide: serialised with plan creation/destruction
+	#pragma omp critical(FourierTransformer_fftw_plan)
+	{
+#ifdef RELION_SINGLE_PRECISION
+		fftwf_cleanup();
+#else
+		fftw_cleanup();
+#endif
+	}
+}
+
+void relionFftwCleanupHold()
+{
+	std::lock_guard<std::mutex> lk(relion_fftw_hold_mu);
+	relion_fftw_holds++;
+}
+
+void relionFftwCleanupRelease()
+{
+	std::lock_guard<std::mutex> lk(relion_fftw_hold_mu);
+	if (relion_fftw_holds > 0 && --relion_fftw_holds == 0 && relion_fftw_cleanup_deferred)
+	{
+		relion_fftw_cleanup_deferred = false;
+		relionFftwPlannerCleanup();
+	}
+}
+
 void FourierTransformer::cleanup()
 {
 	// First clear object and destroy plans
 	clear();
 	// Then clean up all the junk fftw keeps lying around
 	// SOMEHOW THE FOLLOWING IS NOT ALLOWED WHEN USING MULTPLE TRANSFORMER OBJECTS....
-#ifdef RELION_SINGLE_PRECISION
-	fftwf_cleanup();
-#else
-	fftw_cleanup();
-#endif
+	// (I93 fix: it invalidates other threads' plans, so it is deferred while a hold is active)
+	std::lock_guard<std::mutex> lk(relion_fftw_hold_mu);
+	if (relion_fftw_holds > 0)
+		relion_fftw_cleanup_deferred = true;
+	else
+		relionFftwPlannerCleanup();
 
 #ifdef DEBUG_PLANS
 	std::cerr << "CLEANED-UP this= "<<this<< std::endl;

@@ -32,6 +32,14 @@ long int makeJobsForDiff2Fine(
 		int chunk,
 		bool grouped = false);   // H13-FD3: one job per orientation (up to chunk), translations need not be contiguous
 
+#ifdef _CUDA_ENABLED
+// Equivalent ordered job/weight emission for at most 64 coarse translations.
+size_t makeJobsForDiff2FineRuns(const OptimisationParamters &op, const SamplingParameters &sp,
+        size_t rows, size_t translation_num, const ProjectionParams &projection,
+        size_t nr_over_orient, size_t nr_over_trans, IndexedDataArray &fpw,
+        IndexedDataArrayMask &mask, size_t chunk, bool grouped);
+#endif
+
 /*
  * This assisting function goes over the weight-array and groups all weights with shared
  * orientations into 'jobs' which are fed into the collect-kenrel, which reduces all translations

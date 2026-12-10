@@ -3994,6 +3994,7 @@ void MlOptimiser::expectation()
     if (verb > 0)
         progress_bar(my_nr_particles);
     i85FinishNoiseGrids(0);
+    i82ReportFineJobs(0);
 
 #if defined _CUDA_ENABLED || defined _HIP_ENABLED
     if (do_gpu)
@@ -4268,6 +4269,15 @@ void MlOptimiser::i85FinishNoiseGrids(int rank)
     i85_noise_bytes = i85_noise_count = 0;
 }
 
+void MlOptimiser::i82ReportFineJobs(int rank)
+{
+    if (i82_fine_jobs_used.exchange(false, std::memory_order_relaxed))
+        std::fprintf(stderr, "I82_FINE_JOBS_USED rank=%d iter=%d\n", rank, iter);
+    const auto checks = i82_fine_job_checks.exchange(0, std::memory_order_relaxed);
+    if (checks)
+        std::fprintf(stderr, "I82_FINE_JOBS rank=%d iter=%d checks=%lu\n", rank, iter, checks);
+}
+
 void MlOptimiser::expectationSetupCheckMemory(int myverb)
 {
     // On serial and follower ranks, this is after resolution pointer and
@@ -4325,6 +4335,20 @@ void MlOptimiser::expectationSetupCheckMemory(int myverb)
 
     if (myverb > 0)
     {
+        // The accelerator also has a second (unoversampled) pass at order 0
+        // for its sparse weights; the original CPU expectation does not.
+        const bool has_fine_pass = adaptive_oversampling > 0 || do_gpu || do_cpu || do_sycl;
+        for (int g = 0; g < mydata.numberOfOpticsGroups(); ++g)
+        {
+            std::cout << " FourierBoxSize: iteration=" << iter << " optics_group=" << (g + 1)
+                      << " coarse=" << expectationScoringBoxSize(g, true) << " fine=";
+            if (has_fine_pass)
+                std::cout << expectationScoringBoxSize(g, false);
+            else
+                std::cout << "n/a";
+            std::cout << " Fourier_pixels" << std::endl;
+        }
+
         // Calculate number of sampled hidden variables:
         int nr_ang_steps = CEIL(PI * particle_diameter * mymodel.current_resolution);
         RFLOAT myresol_angstep = 360. / nr_ang_steps;
@@ -7132,26 +7156,9 @@ void MlOptimiser::precalculateShiftedImagesCtfsAndInvSigma2s(bool do_also_unmask
     RFLOAT my_pixel_size = mydata.getOpticsPixelSize(optics_group);
     int my_image_size = mydata.getOpticsImageSize(optics_group);
 
-    int exp_current_image_size;
-    if (is_for_store_wsums)
-    {
-        // Always use full size of images for weighted sums in reconstruction!
-        exp_current_image_size = image_current_size[optics_group];
-    }
-    else if (strict_highres_exp > 0.)
-    {
-        // Use smaller images in both passes and keep a maximum on coarse_size, just like in FREALIGN
-        exp_current_image_size = image_coarse_size[optics_group];
-    }
-    else if (adaptive_oversampling > 0)
-    {
-        // Use smaller images in the first pass, larger ones in the second pass
-        exp_current_image_size = (exp_current_oversampling == 0) ? image_coarse_size[optics_group] : image_current_size[optics_group];
-    }
-    else
-    {
-        exp_current_image_size = image_current_size[optics_group];
-    }
+    // Weighted sums always use the current reconstruction window.
+    const int exp_current_image_size = is_for_store_wsums ? image_current_size[optics_group]
+            : expectationScoringBoxSize(optics_group, exp_current_oversampling == 0);
     bool do_ctf_invsig = (exp_local_Fctf.size() > 0) ? YSIZE(exp_local_Fctf[0])  != exp_current_image_size : true; // size has changed
     bool do_masked_shifts = (do_ctf_invsig || nr_shifts != exp_local_Fimgs_shifted[0].size()); // size or nr_shifts has changed
 

@@ -695,6 +695,9 @@ public:
 	std::atomic<bool> i85_noise_used{false};
 	void i85PrepareNoiseGrids();
 	void i85FinishNoiseGrids(int rank);
+	std::atomic<unsigned long> i82_fine_job_checks{0};
+	std::atomic<bool> i82_fine_jobs_used{false};
+	void i82ReportFineJobs(int rank);
 
 	// Verbosity flag
 	int verb;
@@ -1102,6 +1105,14 @@ public:
 	 *  and precalculates a 2D Fourier-space array with pointers to the resolution of each point in a FFTW-centered array
 	 */
 	void updateImageSizeAndResolutionPointers();
+
+	// Side length of the particle's Fourier scoring window, not the
+	// packed half-spectrum width or the window used for reconstruction.
+	int expectationScoringBoxSize(int optics_group, bool coarse_pass) const
+	{
+	    return (strict_highres_exp > 0. || (coarse_pass && adaptive_oversampling > 0))
+	            ? image_coarse_size[optics_group] : image_current_size[optics_group];
+	}
 
 	/* Read image and its metadata from disc (threaded over all pooled particles)
 	 */

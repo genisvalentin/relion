@@ -2014,6 +2014,7 @@ void MlOptimiserMpi::expectation()
 			if (h10TurnsThisIter && h10TurnNext >= 0)
 				h10PassTurn(h10TurnNext);
 			i85FinishNoiseGrids(node->rank);
+			i82ReportFineJobs(node->rank);
 
 #if defined _CUDA_ENABLED || defined _HIP_ENABLED
 			if (do_gpu)

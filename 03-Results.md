@@ -14,4 +14,6 @@ Imported results are prior records, not new validation. A positive scientific ga
 
 **CPU polishing (separate from CUDA speedup accounting):** [[EXP-POL-RECOMBINE]] measures cropped and native movie resume; [[EXP-POL-TIFF]] isolates the additional 1.31× frame-stage gain from native TIFF strip workers; [[EXP-POL-REFERENCE]] separates skipping reference transforms from cold FFT scaling; [[EXP-POL-FINALIZE]] checks earlier particle availability, not PDF rendering speed. Stage parity on the proxy movie is not a production FSC gate. [[EXP-POL-RAM]] measures the reference input lifetime reduction separately from the existing resume skip, and [[EXP-POL-TILES]] tests the halo geometry on raw movies without claiming a throughput result.
 
+**CPU polishing source archive:** [[EXP-POL-V14-RELEASE]] records the clean build/install and exact outputs from the installed CPU tools; this is an integration check, not a new benchmark or a production rank-density claim.
+
 ![[Experiments.base]]

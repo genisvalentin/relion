@@ -13,8 +13,9 @@ One entry per release, newest first. Each entry records:
 
 Only changes actually shipped in the tagged commit belong in an entry. Integration branches that are not tagged are not releases; see the unreleased section.
 
-| Release | Tag | Commit | Date | Headline (code-only, beta-gal L3) |
+| Release | Tag | Commit | Date | Headline (test scope as stated) |
 |---|---|---|---|---|
+| v14 | `relion-opt-v14` | `40481766e428415c70441417dc0f252c74285eb7` | 2026-12-10 | CPU polishing: parallel TIFF/recombination and reference FFTs, lower cold RAM and exact resume skip; no tiling or new CUDA refinement claim. |
 | v13 | `relion-opt-v13` | `5119645236dad3e59ba3e5432452261801a40655` | 2026-12-09 | Exact fine-job bitmap reuse and Fourier scoring-window logs; strict masked FSC; no reliable wall gain claimed. |
 | v12 | `relion-opt-v12` | `d2f7f0a03d2ff7d7f5989c850ceb91631d458c0e` | 2026-12-08 | Exact inverse-noise grid reuse; strict FSC in three Ada pairs; local median paired wall −0.90% near repeat spread. |
 | v11 | `relion-opt-v11` | `3701edccc2592562e76692584e1d1fb82933dc52` | 2026-12-07 | Standard CMake source release; H15 fix and Pascal compatibility. No new speedup credited. |
@@ -34,6 +35,15 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 ## Unreleased
 
 The next work is tracked in [[02-Roadmap]] and [[04-Backlog]].
+
+---
+
+## v14 — relion-opt-v14
+
+- **Tag and artifact:** annotated `relion-opt-v14` peels to `40481766e428415c70441417dc0f252c74285eb7`. Source-only `/workspace/projects/relion-opt-releases/relion-opt-v14.tar.gz`; SHA-256 `6ab185a528a4e3156d8eb40782b5a8711480f03c74937ff3425b2aa5a20eda6e` (adjacent `.sha256`). Local project release, not published upstream. It includes v13, not the separate in-progress CUDA integration branches.
+- **Changes:** [[POL-M01]] parallelizes single-frame extraction; [[POL-M03]] uses bounded strip threads for eligible TIFFs (`RELION_POLISH_SERIAL_TIFF=1` opts out); [[POL-M04]] skips unneeded reference projectors on complete resumes and uses precision-matched threaded FFTW for required transforms (`--reference_threads 1` or `-DPOLISH_FFTW_THREADS=OFF`); [[POL-M05]] releases no-longer-needed real reference buffers. [[POL-M02]] writes the particle STAR before the report and supports `--skip_log_pdf`. [[POL-M06|Movie tiling]] was screened, not implemented. MPI still distributes whole movies. CUDA scoring defaults, scientific settings and reference padding/precision defaults are unchanged.
+- **Evidence:** [[EXP-POL-V14-RELEASE]] verified the archive's clean CPU/headless CMake build and install, exact native TIFF particle outputs in serial/MPI, cold tracks/FCC parity and report ordering/opt-out. Reviewed functional delta matches the tested polishing donor; display version and documentation are the only extras. [[EXP-POL-RECOMBINE]], [[EXP-POL-TIFF]], [[EXP-POL-REFERENCE]] and [[EXP-POL-RAM]] are the donor-stage timings/memory evidence. No production FSC, 1600³ or P100 performance result. The archived GPU path was configured for local `sm_89`, not newly CUDA-built or run.
+- **Deployment:** bundled `README-opt.md` has the CPU-only and inherited CUDA recipes. Keep one rank per 64 GB node until peak RAM with the intended thread count and production stages is known. Test two ranks of `--j 20`, one bound to each socket, only with measured headroom (aim for 29–30 GB each and check the node/job peak). A recombination-only resume skips reference construction but does not guarantee the later per-rank peak fits.
 
 ---
 

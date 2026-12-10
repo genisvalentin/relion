@@ -17,6 +17,14 @@ For iteration reduction, start with [[D0]] and see [[02-Roadmap#Next research �
 
 - [[I92]] — active (priority 1, user request 2026-12-10): bring the broad-posterior kernel work done for the multi-body head ([[I86]] shift tables, BP8 runs, grouped wavg) to beta-gal iteration 2. That iteration is GPU-bound on the same three kernels: BP8 51%, fine diff2 27%, wavg 11%. None of this work has been measured on beta-gal yet.
 
+- [[I93]] — ready (priority 1, user request 2026-12-10): exact savings for the last second on beta-gal, outside the kernels already worked over. The plan has four parts:
+  - start-up (3.6 s before iteration 1): overlap rank 1's sigma2 estimate with the initial low-pass, preread images on several threads with each follower reading only its half, and hide CUDA initialisation;
+  - row-masked volume transfers, against a fixed cost of ≈ 0.6 s per iteration;
+  - active-pixel lists: 21.5% of every Fourier window is never used;
+  - a hybrid BP8 column at T = 84.
+
+  The estimate is 2–4 s; Phase 0 measures before any slice is built.
+
 ### CPU Bayesian polishing
 
 Separate from the CUDA speedup ledger: [[POL-M01]] (streamed-frame extraction), [[POL-M02]] (STAR/PDF finalization), [[POL-M03]] (native TIFF decoding) and [[POL-M04]] (reference FFTs and resume). See [[FIX-POL-CPU-922371]] for the local fixture and test entry points. The running cluster job has not been changed.

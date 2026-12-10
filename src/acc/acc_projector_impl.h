@@ -106,6 +106,12 @@ bool AccProjector::setMdlDim(
 		// -- Create texture object(s)
 		HANDLE_ERROR(cudaCreateTextureObject(mdlReal, &resDesc_real, &texDesc, NULL));
 		HANDLE_ERROR(cudaCreateTextureObject(mdlImag, &resDesc_imag, &texDesc, NULL));
+		if (mdlZ != 0)   // I72-G1: the same arrays read without filtering (exact voxel values)
+		{
+			texDesc.filterMode = cudaFilterModePoint;
+			HANDLE_ERROR(cudaCreateTextureObject(&mdlRealPoint, &resDesc_real, &texDesc, NULL));
+			HANDLE_ERROR(cudaCreateTextureObject(&mdlImagPoint, &resDesc_imag, &texDesc, NULL));
+		}
 	#elif _HIP_ENABLED
 		mdlReal = new hipTextureObject_t();
 		mdlImag = new hipTextureObject_t();
@@ -361,6 +367,13 @@ void AccProjector::clear()
 		#ifdef _CUDA_ENABLED
 			cudaDestroyTextureObject(*mdlReal);
 			cudaDestroyTextureObject(*mdlImag);
+			if (mdlRealPoint != 0)
+			{
+				cudaDestroyTextureObject(mdlRealPoint);
+				cudaDestroyTextureObject(mdlImagPoint);
+				mdlRealPoint = 0;
+				mdlImagPoint = 0;
+			}
 			if (mdlCplx != 0)
 			{
 				cudaDestroyTextureObject(mdlCplx);

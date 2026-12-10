@@ -40,6 +40,9 @@ class AccProjector
 		// RELION_D2C_IMPL != 0 (default on), see initMdl().
 		cudaArray_t texArrayCplx;
 		cudaTextureObject_t mdlCplx;
+		// I72-G1: point-filtered textures on texArrayReal / texArrayImag (exact voxel values for the other-body
+		// producer); 3D models only, 0 otherwise
+		cudaTextureObject_t mdlRealPoint, mdlImagPoint;
 	#elif _HIP_ENABLED
 		hipArray_t *texArrayReal, *texArrayImag;
 		hipTextureObject_t *mdlReal, *mdlImag;	
@@ -77,6 +80,8 @@ public:
 #ifdef _CUDA_ENABLED
 		texArrayCplx = 0;
 		mdlCplx = 0;
+		mdlRealPoint = 0;
+		mdlImagPoint = 0;
 #endif
 #else
 		mdlComplex = 0;
@@ -104,6 +109,17 @@ public:
 #endif
 
 	void clear();
+
+#if defined(_CUDA_ENABLED) && !defined(PROJECTOR_NO_TEXTURES)
+	// I72-G1 accessors (read-only)
+	cudaTextureObject_t i72RealTex() const { return mdlRealPoint; }
+	cudaTextureObject_t i72ImagTex() const { return mdlImagPoint; }
+	int i72X() const { return mdlX; }
+	int i72Y() const { return mdlY; }
+	int i72Z() const { return mdlZ; }
+	int i72InitY() const { return mdlInitY; }
+	int i72InitZ() const { return mdlInitZ; }
+#endif
 
 	~AccProjector()
 	{

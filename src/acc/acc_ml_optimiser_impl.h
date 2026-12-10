@@ -4,6 +4,7 @@
 #include "src/acc/cuda/h7s10.cuh"
 #include "src/acc/cuda/h14_cache.h"
 #include "src/acc/cuda/h14_wdiff.cuh"
+#include "src/acc/cuda/i72_obody.cuh"
 #endif
 #include "src/acc/acc_stage_timer.h"
 #include "src/acc/acc_ctf_cache_job.h"
@@ -1300,7 +1301,95 @@ void getFourierTransformsAndCtfs(long int part_id,
 			MultidimArray<Complex> Fsum_obody;
 			Fsum_obody.initZeros(Fimg);
 
-			for (int obody = 0; obody < baseMLO->mymodel.nr_bodies; obody++)
+			// I72-G1: the other-body sum on the GPU (src/acc/cuda/i72_obody.cuh); the host loop below is the stock
+			// producer, used when RELION_I72_GPU=0, for ineligible inputs, and as the reference in mode 2
+			bool i72g_done = false;
+			int i72g_mode = 0;
+			MultidimArray<Complex> i72g_gpu;
+#if defined(_CUDA_ENABLED) && !defined(PROJECTOR_NO_TEXTURES)
+			i72g_mode = i72g::mode();
+			if (i72g_mode != 0 && !op.is_tomo && !accMLO->shiftsIs3D && Fimg.getDim() == 2 && sizeof(RFLOAT) == sizeof(double))
+			{
+				i72g::Bodies B;
+				B.n = 0;
+				bool ok = true;
+				for (int obody = 0; ok && obody < baseMLO->mymodel.nr_bodies; obody++)
+				{
+					if (obody == ibody)
+						continue;
+					// the same expressions as the host loop below
+					int ocol_rot  = 0 + METADATA_LINE_LENGTH_BEFORE_BODIES + (obody) * METADATA_NR_BODY_PARAMS;
+					int ocol_tilt = 1 + METADATA_LINE_LENGTH_BEFORE_BODIES + (obody) * METADATA_NR_BODY_PARAMS;
+					int ocol_psi  = 2 + METADATA_LINE_LENGTH_BEFORE_BODIES + (obody) * METADATA_NR_BODY_PARAMS;
+					int ocol_xoff = 3 + METADATA_LINE_LENGTH_BEFORE_BODIES + (obody) * METADATA_NR_BODY_PARAMS;
+					int ocol_yoff = 4 + METADATA_LINE_LENGTH_BEFORE_BODIES + (obody) * METADATA_NR_BODY_PARAMS;
+					Matrix2D<RFLOAT> Aresi,  Abody;
+					Euler_angles2matrix(DIRECT_A2D_ELEM(baseMLO->exp_metadata, op.metadata_offset, ocol_rot),
+										DIRECT_A2D_ELEM(baseMLO->exp_metadata, op.metadata_offset, ocol_tilt),
+										DIRECT_A2D_ELEM(baseMLO->exp_metadata, op.metadata_offset, ocol_psi), Aresi, false);
+					Abody = Aori * (baseMLO->mymodel.orient_bodies[obody]).transpose() * baseMLO->A_rot90 * Aresi * baseMLO->mymodel.orient_bodies[obody];
+					Abody = baseMLO->mydata.obsModel.applyAnisoMag(Abody, optics_group);
+					Abody = baseMLO->mydata.obsModel.applyScaleDifference(Abody, optics_group, baseMLO->mymodel.ori_size, baseMLO->mymodel.pixel_size);
+					int oobody = DIRECT_A2D_ELEM(baseMLO->mymodel.pointer_body_overlap, ibody, obody);
+					const Projector &P = baseMLO->mymodel.PPref[oobody];
+					const AccProjector &D = accMLO->bundle->projectors[oobody];
+					if (B.n >= i72g::MAXB || P.interpolator != TRILINEAR || P.data_dim != 2 || P.ref_dim != 3 ||
+					    D.i72RealTex() == 0 || D.i72X() != (int)XSIZE(P.data) || D.i72Y() != (int)YSIZE(P.data) ||
+					    D.i72Z() != (int)ZSIZE(P.data) || D.i72InitY() != (int)STARTINGY(P.data) ||
+					    D.i72InitZ() != (int)STARTINGZ(P.data))
+					{
+						ok = false;
+						break;
+					}
+					Matrix2D<RFLOAT> Ainv = Abody.inv();
+					Ainv *= (RFLOAT)P.padding_factor;
+					i72g::Body &b = B.b[B.n++];
+					b.a00 = Ainv(0,0); b.a01 = Ainv(0,1);
+					b.a10 = Ainv(1,0); b.a11 = Ainv(1,1);
+					b.a20 = Ainv(2,0); b.a21 = Ainv(2,1);
+					const int r_max_ref = P.r_max * P.padding_factor;
+					const int r_max_ref_2 = r_max_ref * r_max_ref;
+					b.rmax2 = r_max_ref_2;
+					b.re = D.i72RealTex();
+					b.im = D.i72ImagTex();
+					b.xdim = XSIZE(P.data); b.ydim = YSIZE(P.data); b.zdim = ZSIZE(P.data);
+					b.yinit = STARTINGY(P.data); b.zinit = STARTINGZ(P.data);
+					Matrix1D<RFLOAT> other_projected_com(2);
+					other_projected_com = Aori * (baseMLO->mymodel.com_bodies[obody]);
+					other_projected_com.resize(2);
+					other_projected_com -= my_old_offset_ori;
+					XX(other_projected_com) -= DIRECT_A2D_ELEM(baseMLO->exp_metadata, op.metadata_offset, ocol_xoff);
+					YY(other_projected_com) -= DIRECT_A2D_ELEM(baseMLO->exp_metadata, op.metadata_offset, ocol_yoff);
+					other_projected_com += my_old_offset;
+					RFLOAT xshift = XX(other_projected_com), yshift = YY(other_projected_com);
+					const RFLOAT oridim = (RFLOAT)baseMLO->image_full_size[optics_group];
+					xshift /= -oridim;
+					yshift /= -oridim;
+					b.xs = xshift;
+					b.ys = yshift;
+					b.noshift = (ABS(xshift) < XMIPP_EQUAL_ACCURACY && ABS(yshift) < XMIPP_EQUAL_ACCURACY) ? 1 : 0;
+				}
+				if (ok)
+				{
+					const int Y = YSIZE(Fsum_obody), X = XSIZE(Fsum_obody);
+					MultidimArray<Complex> &dst = (i72g_mode == 2) ? i72g_gpu : Fsum_obody;
+					if (i72g_mode == 2)
+						i72g_gpu.initZeros(Fimg);
+					AccPtr<double> d = ptrFactory.make<double>((size_t)2 * Y * X);
+					d.setHostPtr((double *)MULTIDIM_ARRAY(dst));
+					d.deviceAlloc();
+					const int nthr = 128;
+					i72g::obody_sum<<<(Y * X + nthr - 1) / nthr, nthr, 0, d.getStream()>>>(~d, Y, X, B);
+					LAUNCH_HANDLE_ERROR(cudaGetLastError());
+					d.cpToHost();
+					d.streamSync();
+					i72g_done = true;
+				}
+				i72g::count(ok);
+			}
+#endif
+
+			for (int obody = 0; (!i72g_done || i72g_mode == 2) && obody < baseMLO->mymodel.nr_bodies; obody++)
 			{
 				if (obody != ibody) // Only subtract if other body is not this body....
 				{
@@ -1373,6 +1462,15 @@ void getFourierTransformsAndCtfs(long int part_id,
 
 				} // end if obody != ibody
 			} // end for obody
+#if defined(_CUDA_ENABLED) && !defined(PROJECTOR_NO_TEXTURES)
+			if (i72g_done && i72g_mode == 2)
+			{
+				// mode 2: compare with the host sum just built, then continue with the GPU sum (outputs equal mode 1)
+				i72g::compare((const double *)MULTIDIM_ARRAY(Fsum_obody), (const double *)MULTIDIM_ARRAY(i72g_gpu),
+				              MULTIDIM_SIZE(Fsum_obody));
+				Fsum_obody = i72g_gpu;
+			}
+#endif
 
 			// Now that we have all the summed projections of the obodies, apply CTF, masks etc
 			// Apply the CTF to this reference projection

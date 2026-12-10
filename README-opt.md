@@ -19,10 +19,12 @@ Use a C++17 compiler with OpenMP support and the cluster's MPI, FFTW, TIFF and P
 cmake -S . -B build-polish -DCMAKE_BUILD_TYPE=Release \
   -DCUDA=OFF -DGUI=OFF -DFETCH_WEIGHTS=OFF \
   -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v14-polish"
-cmake --build build-polish --parallel 8 --target motion_refine motion_refine_mpi
+cmake --build build-polish --parallel 8
 cmake --install build-polish
 "$HOME/opt/relion-opt-v14-polish/bin/relion_motion_refine" --version
 ```
+
+For a quicker compile of only the polishing executables, use `cmake --build build-polish --parallel 8 --target motion_refine motion_refine_mpi`, then run them directly from `build-polish/bin/`. Do not run `cmake --install` after that targeted build; RELION's install manifest expects all enabled executables. If the compiler does not recognize the default `x86-64-v3` spelling, use your working v13 host-architecture setting or configure `-DRELION_NATIVE_ARCH=OFF` for portability.
 
 If you also need CUDA refinement, build the full suite with the separate CUDA recipe below. Confirm that CMake logs `Threaded FFTW for polishing:` if you want parallel cold reference FFTs. The archive build reports `5.1.1-relion-opt-v14` without a Git SHA; retain the archive checksum with your build.
 

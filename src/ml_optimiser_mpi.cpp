@@ -896,7 +896,7 @@ will still yield good performance and possibly a more stable execution. \n" << s
 		const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 		std::cout << " I93: rank " << node->rank << " pre-read " << nread << " of " << mydata.numberOfParticles()
 		          << " images on " << nr_threads << " threads in " << sec << " s" << (i93_preread == 2 ? " (bytewise check ok)" : "")
-		          << " (RELION_I93_PREREAD=0: stock pre-read)" << std::endl;
+		          << " [opt-out: RELION_I93_PREREAD=0 = stock serial pre-read]" << std::endl;
 		i93_preread_pending = false;
 	}
 
@@ -937,7 +937,7 @@ will still yield good performance and possibly a more stable execution. \n" << s
 			chk = " (bitwise check ok: " + integerToString(ncmp) + " voxels)";
 		}
 		std::cout << " I93: rank 1 overlapped the initial reference low-pass with the noise estimation" << chk
-		          << " (RELION_I93_INITOVL=0: serial)" << std::endl;
+		          << " [opt-out: RELION_I93_INITOVL=0 = serial]" << std::endl;
 	}
 	else
 	{

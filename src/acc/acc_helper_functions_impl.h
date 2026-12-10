@@ -16,6 +16,7 @@
 #include <cstdint>
 #include "src/acc/cuda/architecture_policy.h"
 #include "src/acc/cuda/cuda_kernels/diff2_coarse_tiled.cuh"
+#include "src/acc/cuda/i93_actpx.cuh"
 	using deviceStream_t = cudaStream_t;
 #elif _HIP_ENABLED
 	using deviceStream_t = hipStream_t;
@@ -1136,7 +1137,9 @@ void runBackProjectKernel(
 							// RELION_BP8_SPLIT=<n> forces n ranges; RELION_H13_BP8POLICY=0 restores min(4, 600/pixel blocks).
 							static const int bp8_split_env = std::getenv("RELION_BP8_SPLIT") ? atoi(std::getenv("RELION_BP8_SPLIT")) : 0;
 							static const bool h13_policy = !(std::getenv("RELION_H13_BP8POLICY") != nullptr && std::getenv("RELION_H13_BP8POLICY")[0] == '0');
-							const unsigned npxb = (imgX*imgY + BP8_THREADS - 1) / BP8_THREADS;
+							// I93-P1: active-pixel list (only pixels inside the back-projection radius get a thread)
+							const i93::ActList bp8act = i93::actpxBP8() ? i93::bp8List(imgX, imgY, BP.maxR2, BP.padding_factor) : i93::ActList();
+							const unsigned npxb = ((bp8act.d != nullptr ? bp8act.n : imgX*imgY) + BP8_THREADS - 1) / BP8_THREADS;
 							unsigned ny;
 							if (bp8_split_env > 0)
 								ny = (unsigned)bp8_split_env;
@@ -1200,7 +1203,7 @@ void runBackProjectKernel(
 									BP.d_mdlReal, BP.d_mdlImag, BP.d_mdlWeight, \
 									BP.maxR2, BP.padding_factor, \
 									imgX, imgY, imgX*imgY, \
-									BP.mdlX, BP.mdlY, BP.mdlInitY, BP.mdlInitZ, tc.bp, tc.chk)
+									BP.mdlX, BP.mdlY, BP.mdlInitY, BP.mdlInitZ, tc.bp, tc.chk, bp8act.d, bp8act.n)
 								if (ctf_premultiplied) { if (pack) I86_BP8_COL_LAUNCH(true, true); else I86_BP8_COL_LAUNCH(true, false); }
 								else                   { if (pack) I86_BP8_COL_LAUNCH(false, true); else I86_BP8_COL_LAUNCH(false, false); }
 #undef I86_BP8_COL_LAUNCH
@@ -1215,7 +1218,7 @@ void runBackProjectKernel(
 									BP.d_mdlReal, BP.d_mdlImag, BP.d_mdlWeight, \
 									BP.maxR2, BP.padding_factor, \
 									imgX, imgY, imgX*imgY, \
-									BP.mdlX, BP.mdlY, BP.mdlInitY, BP.mdlInitZ, tc.bp, CHK)
+									BP.mdlX, BP.mdlY, BP.mdlInitY, BP.mdlInitZ, tc.bp, CHK, bp8act.d, bp8act.n)
 								if (tc.chk != nullptr)
 								{
 									if (ctf_premultiplied) I86_BP8_TAB_LAUNCH(true, 2, tc.chk);
@@ -1236,7 +1239,7 @@ void runBackProjectKernel(
 									BP.d_mdlReal, BP.d_mdlImag, BP.d_mdlWeight,
 									BP.maxR2, BP.padding_factor,
 									imgX, imgY, imgX*imgY,
-									BP.mdlX, BP.mdlY, BP.mdlInitY, BP.mdlInitZ);
+									BP.mdlX, BP.mdlY, BP.mdlInitY, BP.mdlInitZ, nullptr, nullptr, bp8act.d, bp8act.n);
 							else
 								cuda_kernel_backproject3D_bp8<false><<<nblk,BP8_THREADS,0,optStream>>>(
 									d_img_real, d_img_imag, trans_x, trans_y,
@@ -1245,7 +1248,7 @@ void runBackProjectKernel(
 									BP.d_mdlReal, BP.d_mdlImag, BP.d_mdlWeight,
 									BP.maxR2, BP.padding_factor,
 									imgX, imgY, imgX*imgY,
-									BP.mdlX, BP.mdlY, BP.mdlInitY, BP.mdlInitZ);
+									BP.mdlX, BP.mdlY, BP.mdlInitY, BP.mdlInitZ, nullptr, nullptr, bp8act.d, bp8act.n);
 						}
 						else if (bb7 && (BP_TILED_BLOCK_SIZE % 32) == 0)
 						{

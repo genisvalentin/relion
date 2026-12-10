@@ -2,6 +2,13 @@
 
 **Update 2026-12-04 (X10 audit):** the plan to 10× is now [[02-Roadmap#Path to 10× — X10 audit (2026-12-04)]], evidence in [[EXP-X10-PROFILE]]. New or reopened issues: [[H7]] (foundation), [[I49]], [[H8]], [[A9]], [[H9]], [[I38]]. Open question 2 below is answered there (BG loop is round-trip-bound, ≈ 36% of wall is outside the loop).
 
+**Roadmap completion order (user request 2026-12-10: "complete all the issues in the roadmap").** Done that day: I66, I77, I67, I78 and I88 closed (accept); I73, I69, I74 and I76 parked on their stops. Order for the rest:
+1. **In flight:** `opt/int19` qualification (one L3 run, per the budget rule), then close [[I86]]; [[I90]] S0b controls, then decide I90.
+2. **Cheap qualifications:** [[I65]] (FD3 same-call checks on INT19), [[I70]] (I60 window logging in a multi-body run), [[I61]] (oversampling-zero abort).
+3. **Main implementation:** [[I72]] (CUDA other-body producer, priority 1). Then [[I75]] and [[I68]], which depend on where the producer lives; then [[I89]], and [[I90]] S1 if S0b supports it.
+4. **Beta-gal 10× lane:** re-measure the budget on the head, then [[I80]].
+5. **Need the user's cluster (P100/Haswell):** [[I81]], [[I83]], [[I84]], [[I87]].
+
 **Start here:** baseline, decision rules and gates live in [[00-Index]] (the project index; there is no `01-Index`), [[POL-GATES]], [[POL-INTEGRATION]], [[05-Test-Environment]]. This note holds only what is hard to recover from the vault.
 
 **Load skills:** `relion-cuda-workflows` (testbed procedures, locks, disk rules, pitfalls; its `references/` hold benchmarking, kernel and auto-refine lessons), and `codebase-architecture-audit` for the planned re-audit. Use `systematic-debugging` for any parity or map-gap investigation.

@@ -1481,7 +1481,11 @@ void getFourierTransformsAndCtfs(long int part_id,
 					                    op.Fimg_nomask.at(img_id).sameShape(Fsum_obody) &&
 					                    (!do_ctf || (long)NZYXSIZE(Fctf) == (long)Y * X);
 					i72g::FftPair *fp = dev_ok ? i72g::plans(Yf) : NULL;
-					if (dev_ok && fp != NULL)
+					RFLOAT i72_radius = my_mask_radius;
+					if (i72_radius < 0)
+						i72_radius = (RFLOAT)Yf / 2.;
+					i72g::MaskTab *mt = (dev_ok && fp != NULL) ? i72g::maskTab(Yf, i72_radius, (RFLOAT)baseMLO->width_mask_edge) : NULL;
+					if (dev_ok && fp != NULL && mt != NULL)
 					{
 						MultidimArray<Complex> chk_img, chk_nomask;
 						if (dmode == 2)
@@ -1517,12 +1521,14 @@ void getFourierTransformsAndCtfs(long int part_id,
 						cufftSetStream(fp->fwd, st);
 						if (cufftExecZ2D(fp->inv, (cufftDoubleComplex *)~dfull, ~dreal) != CUFFT_SUCCESS)
 							REPORT_ERROR("I72-G2: cufftExecZ2D failed");
-						RFLOAT radius = my_mask_radius;
-						if (radius < 0)
-							radius = (RFLOAT)Yf / 2.;
-						i72g::dev_mask_sum<<<1, 256, 0, st>>>(~dreal, Yf, radius, (RFLOAT)baseMLO->width_mask_edge, ~dbg);
-						i72g::dev_mask_apply<<<(Yf * Yf + 255) / 256, 256, 0, st>>>(~dreal, Yf, radius, (RFLOAT)baseMLO->width_mask_edge, ~dbg);
-						LAUNCH_HANDLE_ERROR(cudaGetLastError());
+						if (mt->n > 0)
+						{
+							// stock softMaskOutsideMap through the cached geometry (i72_obody.cuh MaskTab)
+							i72g::dev_mask_partial<<<i72g::MASK_NB, 256, 0, st>>>(~dreal, mt->idx, mt->rc, mt->n, mt->part);
+							i72g::dev_mask_final<<<1, i72g::MASK_NB, 0, st>>>(mt->part, mt->sum_rc, ~dbg);
+							i72g::dev_mask_apply_tab<<<(mt->n + 255) / 256, 256, 0, st>>>(~dreal, mt->idx, mt->rc, mt->n, ~dbg);
+							LAUNCH_HANDLE_ERROR(cudaGetLastError());
+						}
 						if (cufftExecD2Z(fp->fwd, ~dreal, (cufftDoubleComplex *)~dfull) != CUFFT_SUCCESS)
 							REPORT_ERROR("I72-G2: cufftExecD2Z failed");
 						RFLOAT sx = XX(my_refined_ibody_offset), sy = YY(my_refined_ibody_offset);

@@ -11,7 +11,7 @@
   - [[I81]], [[I83]], [[I87]] need the P100/Haswell cluster. Re-evaluate [[I72]] G2 there.
   - [[I80]] needs the cluster job files.
   - [[I89]] needs the per-body sampling decision.
-- **Beta-gal 10× lane:** 9.36×, 4.1 s to go. No open local issue; the next step is the budget re-measurement on the head (roadmap "Now").
+- **Beta-gal 10× lane: met on the candidate (2026-12-10, afternoon).** [[I92]] and [[I93]] closed (accept). **`opt/int22` @ `b1607906`** (build `builds/I93e`, worktree `src/wt/I93`) = `opt/int21` @ `2b4b8126` (= `opt/int20` + v13) + I93 S1/S2/S4/V1. FIX-BG-L3 59.5 s twice, **10.10×**, strict FSC; same session −2.8% vs `opt/int21`, −4.6% vs v13. L3-MBRIB v3 776.5 s, per-body gates pass ([[EXP-I93-QUAL]]). It is based on v13, not on the CPU-polishing release v14 (`40481766`); merging v14 is part of the release step.
 
 **Start here:** baseline, decision rules and gates live in [[00-Index]] (the project index; there is no `01-Index`), [[POL-GATES]], [[POL-INTEGRATION]], [[05-Test-Environment]]. This note holds only what is hard to recover from the vault.
 

@@ -15,15 +15,9 @@ For iteration reduction, start with [[D0]] and see [[02-Roadmap#Next research �
 - [[I60]] — completed: log the actual coarse and fine Fourier windows per iteration and optics group. [[EXP-I60-FOURIER-BOX-LOG]] verifies serial CPU/CUDA, mixed optics and all 21 MPI beta-gal updates.
 - [[I61]] — closed (accept): the inherited `--oversampling 0` abort was a stock one-past-the-end write in `makeJobsForDiff2Fine`. One spare job slot fixes it (`wp/I61-jobs`, in `opt/int20`).
 
-- [[I92]] — active (priority 1, user request 2026-12-10): bring the broad-posterior kernel work done for the multi-body head ([[I86]] shift tables, BP8 runs, grouped wavg) to beta-gal iteration 2. That iteration is GPU-bound on the same three kernels: BP8 51%, fine diff2 27%, wavg 11%. None of this work has been measured on beta-gal yet.
+- [[I92]] — closed (accept): the broad-posterior kernel work done for the multi-body head ([[I86]] shift tables, BP8 runs, grouped wavg) engages exactly in beta-gal iteration 2 (it2 −11%). Integrated with v13 as `opt/int21` (−1.1 s against same-session v13 in four pairs). Design 2 (a BP8 column at T = 84) was measured slower offline and closed.
 
-- [[I93]] — ready (priority 1, user request 2026-12-10): exact savings for the last second on beta-gal, outside the kernels already worked over. The plan has four parts:
-  - start-up (3.6 s before iteration 1): overlap rank 1's sigma2 estimate with the initial low-pass, preread images on several threads with each follower reading only its half, and hide CUDA initialisation;
-  - row-masked volume transfers, against a fixed cost of ≈ 0.6 s per iteration;
-  - active-pixel lists: 21.5% of every Fourier window is never used;
-  - a hybrid BP8 column at T = 84.
-
-  The estimate is 2–4 s; Phase 0 measures before any slice is built.
+- [[I93]] — closed (accept): exact start-up and transfer savings, merged default-on in **`opt/int22`** @ `b1607906`: S1 overlaps rank 1's initial low-pass with the noise estimate, S2 reads only each follower's half on 8 threads, S4 removes a `sleep(1)` from the MPI host listing (every MPI program), V1 packs Fourier-volume transfers. FIX-BG-L3 59.5 s twice (**10.10×** vs pinned 601.0 s; −2.8% vs `opt/int21`, −4.6% vs v13 in the same session) with strict FSC; L3-MBRIB transfer passes ([[EXP-I93-QUAL]]). P1-BP8 and the P2 hybrid column were parked on measurement; S3 failed its gate ([[EXP-I93-SLICES]]).
 
 ### CPU Bayesian polishing
 

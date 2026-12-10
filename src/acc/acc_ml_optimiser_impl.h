@@ -1307,10 +1307,12 @@ void getFourierTransformsAndCtfs(long int part_id,
 			int i72g_mode = 0;
 			MultidimArray<Complex> i72g_gpu;
 #if defined(_CUDA_ENABLED) && !defined(PROJECTOR_NO_TEXTURES)
+			i72g::Bodies i72g_B;
+			int i72g_k = 0;
 			i72g_mode = i72g::mode();
 			if (i72g_mode != 0 && !op.is_tomo && !accMLO->shiftsIs3D && Fimg.getDim() == 2 && sizeof(RFLOAT) == sizeof(double))
 			{
-				i72g::Bodies B;
+				i72g::Bodies &B = i72g_B;
 				B.n = 0;
 				bool ok = true;
 				for (int obody = 0; ok && obody < baseMLO->mymodel.nr_bodies; obody++)
@@ -1372,8 +1374,8 @@ void getFourierTransformsAndCtfs(long int part_id,
 				if (ok)
 				{
 					const int Y = YSIZE(Fsum_obody), X = XSIZE(Fsum_obody);
-					MultidimArray<Complex> &dst = (i72g_mode == 2) ? i72g_gpu : Fsum_obody;
-					if (i72g_mode == 2)
+					MultidimArray<Complex> &dst = (i72g_mode >= 2) ? i72g_gpu : Fsum_obody;
+					if (i72g_mode >= 2)
 						i72g_gpu.initZeros(Fimg);
 					AccPtr<double> d = ptrFactory.make<double>((size_t)2 * Y * X);
 					d.setHostPtr((double *)MULTIDIM_ARRAY(dst));
@@ -1389,7 +1391,7 @@ void getFourierTransformsAndCtfs(long int part_id,
 			}
 #endif
 
-			for (int obody = 0; (!i72g_done || i72g_mode == 2) && obody < baseMLO->mymodel.nr_bodies; obody++)
+			for (int obody = 0; (!i72g_done || i72g_mode >= 2) && obody < baseMLO->mymodel.nr_bodies; obody++)
 			{
 				if (obody != ibody) // Only subtract if other body is not this body....
 				{
@@ -1424,6 +1426,11 @@ void getFourierTransformsAndCtfs(long int part_id,
 					// The following line gets the correct pointer to account for overlap in the bodies
 					int oobody = DIRECT_A2D_ELEM(baseMLO->mymodel.pointer_body_overlap, ibody, obody);
 					baseMLO->mymodel.PPref[oobody].get2DFourierTransform(FTo, Abody);
+#if defined(_CUDA_ENABLED) && !defined(PROJECTOR_NO_TEXTURES)
+					if (i72g_done && i72g_mode == 3)
+						i72g::debugOne(i72g_B.b[i72g_k], YSIZE(FTo), XSIZE(FTo), (const double *)MULTIDIM_ARRAY(FTo), accMLO->prepStream);
+					i72g_k++;
+#endif
 
 					/********************************************************************************
 					 * Currently CPU-memory for projectors is not deallocated when doing multibody
@@ -1463,7 +1470,7 @@ void getFourierTransformsAndCtfs(long int part_id,
 				} // end if obody != ibody
 			} // end for obody
 #if defined(_CUDA_ENABLED) && !defined(PROJECTOR_NO_TEXTURES)
-			if (i72g_done && i72g_mode == 2)
+			if (i72g_done && i72g_mode >= 2)
 			{
 				// mode 2: compare with the host sum just built, then continue with the GPU sum (outputs equal mode 1)
 				i72g::compare((const double *)MULTIDIM_ARRAY(Fsum_obody), (const double *)MULTIDIM_ARRAY(i72g_gpu),

@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
+#include <vector>
 
 namespace i72g
 {
@@ -154,7 +155,7 @@ inline void compare(const double *host, const double *dev, size_t n)
 			sup++;
 	}
 	const double rel = (mh > 0.) ? md / mh : md;
-	if (!(rel < 1e-4))
+	if (!(rel < 1e-4) && mode() == 2)
 	{
 		std::fprintf(stderr, " I72_GPU_CHECK FAIL rel=%.3e abs=%.3e support=%ld\n", rel, md, sup);
 		std::abort();
@@ -168,6 +169,38 @@ inline void compare(const double *host, const double *dev, size_t n)
 	if ((s.calls & (s.calls - 1)) == 0)
 		std::fprintf(stderr, " I72_GPU_CHECK calls=%ld maxrel=%.3e maxabs=%.3e support_mismatch=%ld\n", s.calls, s.maxrel,
 		             s.maxabs, s.support);
+}
+
+// Mode 3 (diagnosis only): one body's projection without shift on the GPU against the host's FTo, worst pixel printed
+// for the first 24 calls per process.
+inline void debugOne(Body b, int Y, int X, const double *host, cudaStream_t s)
+{
+	static std::atomic<int> nd(0);
+	if (nd++ >= 24)
+		return;
+	b.noshift = 1;
+	Bodies B;
+	B.n = 1;
+	B.b[0] = b;
+	double *d = NULL;
+	std::vector<double> h((size_t)2 * Y * X);
+	cudaMalloc(&d, h.size() * sizeof(double));
+	obody_sum<<<(Y * X + 127) / 128, 128, 0, s>>>(d, Y, X, B);
+	cudaMemcpyAsync(h.data(), d, h.size() * sizeof(double), cudaMemcpyDeviceToHost, s);
+	cudaStreamSynchronize(s);
+	cudaFree(d);
+	double mh = 0., md = 0.;
+	size_t at = 0;
+	for (size_t k = 0; k < h.size(); k++)
+	{
+		mh = std::fmax(mh, std::fabs(host[k]));
+		if (std::fabs(h[k] - host[k]) > md) { md = std::fabs(h[k] - host[k]); at = k; }
+	}
+	const size_t n = at / 2;
+	const int i = (int)(n / X), j = (int)(n % X);
+	std::fprintf(stderr, " I72_GPU_DEBUG Y=%d X=%d maxhost=%.4e maxdiff=%.4e at i=%d j=%d host=(%.6e,%.6e) dev=(%.6e,%.6e) dims=%d,%d,%d init=%d,%d rmax2=%.1f a=%.6f,%.6f,%.6f,%.6f,%.6f,%.6f\n",
+	             Y, X, mh, md, i, j, host[2 * n], host[2 * n + 1], h[2 * n], h[2 * n + 1], b.xdim, b.ydim, b.zdim, b.yinit, b.zinit,
+	             b.rmax2, b.a00, b.a01, b.a10, b.a11, b.a20, b.a21);
 }
 
 } // namespace i72g

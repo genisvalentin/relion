@@ -263,14 +263,14 @@ int volpackMode()
 
 struct VolpackStats
 {
-	unsigned long long calls[3] = {0, 0, 0}, full_bytes = 0, moved_bytes = 0, checks = 0, check_bad = 0;
+	unsigned long long calls[2] = {0, 0}, full_bytes = 0, moved_bytes = 0, checks = 0, check_bad = 0;
 	bool announced = false;
 	~VolpackStats()
 	{
-		if (calls[0] + calls[1] + calls[2] == 0) return;
+		if (calls[0] + calls[1] == 0) return;
 		const char *r = std::getenv("OMPI_COMM_WORLD_RANK");
-		std::fprintf(stderr, "I93_VOLPACK rank=%s mode=%d symmetrise_calls=%llu reconstruct_calls=%llu faux_calls=%llu bytes_full=%llu bytes_moved=%llu (%.1f%%)"
-		             " checks=%llu mismatching=%llu\n", r ? r : "-", volpackMode(), calls[0], calls[1], calls[2], full_bytes, moved_bytes,
+		std::fprintf(stderr, "I93_VOLPACK rank=%s mode=%d symmetrise_calls=%llu reconstruct_calls=%llu bytes_full=%llu bytes_moved=%llu (%.1f%%)"
+		             " checks=%llu mismatching=%llu\n", r ? r : "-", volpackMode(), calls[0], calls[1], full_bytes, moved_bytes,
 		             full_bytes ? 100. * (double)moved_bytes / (double)full_bytes : 0., checks, check_bad);
 	}
 };
@@ -802,6 +802,27 @@ bool symmetriseGpu(MultidimArray<Complex> &data, MultidimArray<RFLOAT> &weight, 
 	return ok;
 }
 
+// I93-V1b: RELION_I93_FAUXPACK 0 = full copy, 1 = packed (default), 2 = packed into a copy + full copy, compared bitwise
+static int fauxMode()
+{
+	static const int m = [] { const char *e = std::getenv("RELION_I93_FAUXPACK"); return (e != nullptr && *e) ? std::atoi(e) : 1; }();
+	return m;
+}
+struct FauxStats
+{
+	unsigned long long calls = 0, full_bytes = 0, moved_bytes = 0, checks = 0, check_bad = 0;
+	bool announced = false;
+	~FauxStats()
+	{
+		if (calls == 0) return;
+		const char *r = std::getenv("OMPI_COMM_WORLD_RANK");
+		std::fprintf(stderr, "I93_FAUXPACK rank=%s mode=%d calls=%llu bytes_full=%llu bytes_moved=%llu (%.1f%%) checks=%llu mismatching=%llu\n",
+		             r ? r : "-", fauxMode(), calls, full_bytes, moved_bytes, full_bytes ? 100. * (double)moved_bytes / (double)full_bytes : 0.,
+		             checks, check_bad);
+	}
+};
+static FauxStats g_fx;
+
 static bool fauxPacked(unsigned long long *host, const unsigned long long *d_data, int bz, int by, int bx, long max_r2,
                        cudaStream_t st)
 {
@@ -843,23 +864,29 @@ static bool fauxPacked(unsigned long long *host, const unsigned long long *d_dat
 			std::memset(host + (r * bx + n) * 2, 0, (size_t)(bx - n) * 16);
 		}
 	});
-	g_vp.full_bytes += (unsigned long long)nrows * bx * 16; g_vp.moved_bytes += (unsigned long long)ne * 16;
+	g_fx.full_bytes += (unsigned long long)nrows * bx * 16; g_fx.moved_bytes += (unsigned long long)ne * 16;
 	return true;
 }
 
 bool fauxDownload(Complex *host, const void *d_data, int bz, int by, int bx, long max_r2)
 {
-	const int vm = volpackMode();
+	const int vm = fauxMode();
 	if (vm <= 0 || sizeof(Complex) != 16 || bz != by || bz <= 0 || bx <= 0)
 		return false;
-	announceVolpack();
+	if (!g_fx.announced)
+	{
+		g_fx.announced = true;
+		const char *r = std::getenv("OMPI_COMM_WORLD_RANK");
+		std::fprintf(stderr, "I93_FAUXPACK rank=%s mode=%d: row-packed download of the projector Fourier map%s [opt-out: RELION_I93_FAUXPACK=0]\n",
+		             r ? r : "-", vm, vm == 2 ? " (check: packed vs full, bitwise)" : "");
+	}
 	cudaStream_t st = cudaStreamPerThread;
 	if (cudaStreamSynchronize(st) != cudaSuccess) { cudaGetLastError(); return false; }
 	const size_t nb = (size_t)bz * by * bx;
 	if (vm == 1)
 	{
 		const bool ok = fauxPacked((unsigned long long *)host, (const unsigned long long *)d_data, bz, by, bx, max_r2, st);
-		if (ok) g_vp.calls[2]++;
+		if (ok) g_fx.calls++;
 		stageTrim();
 		return ok;
 	}
@@ -869,16 +896,16 @@ bool fauxDownload(Complex *host, const void *d_data, int bz, int by, int bx, lon
 	if (cudaMemcpy(host, d_data, nb * sizeof(Complex), cudaMemcpyDeviceToHost) != cudaSuccess)
 	{
 		cudaGetLastError();
-		REPORT_ERROR("I93_VOLPACK: full download of the projector map failed");
+		REPORT_ERROR("I93_FAUXPACK: full download of the projector map failed");
 	}
-	g_vp.calls[2]++;
+	g_fx.calls++;
 	if (okp)
 	{
-		g_vp.checks++;
+		g_fx.checks++;
 		if (!sameBytes(cp.data(), host, nb * sizeof(Complex)))
 		{
-			g_vp.check_bad++;
-			std::fprintf(stderr, "I93_VOLPACK_CHECK projector map MISMATCH (bytes differ)\n");
+			g_fx.check_bad++;
+			std::fprintf(stderr, "I93_FAUXPACK_CHECK projector map MISMATCH (bytes differ)\n");
 		}
 	}
 	stageTrim();

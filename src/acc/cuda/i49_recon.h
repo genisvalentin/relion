@@ -42,9 +42,9 @@ bool symmetriseGpu(MultidimArray<Complex> &data, MultidimArray<RFLOAT> &weight, 
 // I93-V1b: download of the projector's padded Fourier map after cuda_kernel_calcPowerSpectrum (computeFourierTransformMap,
 // 3D, device path). The kernel writes only r2 = x^2 + y^2 + z^2 <= max_r2 (logical y, z from -(by/2), x from 0) into a
 // zero-initialised device array, so each row moves only its prefix inside that sphere and the host row tails are set to
-// zero. d_data: device double2 array of bz*by*bx elements; host: the destination (any prior content). RELION_I93_VOLPACK
-// (shared with V1): 0 = return false (caller does the full copy), 1 = packed, 2 = packed into a copy + full copy,
-// compared bitwise (counted in the I93_VOLPACK summary). Returns false when the call is not served.
+// zero. d_data: device double2 array of bz*by*bx elements; host: the destination (any prior content). RELION_I93_FAUXPACK:
+// 0 = return false (caller does the full copy), 1 = packed (default), 2 = packed into a copy + full copy, compared
+// bitwise (I93_FAUXPACK summary at exit). Returns false when the call is not served.
 bool fauxDownload(Complex *host, const void *d_data, int bz, int by, int bx, long max_r2);
 
 // Check-mode report: compares the GPU and CPU volumes and prints one I49_CHECK line.

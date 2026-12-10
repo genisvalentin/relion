@@ -621,7 +621,7 @@ void Projector::computeFourierTransformMap(
 								  max_r2, min_r2, normfft, padding_factor, weight,
 								  ~dfourier_mask, fmXsz, fmYsz, fmZsz, do_fourier_mask, ref_dim == 3);
 #ifdef _CUDA_ENABLED
-			// I93-V1b: only the rows' prefixes inside the sphere r2 <= max_r2 (host tails zeroed); RELION_I93_VOLPACK=0: full copy
+			// I93-V1b: only the rows' prefixes inside the sphere r2 <= max_r2 (host tails zeroed); RELION_I93_FAUXPACK=0: full copy
 			ddata.streamSync();
 			if (!(ref_dim == 3 && i49::fauxDownload(MULTIDIM_ARRAY(data), ~ddata, ZSIZE(data), YSIZE(data), XSIZE(data), max_r2)))
 #endif

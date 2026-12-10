@@ -13,7 +13,7 @@ For iteration reduction, start with [[D0]] and see [[02-Roadmap#Next research �
 [[H5]] is closed on a qualified branch for narrow order-8+ C1/D2 local priors. See [[EXP-H5-BLOCK-TREE]] for the host-stage gain and live quality coverage. It is outside the v11 tag and does not count toward the beta-gal 10× result. The [[EXP-H5-ORDER7|order-7 branch]] remains experimental: it helps tight priors, but the width screen did not establish reliable payoff near the cap limit. Keep the qualified order-8+ policy and flat BB1 below it. No release or 10× ledger change.
 
 - [[I60]] — completed: log the actual coarse and fine Fourier windows per iteration and optics group. [[EXP-I60-FOURIER-BOX-LOG]] verifies serial CPU/CUDA, mixed optics and all 21 MPI beta-gal updates.
-- [[I61]] — separate backlog item: an inherited CUDA abort with zero oversampling on the small likelihood fixture.
+- [[I61]] — closed (accept): the inherited `--oversampling 0` abort was a stock one-past-the-end write in `makeJobsForDiff2Fine`. One spare job slot fixes it (`wp/I61-jobs`, in `opt/int20`).
 
 ### Haswell/P100: unchanged iteration time despite lower GEMM utilization
 
@@ -23,34 +23,34 @@ For iteration reduction, start with [[D0]] and see [[02-Roadmap#Next research �
 
 The accepted [[FIX-RIB-MB6K|6k three-body ribosome fixture]] and two native baseline repeats are in [[I62]] and [[EXP-I62-BASELINE-288]]. The [[I63|stage and dispatch census]] is complete ([[EXP-I63-MB-CENSUS]]); the numbers in [[03-Results]] for consensus refinement are not a multi-body baseline. The I62 timing receipts used CPU fallback reconstructions ([[I79]]). The source reviewed is `relion-opt-v11` (`3701edcc`), except for the separate I60 logging branch and H5 donor explicitly named in their issues.
 
-- **Done, in the `opt/int16` candidate:** [[I66]], [[I77]], [[I78]] slices 1–2, [[I67]] and the [[I72]] host slice. The `opt/int15` subset ran L3-MBRIB in 1,299.8 and 1,297.2 s against 2,485.0 s for the control (1.91×), and both runs pass every per-body gate ([[EXP-INT14-MB]]). [[I71]] is closed: `--j` is guidance only.
-- **Now:**
-  - **`opt/int17` candidate** (`77d41fe2`) = `opt/int16` + [[I86]] slices 2/2b + the [[I88]] dispatch guard, both merged cleanly.
-    - **I86 slices 2/2b** are exact and gain 7.7–8.2% of the J14 update in the same session ([[EXP-I86-SHIFT-TABLES]]).
-    - **Qualified** ([[EXP-INT17-MB]]): L3-MBRIB 1,105.3 and 1,113.2 s against the same-session native's 2,304.7 s (2.09×, 2.07×), and 1.98× / 1.97× against the 2,193.6 s control. Every per-body gate passes against both controls, and the U1 table check is exact.
-    - **Before release:** merge the [[I86]] slice-2 shared-memory guard (`a9e71d1c`). Without it, runs with more than 3,072 fine translations abort (`KERNEL_ERROR: invalid argument`; reproduced at ≈ 3,220).
-    - **Known minor waste:** for T > 512 (BB7 by the I88 guard), storeWeightedSums still builds BP8's table. At that T the tables usually exceed `RELION_I86_TAB_MAXMB` and are skipped, and the builder is 0.2% of profiled time.
-  - **`opt/int18` qualified** ([[EXP-INT18-MB]]), @ `d0c66fe7` = `opt/int17` + the [[I86]] slice-2 guard + slice 3 + slice 4 (wavg groups of 8):
-    - L3-MBRIB 1,017.9 / 1,021.9 s against 1,085.2 s for INT17 in the same session (−6.2% / −5.8%);
-    - 2.26× against the session native and 2.16× / 2.15× against the control;
-    - all per-body gates pass, and both exactness checks are clean.
-
-    It replaces `opt/int17` as the multi-body candidate. The joined pass is now 460 of 1,018 s (45%).
-  - **FIX-RIB-MB6K v3 built** ([[EXP-I62-RESTART-V3]]) and the harness default (`FIX_RIB_VERSION`). Native-a: 12 updates, joined pass at 12. In a same-mask comparison the head improves and the LSU is about 0.1 Å coarser.
-    - **Profiled** on v3 J12: BP8 56%, fine diff2 32%, grouped wavg 11% ([[I86]]).
-    - **Slice 5 (BP8 occupancy) rejected:** every higher-occupancy variant is 1.29–1.56× slower in isolation. BP8 is limited by memory-pipe throughput, not latency. Next candidate: slice 6, fewer shared loads per pair (exact).
-    - **Slice 6 accepted:** BP8 keeps each pixel's translated values in shared memory (`RELION_I86_BP8COL=2`), J12 v3 −26.0 s (−5.6%), exact pairs and checks 0 mismatches. `opt/int19` L3 qualification queued.
-  - [[I88]] (new, priority 2): BP8's 512-pair shared buffer overflows when one orientation has more than 512 significant translations. Every BP8 release has it, but it needs a very broad translational posterior: a G3 wide-search probe at T = 2,452 peaked at 9 significant translations per orientation. The exact dispatch guard (`wp/I88-bp8-cap` @ `d04e51d3`) joins the next integration branch.
-  - [[I64]] closed (accept). Against an exact accumulation of the same float contributions, BP8 is the most accurate back-projection kernel: head body 2.1e-6, against BB7 2.2e-5 and scalar 2.5e-5 ([[EXP-I64-BP-EXACT]]). The map difference to upstream is the atomic kernels' accumulation error, and the identical-launch "floor" understates it about 100×.
-- **New, from user review:** [[I89]] (priority 2). All bodies share one sampling, set by the best body. On FIX-RIB-MB6K the head (about 6° accuracy) is frozen for it6–13, then searched at 0.234° in the final pass, where it dominates the joined-pass cost. Per-body auto-refine sampling, with the diameter estimated from the body mask, is a scientific-behaviour change and must pass per-body gates.
-- **New, from user review:** [[I90]] (priority 2): a per-body image box.
-- **New, from I90 S0b:** [[I91]] (priority 1): projector maps held twice on the device (K1 copy plus the separate arrays); 288 px final iterations run out of memory with two followers on 8 GB.
-  - **Code reading:** each body is already body-centred, both the reference (`ml_model.cpp:1660–1669`) and the image (`ml_optimiser.cpp:6231–6247`). Its alignment image is masked to the body radius plus offset range (`6625`), yet all Fourier work runs on the full 288 box.
-  - **Limit:** CTF delocalization. At the joined pass (Δf p95) the head's alignment box can shrink to about 0.65 of the pixels, 0.5 earlier. Reconstruction needs the full box unless it is cropped by the body's own resolution.
-  - **Estimate** (v2 shares): about 16% less joined-pass GPU work from alignment only, about 36% with the head's reconstruction cropped too. Not exact, so opt-in and gated.
-  - **Next:** S0 is a stock-RELION proxy (`relion_particle_subtract --recenter_on_mask --new_box`, then focused head refinements at 288 vs the D1 box) on FIX-RIB-MB6K v3.
-- **Next, by remaining cost** (the joined pass is 52% of the INT15 L3 wall and device-saturated): [[I86|wavg]] and BP8 in the joined pass, [[I65|fine diff2]], the [[I72|CUDA other-body projection]] (56% of worker time at U7), [[I78]] slice 3 (leader concurrency across bodies; the leader is 9.25 s of the 9.8 s U1 FSC phase), [[I75|omit GPU uploads of host-only overlap variants]] and [[I68|H7-S10 scoring-input residency]].
-- **Already engaged; qualify rather than re-port:** [[I65|FD3 and related fine-path policies]] run in every body pass. [[I70|I60 logging]] needs a multi-body regression test.
-- **Low on this fixture:** [[I73|exact within-particle slice reuse]] (0 exact repeats; every pair has an overlap variant), [[I69|H14 raw-image reuse]] (reads < 1%), [[I74|A2 batching]] (not engaged) and [[I76|I59 accuracy overlap]] (0.9–2.7 s per update). All subtraction issues preserve the stock in-place target-body order and `pointer_body_overlap` semantics.
+- **Current candidate: `opt/int20`** (`51eaff78`, [[EXP-INT20-MB]]) = `opt/int19` + [[I72]] G1 (other-body sum on the GPU, default) + [[I91]] (one projector copy) + [[I61]].
+  - L3-MBRIB v3: 763.8 s against 1,715.2 s for the control (2.25×) and 798.1 s for `opt/int19`.
+  - Every per-body gate passes against both, and every same-call check is clean.
+  - The joined pass is 425 of 764 s and device-saturated.
+- **Lineage, each qualified on L3-MBRIB:**
+  - `opt/int15`: 1.91×;
+  - `opt/int17`: 2.07–2.09× ([[EXP-INT17-MB]]);
+  - `opt/int18`: 2.15–2.26× ([[EXP-INT18-MB]]);
+  - `opt/int19`: 2.15× on v3 ([[EXP-INT19-MB]]; [[I86]] slices 2–6).
+  - The [[I88]] dispatch guard and the slice-2 shared-memory guard are included.
+- **Closed 2026-12-10 (roadmap completion pass):**
+  - Accepted:
+    - [[I72]] G1. The G2 device tail stays opt-in: it is neutral on the Ada, where double cuFFT competes with the other follower.
+    - [[I91]]: the 288 px two-follower run that ran out of memory now completes.
+    - [[I61]].
+    - [[I65]]: FD3 check 0 mismatches in 130 M scores, and no policy moves a pose beyond the repeat floor.
+    - [[I70]]: I60 logging is correct in multi-body.
+  - Rejected:
+    - [[I75]]: the overlap variants are now read by I72-G1 on the device.
+    - [[I90]]: smaller per-body boxes lose up to 0.5–0.6 Å under a matched scorer.
+  - Parked on measured ceilings:
+    - [[I68]]: ≤ 2% of L3;
+    - [[I84]]: CTF preparation ≤ 1%;
+    - [[I73]], [[I69]], [[I74]], [[I76]]: no benefit on this fixture.
+- **Waiting for the user:**
+  - [[I81]], [[I83]], [[I87]] need the P100/Haswell cluster: a native profile, or production logs. [[I72]] G2 should be re-evaluated there (FP64-strong).
+  - [[I80]] needs the cluster job files of the expensive beta-gal/ribosome runs: locally, each trajectory has at most one cheap rebound update.
+  - [[I89]] needs a scientific decision. Per-body sampling would keep the head at order 4 (est. −10% of L3), but its effect on quality is unknown.
+- Fixture and baselines: [[I62]], [[EXP-I62-BASELINE-288]], v3 restart [[EXP-I62-RESTART-V3]]; census [[EXP-I63-MB-CENSUS]]. All subtraction work preserves the stock in-place target-body order and `pointer_body_overlap` semantics.
 
 ![[Issues.base]]

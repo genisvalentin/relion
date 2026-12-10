@@ -2,12 +2,16 @@
 
 **Update 2026-12-04 (X10 audit):** the plan to 10× is now [[02-Roadmap#Path to 10× — X10 audit (2026-12-04)]], evidence in [[EXP-X10-PROFILE]]. New or reopened issues: [[H7]] (foundation), [[I49]], [[H8]], [[A9]], [[H9]], [[I38]]. Open question 2 below is answered there (BG loop is round-trip-bound, ≈ 36% of wall is outside the loop).
 
-**Roadmap completion order (user request 2026-12-10: "complete all the issues in the roadmap").** Done that day: I66, I77, I67, I78 and I88 closed (accept); I73, I69, I74 and I76 parked on their stops. Order for the rest:
-1. **In flight:** `opt/int19` qualification (one L3 run, per the budget rule), then close [[I86]]; [[I90]] S0b controls, then decide I90.
-2. **Cheap qualifications:** [[I65]] (FD3 same-call checks on INT19), [[I70]] (I60 window logging in a multi-body run), [[I61]] (oversampling-zero abort).
-3. **Main implementation:** [[I72]] (CUDA other-body producer, priority 1). Then [[I75]] and [[I68]], which depend on where the producer lives; then [[I89]], and [[I90]] S1 if S0b supports it.
-4. **Beta-gal 10× lane:** re-measure the budget on the head, then [[I80]].
-5. **Need the user's cluster (P100/Haswell):** [[I81]], [[I83]], [[I84]], [[I87]].
+**Roadmap completion pass (user request 2026-12-10: "complete all the issues in the roadmap"). Finished 2026-12-10 03:20.**
+- **Accepted (closed):** I66, I77, I67, I78, I88, I86 (slice 6 in `opt/int19`), I72 G1, I91, I61, I65, I70.
+- **Rejected:** I75, I90.
+- **Parked on measured stops:** I73, I69, I74, I76, I84, I68 (≤ 2% of L3), I80 (local), I89 (needs a scientific decision).
+- **Candidate `opt/int20`** @ `51eaff78` (build `builds/INT20`, worktree `src/wt/INT20`): L3-MBRIB v3 763.8 s, 2.25×, gates pass ([[EXP-INT20-MB]]).
+- **Open only on user input:**
+  - [[I81]], [[I83]], [[I87]] need the P100/Haswell cluster. Re-evaluate [[I72]] G2 there.
+  - [[I80]] needs the cluster job files.
+  - [[I89]] needs the per-body sampling decision.
+- **Beta-gal 10× lane:** 9.36×, 4.1 s to go. No open local issue; the next step is the budget re-measurement on the head (roadmap "Now").
 
 **Start here:** baseline, decision rules and gates live in [[00-Index]] (the project index; there is no `01-Index`), [[POL-GATES]], [[POL-INTEGRATION]], [[05-Test-Environment]]. This note holds only what is hard to recover from the vault.
 

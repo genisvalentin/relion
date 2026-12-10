@@ -22,7 +22,7 @@ v10 passed strict final-map transfer on [[EXP-H7-INT13-TRPV5|TRPV5-50K]] and [[E
 
 ## Multi-body ribosome refinement
 
-Freeze a split-half ribosome fixture with real body overlap, then measure the v11 critical path. Qualify shared scoring kernels in parallel once the fixture exists; use the census to decide between ordered CUDA subtraction, exact reuse, and setup/transfer reductions. Preserve per-body masked FSC and the existing body-update order. Track this separately from the beta-gal 10× goal; see [[04-Backlog#Multi-body ribosome refinement]].
+Freeze a split-half ribosome fixture with real body overlap, then measure the v11 critical path. Qualify shared scoring kernels in parallel once the fixture exists; use the census to decide between ordered CUDA subtraction, exact reuse, and setup/transfer reductions. Preserve per-body masked FSC and the existing body-update order. Track this separately from the beta-gal 10× goal; see [[04-Backlog#Multi-body ribosome refinement]]. **Status (2026-12-10):** `opt/int20` runs L3-MBRIB v3 in 763.8 s against 1,715.2 s for native (2.25×), passing every per-body gate ([[EXP-INT20-MB]]). Every multi-body issue that can be decided locally is closed. The remaining items need the user's P100 cluster or a scientific decision ([[04-Backlog#Multi-body ribosome refinement]]).
 
 ## Tracking and review
 

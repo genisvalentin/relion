@@ -11,7 +11,9 @@
   - [[I81]], [[I83]], [[I87]] need the P100/Haswell cluster. Re-evaluate [[I72]] G2 there.
   - [[I80]] needs the cluster job files.
   - [[I89]] needs the per-body sampling decision.
-- **Beta-gal 10× lane: met on the candidate (2026-12-10, afternoon).** [[I92]] and [[I93]] closed (accept). **`opt/int22` @ `b1607906`** (build `builds/I93e`, worktree `src/wt/I93`) = `opt/int21` @ `2b4b8126` (= `opt/int20` + v13) + I93 S1/S2/S4/V1. FIX-BG-L3 59.5 s twice, **10.10×**, strict FSC; same session −2.8% vs `opt/int21`, −4.6% vs v13. L3-MBRIB v3 776.5 s, per-body gates pass ([[EXP-I93-QUAL]]). It is based on v13, not on the CPU-polishing release v14 (`40481766`); merging v14 is part of the release step.
+- **Beta-gal 10× lane: met on the candidate (2026-12-10, afternoon).** [[I92]] and [[I93]] closed (accept). **`opt/int22` @ `b1607906`** (build `builds/I93e`, worktree `src/wt/I93`) = `opt/int21` @ `2b4b8126` (= `opt/int20` + v13) + I93 S1/S2/S4/V1. FIX-BG-L3 59.5 s twice, **10.10×**, strict FSC; same session −2.8% vs `opt/int21`, −4.6% vs v13. L3-MBRIB v3 776.5 s, per-body gates pass ([[EXP-I93-QUAL]]).
+  - **Superseded the same evening by `opt/int23` @ `ad90b6dc`** (build `builds/I93g`; branch `wp/I93` HEAD `96b98b54` has the same tree): `opt/int22` + P1-coarse/P1-wavg active-pixel lists (with the list-publication fix) + V1b. FIX-BG-L3 57.8 / 57.6 s, **10.42×**, strict FSC; same-session native (upstream master, RELION 5.1.1) 606.2 s ([[EXP-I93-EXT]]). Opt-outs: `RELION_I93_D2CACT=0`, `RELION_I93_WAVGACT=0`, `RELION_I93_FAUXPACK=0`.
+  - Both candidates are based on v13, not on the CPU-polishing release v14 (`40481766`); merging v14 is part of the release step.
 
 **Start here:** baseline, decision rules and gates live in [[00-Index]] (the project index; there is no `01-Index`), [[POL-GATES]], [[POL-INTEGRATION]], [[05-Test-Environment]]. This note holds only what is hard to recover from the vault.
 

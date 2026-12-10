@@ -4,13 +4,13 @@
 
 Bring end-to-end wall time on [[FIX-BG-L3]] (beta-galactosidase) from the pinned **601.0 s baseline to 60.1 s or less**. Keep the same fixture and postprocessing. Neither corrected masked FSC crossing (0.143 or 0.5) may be more than 0.10 Å coarser than the reference, and stage-level correctness gates still apply ([[POL-GATES]]).
 
-**Current position: 10.10× — target met on the candidate (2026-12-10).** `opt/int22` @ `b1607906` (build `builds/I93e`) ran [[FIX-BG-L3]] in 59.5 s twice at n3/j8, strict FSC PASS against the pinned baseline and same-session v13 ([[EXP-I93-QUAL]]). The same-session code-only deltas are −2.8% against `opt/int21` and −4.6% against v13; cross-session drift (v11: 66.0–66.5 s on 12-07, 62.2–62.6 s on 12-10) is why those deltas, not the ratio alone, carry the attribution ([[I92]], [[I93]]). Previous ledger: [[06-Releases#v10 — relion-opt-v10|v10]] 64.2 s, 9.36×.
+**Current position: 10.42× — target met on the candidate (2026-12-10, evening).** `opt/int23` @ `ad90b6dc` (build `builds/I93g`) ran [[FIX-BG-L3]] in 57.8 and 57.6 s at n3/j8, with strict FSC PASS against the pinned baseline and a same-session native run of upstream master (RELION 5.1.1, 606.2 s, 10.5×) ([[EXP-I93-EXT]]). The same session measured −2.4% against `opt/int22`. Previous candidate: `opt/int22` @ `b1607906`, 59.5 s twice, 10.10× ([[EXP-I93-QUAL]]). The same-session code-only deltas are −2.8% against `opt/int21` and −4.6% against v13; cross-session drift (v11: 66.0–66.5 s on 12-07, 62.2–62.6 s on 12-10) is why those deltas, not the ratio alone, carry the attribution ([[I92]], [[I93]]). Previous ledger: [[06-Releases#v10 — relion-opt-v10|v10]] 64.2 s, 9.36×.
 
 Count gains from code changes. Higher `--j` counts where the code unlocked it; other flag changes count only if justified and adopted as defaults. MPS, a different rank layout, or more hardware do not count.
 
 ## Now — release decision for the 10× candidate
 
-`opt/int22` meets the goal on the candidate. Next: the user's release decision ([[06-Releases]]), the transfer checks the release needs, and the P100/Haswell test package built from the same tree ([[I81]]). [[H7|Particle-pipeline work]], [[I49|M-step work]], [[I92]] and [[I93]] are closed for the changes that landed.
+`opt/int23` meets the goal on the candidate (`opt/int22` is the previous qualified candidate). Next: the user's release decision ([[06-Releases]]), the transfer checks the release needs, and the P100/Haswell test package built from the same tree ([[I81]]). [[H7|Particle-pipeline work]], [[I49|M-step work]], [[I92]] and [[I93]] are closed for the changes that landed.
 
 ## Next — close the remaining gap
 

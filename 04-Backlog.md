@@ -19,6 +19,12 @@ For iteration reduction, start with [[D0]] and see [[02-Roadmap#Next research �
 
 - [[I93]] — closed (accept): exact start-up and transfer savings, merged default-on in **`opt/int22`** @ `b1607906`: S1 overlaps rank 1's initial low-pass with the noise estimate, S2 reads only each follower's half on 8 threads, S4 removes a `sleep(1)` from the MPI host listing (every MPI program), V1 packs Fourier-volume transfers. FIX-BG-L3 59.5 s twice (**10.10×** vs pinned 601.0 s; −2.8% vs `opt/int21`, −4.6% vs v13 in the same session) with strict FSC; L3-MBRIB transfer passes ([[EXP-I93-QUAL]]). P1-BP8 and the P2 hybrid column were parked on measurement; S3 failed its gate ([[EXP-I93-SLICES]]).
 
+  **Extension → `opt/int23` @ `ad90b6dc`** ([[EXP-I93-EXT]]):
+  - active-pixel lists for the tiled coarse diff2 and the wavg (kernel time −22% / −18%), plus their thread-publication fix;
+  - a packed projector-map download.
+
+  FIX-BG-L3 57.8 / 57.6 s, **10.42×**; same session −2.4% against `opt/int22`. S5 (power-spectrum skip) was parked: it does not engage on beta-gal.
+
 ### CPU Bayesian polishing
 
 Separate from the CUDA speedup ledger: [[POL-M01]] (streamed-frame extraction), [[POL-M02]] (STAR/PDF finalization), [[POL-M03]] (native TIFF decoding) and [[POL-M04]] (reference FFTs and resume). [[POL-M05]] tracks the per-rank memory budget and the reported v14 run at four ranks/node; [[POL-M06]] records the overlap test and when to reconsider physical tiling. [[POL-M07]] tracks deduplicating and parallelizing FCC/B/k-factor fitting; [[POL-M08]] tracks inherited streamed-frame indexing when `--first_frame > 1`. See [[FIX-POL-CPU-922371]] for the local fixture and test entry points. The running cluster job has not been changed.

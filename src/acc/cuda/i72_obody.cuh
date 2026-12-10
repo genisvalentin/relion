@@ -263,58 +263,106 @@ static __global__ void dev_ctf_window_up(double *__restrict__ F, const double *_
 	}
 }
 
-// softMaskOutsideMap background: one block, fixed per-thread stride and tree order (deterministic)
-static __global__ void dev_mask_sum(const double *__restrict__ img, int N, double radius, double width, double *__restrict__ bg)
+// Soft-mask geometry for the device tail, per worker thread and (size, radius, width): the pixels with r >= radius in
+// raster order, their weights (1 beyond radius + width, else the stock raised cosine, computed on the host with the
+// stock expressions) and the stock weight sum in raster order. Replaces the per-call sqrt/cos of dev_mask_sum/apply,
+// whose former single-block double reduction (dev_mask_sum) cost about 1.5 ms per call on a GPU with 1/64-rate FP64 (r3: the device tail
+// was slower than the host tail at U1 and U7).
+struct MaskTab
 {
-	__shared__ double s1[256], s2[256];
-	double a = 0., b = 0.;
+	int N = 0, n = 0;
+	double radius = -1., width = -1., sum_rc = 0.;
+	int *idx = NULL;
+	double *rc = NULL, *part = NULL;
+};
+static const int MASK_NB = 64;   // blocks of the partial reduction (fixed: the summation order must not vary)
+inline MaskTab *maskTab(int N, double radius, double width)
+{
+	thread_local MaskTab t[4];
+	thread_local int next = 0;
+	for (MaskTab &q : t)
+		if (q.N == N && q.radius == radius && q.width == width)
+			return &q;
+	MaskTab &q = t[next];
+	next = (next + 1) % 4;
+	if (q.idx) { cudaFree(q.idx); cudaFree(q.rc); cudaFree(q.part); q.idx = NULL; q.rc = q.part = NULL; }
+	std::vector<int> idx;
+	std::vector<double> rc;
+	double sum = 0.;
 	const double radius_p = radius + width;
 	const int h = N / 2;
-	for (int p = threadIdx.x; p < N * N; p += blockDim.x)
+	for (int p = 0; p < N * N; p++)
 	{
 		const int li = p / N - h, lj = p % N - h;
-		const double r = sqrt((double)(li * li + lj * lj));
+		const double r = std::sqrt((double)(li * li + lj * lj));
 		if (r < radius)
 			continue;
-		if (r > radius_p) { a += 1.; b += img[p]; }
-		else
-		{
-			const double rc = 0.5 + 0.5 * cos(I72_PI * (radius_p - r) / width);
-			a += rc;
-			b += rc * img[p];
-		}
+		double w = 1.;
+		if (!(r > radius_p))
+			w = 0.5 + 0.5 * std::cos(I72_PI * (radius_p - r) / width);
+		sum += w;
+		idx.push_back(p);
+		rc.push_back(w);
 	}
-	s1[threadIdx.x] = a;
-	s2[threadIdx.x] = b;
+	q.n = (int)idx.size();
+	q.sum_rc = sum;
+	if (q.n > 0)
+	{
+		if (cudaMalloc(&q.idx, q.n * sizeof(int)) != cudaSuccess || cudaMalloc(&q.rc, q.n * sizeof(double)) != cudaSuccess ||
+		    cudaMalloc(&q.part, MASK_NB * sizeof(double)) != cudaSuccess)
+			return NULL;
+		cudaMemcpy(q.idx, idx.data(), q.n * sizeof(int), cudaMemcpyHostToDevice);
+		cudaMemcpy(q.rc, rc.data(), q.n * sizeof(double), cudaMemcpyHostToDevice);
+	}
+	q.N = N; q.radius = radius; q.width = width;
+	return &q;
+}
+
+// background sum: fixed grid (MASK_NB x 256), fixed per-thread stride and tree order, then one block over the partials
+static __global__ void dev_mask_partial(const double *__restrict__ img, const int *__restrict__ idx, const double *__restrict__ rc,
+                                        int n, double *__restrict__ part)
+{
+	__shared__ double s[256];
+	double b = 0.;
+	for (int e = blockIdx.x * blockDim.x + threadIdx.x; e < n; e += gridDim.x * blockDim.x)
+		b = __dadd_rn(b, __dmul_rn(rc[e], img[idx[e]]));
+	s[threadIdx.x] = b;
 	__syncthreads();
 	for (int w = blockDim.x / 2; w > 0; w >>= 1)
 	{
-		if (threadIdx.x < w) { s1[threadIdx.x] += s1[threadIdx.x + w]; s2[threadIdx.x] += s2[threadIdx.x + w]; }
+		if (threadIdx.x < w)
+			s[threadIdx.x] = __dadd_rn(s[threadIdx.x], s[threadIdx.x + w]);
 		__syncthreads();
 	}
 	if (threadIdx.x == 0)
-		bg[0] = s2[0] / s1[0];
+		part[blockIdx.x] = s[0];
 }
 
-static __global__ void dev_mask_apply(double *__restrict__ img, int N, double radius, double width, const double *__restrict__ bg)
+static __global__ void dev_mask_final(const double *__restrict__ part, double sum_rc, double *__restrict__ bg)
 {
-	const int p = blockIdx.x * blockDim.x + threadIdx.x;
-	if (p >= N * N)
-		return;
-	const int h = N / 2;
-	const int li = p / N - h, lj = p % N - h;
-	const double r = sqrt((double)(li * li + lj * lj));
-	if (r < radius)
-		return;
-	const double radius_p = radius + width;
-	const double s = bg[0];
-	if (r > radius_p)
-		img[p] = s;
-	else
+	__shared__ double s[MASK_NB];
+	s[threadIdx.x] = part[threadIdx.x];
+	__syncthreads();
+	for (int w = MASK_NB / 2; w > 0; w >>= 1)
 	{
-		const double rc = 0.5 + 0.5 * cos(I72_PI * (radius_p - r) / width);
-		img[p] = (1 - rc) * img[p] + rc * s;
+		if (threadIdx.x < w)
+			s[threadIdx.x] = __dadd_rn(s[threadIdx.x], s[threadIdx.x + w]);
+		__syncthreads();
 	}
+	if (threadIdx.x == 0)
+		bg[0] = s[0] / sum_rc;
+}
+
+// stock blend (1 - rc) * v + rc * bg without contraction; rc = 1 gives bg exactly
+static __global__ void dev_mask_apply_tab(double *__restrict__ img, const int *__restrict__ idx, const double *__restrict__ rc,
+                                          int n, const double *__restrict__ bg)
+{
+	const int e = blockIdx.x * blockDim.x + threadIdx.x;
+	if (e >= n)
+		return;
+	const double w = rc[e];
+	const int p = idx[e];
+	img[p] = __dadd_rn(__dmul_rn(__dsub_rn(1., w), img[p]), __dmul_rn(w, bg[0]));
 }
 
 static __device__ __forceinline__ void dev_shift(double &vr, double &vi, int x, int y, double xs, double ys)

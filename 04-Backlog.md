@@ -21,7 +21,7 @@ For iteration reduction, start with [[D0]] and see [[02-Roadmap#Next research â€
 
 ### CPU Bayesian polishing
 
-Separate from the CUDA speedup ledger: [[POL-M01]] (streamed-frame extraction), [[POL-M02]] (STAR/PDF finalization), [[POL-M03]] (native TIFF decoding) and [[POL-M04]] (reference FFTs and resume). [[POL-M05]] tracks the per-rank memory budget for the 64 GB dual-socket nodes; [[POL-M06]] records the overlap test and when to reconsider physical tiling. See [[FIX-POL-CPU-922371]] for the local fixture and test entry points. The running cluster job has not been changed.
+Separate from the CUDA speedup ledger: [[POL-M01]] (streamed-frame extraction), [[POL-M02]] (STAR/PDF finalization), [[POL-M03]] (native TIFF decoding) and [[POL-M04]] (reference FFTs and resume). [[POL-M05]] tracks the per-rank memory budget and the reported v14 run at four ranks/node; [[POL-M06]] records the overlap test and when to reconsider physical tiling. [[POL-M07]] tracks deduplicating and parallelizing FCC/B/k-factor fitting; [[POL-M08]] tracks inherited streamed-frame indexing when `--first_frame > 1`. See [[FIX-POL-CPU-922371]] for the local fixture and test entry points. The running cluster job has not been changed.
 
 ### Haswell/P100: unchanged iteration time despite lower GEMM utilization
 

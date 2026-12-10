@@ -118,7 +118,7 @@ It prints `RELION version: 5.1.1`, as does the 601 s pinned baseline (`5.1.1-com
 | TRPV5-50K | `opt/int12` transfer run (3.6292 / 4.2084) | 3.6369 / 4.2130 | +0.008 / +0.005 | strict PASS | 1,586.4 s |
 | RIB-30K | native `baseline-30k-r1` (3.7799 / 4.8118) | 3.7780 / 4.7969 | −0.002 / −0.015 | strict PASS | 1,666.2 s |
 
-**TRPV5 and RIB walls: no claim.** They are slower than the `opt/int13` record (1,275.7 / 1,339.0 s), but:
+**TRPV5 and RIB walls: no claim.** They are slower than the `opt/int13` record (1,275.7 / 1,339.0 s). [[EXP-I93-MEM]] later confirmed by measurement that host memory pressure caused this, not code: sustained page-cache pressure alone reproduces the +13 s per iteration, and under the same pressure `opt/int23` is faster than `opt/int13`. The evidence at the time:
 - Both recipes read particles from disk every iteration (no preread). This time the host held only part of each stack in page cache: TRPV5 8.8 of 13 GB resident against 13.0 GB in the record; RIB 8.0 against 9.8 GB.
 - The container's cgroup limit is 24 GB, and the host had 15.4 GB of cache in total. The memory pressure came from outside the container.
 - GPU utilisation fell to 57% / 38% (75% / 49% in the record), and every TRPV5 iteration took a near-constant 13–17 s longer. That points to I/O waits, not slower kernels.

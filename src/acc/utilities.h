@@ -9,6 +9,7 @@
 #include "src/acc/cuda/cuda_kernels/wavg.cuh"
 #include "src/acc/cuda/cuda_kernels/diff2.cuh"
 #include "src/acc/cuda/cuda_fft.h"
+#include "src/acc/cuda/i93_act.cuh"
 using deviceStream_t = cudaStream_t;
 #elif _HIP_ENABLED
 #include "src/acc/hip/hip_kernels/helper.h"
@@ -1037,7 +1038,9 @@ void kernel_wavg(
 		XFLOAT weight_norm,
 		XFLOAT significant_weight,
 		XFLOAT part_scale,
-		deviceStream_t stream)
+		deviceStream_t stream,
+		const unsigned *act = nullptr,   // CUDA tiled kernels, I93-P1: n_act consumed pixels (i93act::wavgList)
+		unsigned n_act = 0)
 {
 #ifdef _CUDA_ENABLED
 	if (!DATA3D && !accUseOrigWavgKernel() &&
@@ -1046,7 +1049,43 @@ void kernel_wavg(
 		// K2: pixel-tiled variant (see cuda_kernel_wavg_tiled)
 		if (orientation_num == 0)
 			return;
-		dim3 grid((image_size + WAVG_TILED_BLOCK_SIZE - 1) / WAVG_TILED_BLOCK_SIZE, orientation_num);
+		if (act != nullptr && (n_act == 0 || n_act >= image_size))
+			act = nullptr;
+		// I93-P1 check mode (RELION_I93_WAVGACT=2): full grid on copies of the outputs, then the list, then compare
+		static thread_local bool i93_in_check = false;
+		if (act != nullptr && i93act::wavgMode() == 2 && !i93_in_check)
+		{
+			const size_t P = image_size;
+			XFLOAT *buf = nullptr;
+			if (cudaMalloc((void **)&buf, 9 * P * sizeof(XFLOAT)) == cudaSuccess)
+			{
+				XFLOAT *outs[3] = { g_wdiff2s_parts, g_wdiff2s_AA, g_wdiff2s_XA };
+				for (int k = 0; k < 3; k++)
+				{
+					cudaMemcpyAsync(buf + k * P, outs[k], P * sizeof(XFLOAT), cudaMemcpyDeviceToDevice, stream);
+					cudaMemcpyAsync(buf + (3 + k) * P, outs[k], P * sizeof(XFLOAT), cudaMemcpyDeviceToDevice, stream);
+				}
+				i93_in_check = true;
+				kernel_wavg<REFCTF, REF3D, DATA3D, block_sz>(g_eulers, projector, image_size, orientation_num, g_img_real,
+						g_img_imag, g_trans_x, g_trans_y, g_trans_z, g_weights, g_ctfs, buf + 3 * P, buf + 4 * P, buf + 5 * P,
+						translation_num, weight_norm, significant_weight, part_scale, stream, nullptr, 0);
+				kernel_wavg<REFCTF, REF3D, DATA3D, block_sz>(g_eulers, projector, image_size, orientation_num, g_img_real,
+						g_img_imag, g_trans_x, g_trans_y, g_trans_z, g_weights, g_ctfs, g_wdiff2s_parts, g_wdiff2s_AA,
+						g_wdiff2s_XA, translation_num, weight_norm, significant_weight, part_scale, stream, act, n_act);
+				i93_in_check = false;
+				for (int k = 0; k < 3; k++)
+					cudaMemcpyAsync(buf + (6 + k) * P, outs[k], P * sizeof(XFLOAT), cudaMemcpyDeviceToDevice, stream);
+				i93act::List l;
+				l.d = act;
+				l.n = (int)n_act;
+				i93act::compareWavg(buf + 3 * P, buf + 6 * P, buf, P, l, stream);
+				cudaFree(buf);
+				return;
+			}
+			cudaGetLastError();
+		}
+		const unsigned n_slots = act ? n_act : (unsigned)image_size;
+		dim3 grid((n_slots + WAVG_TILED_BLOCK_SIZE - 1) / WAVG_TILED_BLOCK_SIZE, orientation_num);
 		// I86-S2: translated-image table of this image, built by storeWeightedSums (cuda_kernels/i86_shift_table.cuh)
 		const i86tab::Ctx &tc = i86tab::ctx();
 		// (i86tab::wavgTabFits: the table variant needs 4 * T XFLOATs of dynamic shared memory; the stock kernel 3 * T)
@@ -1071,7 +1110,7 @@ void kernel_wavg(
 				cuda_kernel_wavg_tiled_grp<REFCTF,REF3D,WAVG_TILED_BLOCK_SIZE,WGV,TABV><<<ggrid,WAVG_TILED_BLOCK_SIZE,gsm,stream>>>( \
 					g_eulers, projector, image_size, g_img_real, g_img_imag, g_trans_x, g_trans_y, g_weights, g_ctfs, \
 					g_wdiff2s_parts, g_wdiff2s_AA, g_wdiff2s_XA, translation_num, orientation_num, weight_norm, \
-					significant_weight, part_scale, tc.wavg, CHK)
+					significant_weight, part_scale, tc.wavg, CHK, act, n_slots)
 				if (tabchk)
 				{
 					if (wg == 8)      I86WG_LAUNCH(8, 2, tc.chk);
@@ -1091,12 +1130,12 @@ void kernel_wavg(
 				cuda_kernel_wavg_tiled<REFCTF,REF3D,WAVG_TILED_BLOCK_SIZE,2><<<grid,WAVG_TILED_BLOCK_SIZE,4*translation_num*sizeof(XFLOAT),stream>>>(
 					g_eulers, projector, image_size, g_img_real, g_img_imag, g_trans_x, g_trans_y, g_weights, g_ctfs,
 					g_wdiff2s_parts, g_wdiff2s_AA, g_wdiff2s_XA, translation_num, weight_norm, significant_weight, part_scale,
-					tc.wavg, tc.chk);
+					tc.wavg, tc.chk, act, n_slots);
 			else
 				cuda_kernel_wavg_tiled<REFCTF,REF3D,WAVG_TILED_BLOCK_SIZE,1><<<grid,WAVG_TILED_BLOCK_SIZE,4*translation_num*sizeof(XFLOAT),stream>>>(
 					g_eulers, projector, image_size, g_img_real, g_img_imag, g_trans_x, g_trans_y, g_weights, g_ctfs,
 					g_wdiff2s_parts, g_wdiff2s_AA, g_wdiff2s_XA, translation_num, weight_norm, significant_weight, part_scale,
-					tc.wavg, nullptr);
+					tc.wavg, nullptr, act, n_slots);
 			return;
 		}
 		cuda_kernel_wavg_tiled<REFCTF,REF3D,WAVG_TILED_BLOCK_SIZE><<<grid,WAVG_TILED_BLOCK_SIZE,3*translation_num*sizeof(XFLOAT),stream>>>(
@@ -1115,7 +1154,8 @@ void kernel_wavg(
 			translation_num,
 			weight_norm,
 			significant_weight,
-			part_scale);
+			part_scale,
+			nullptr, nullptr, act, n_slots);
 		return;
 	}
 //We only want as many blocks as there are chunks of orientations to be treated

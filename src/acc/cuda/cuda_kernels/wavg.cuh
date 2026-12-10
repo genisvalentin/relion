@@ -190,7 +190,9 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_wavg_tiled(
 		XFLOAT significant_weight,
 		XFLOAT part_scale,
 		const float2 * __restrict__ g_tab = nullptr,
-		unsigned long long *g_chk = nullptr)
+		unsigned long long *g_chk = nullptr,
+		const unsigned * __restrict__ g_act = nullptr,   // I93-P1: n_slots consumed pixels (i93act::wavgList), nullptr = all
+		unsigned n_slots = 0)
 {
 	extern __shared__ XFLOAT wavg_tiled_smem[];
 	XFLOAT *s_w  = wavg_tiled_smem;
@@ -244,9 +246,10 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_wavg_tiled(
 	if (nsig == 0)
 		return; // the original adds exact zeros for such orientations
 
-	const unsigned pixel = blockIdx.x * block_sz + tid;
-	if (pixel >= image_size)
+	const unsigned slot = blockIdx.x * block_sz + tid;
+	if (slot >= (g_act != nullptr ? n_slots : image_size))
 		return;
+	const unsigned pixel = (g_act != nullptr) ? g_act[slot] : slot;
 
 	int x = pixel % projector.imgX;
 	int y = pixel / projector.imgX;
@@ -361,7 +364,9 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_wavg_tiled_grp(
 		XFLOAT significant_weight,
 		XFLOAT part_scale,
 		const float2 * __restrict__ g_tab,
-		unsigned long long *g_chk = nullptr)
+		unsigned long long *g_chk = nullptr,
+		const unsigned * __restrict__ g_act = nullptr,   // I93-P1 (see cuda_kernel_wavg_tiled)
+		unsigned n_slots = 0)
 {
 	static_assert(WG >= 2 && WG <= 32 && (TAB == 1 || TAB == 2), "cuda_kernel_wavg_tiled_grp: 2 <= WG <= 32, TAB 1 or 2");
 	extern __shared__ XFLOAT wavg_grp_smem[];
@@ -437,9 +442,10 @@ __global__ void __launch_bounds__(block_sz) cuda_kernel_wavg_tiled_grp(
 		return; // the original adds exact zeros for such orientations
 	const unsigned any = s_any;   // bit g: orientation o0 + g has a significant translation
 
-	const unsigned pixel = blockIdx.x * block_sz + tid;
-	if (pixel >= image_size)
+	const unsigned slot = blockIdx.x * block_sz + tid;
+	if (slot >= (g_act != nullptr ? n_slots : image_size))
 		return;
+	const unsigned pixel = (g_act != nullptr) ? g_act[slot] : slot;
 
 	int x = pixel % projector.imgX;
 	int y = pixel / projector.imgX;

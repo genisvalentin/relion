@@ -108,7 +108,8 @@ void runWavgKernel(
 		bool refs_are_ctf_corrected,
 		bool ctf_premultiplied,
 		bool data_is_3D,
-		deviceStream_t stream);
+		deviceStream_t stream,
+		const unsigned *act_list = nullptr, unsigned act_n = 0);  // CUDA, I93-P1: consumed pixels (i93act::wavgList)
 
 void runBackProjectKernel(
 		AccBackprojector &BP,
@@ -266,7 +267,8 @@ void runDiff2KernelCoarse(
 		deviceStream_t stream,
 		bool do_CC,
 		bool data_is_3D,
-		XFLOAT *d2c_scratch = nullptr);  // CUDA: scratch for the tiled coarse kernel (d2c_tiled::scratchFloats), nullptr = original kernel
+		XFLOAT *d2c_scratch = nullptr,   // CUDA: scratch for the tiled coarse kernel (d2c_tiled::scratchFloats), nullptr = original kernel
+		const unsigned *act_list = nullptr, int act_n = 0);  // CUDA, I93-P1: active pixels of the pass (i93act::coarseList)
 
 void runDiff2KernelFine(
 		AccProjectorKernel &projector,

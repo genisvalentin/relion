@@ -75,7 +75,8 @@ __global__ void __launch_bounds__(128) prep_kernel(
 		XFLOAT *__restrict__ fp,
 		XFLOAT *__restrict__ Bt,
 		float2 *__restrict__ pxy,
-		int T, int P, int imgX, int imgY, int maxR)
+		int T, int P, int imgX, int imgY, int maxR,
+		const unsigned *__restrict__ act)   // I93-P1: P active pixels act[0..P) (packed outputs), or nullptr = all
 {
 	int p = blockIdx.x * blockDim.x + threadIdx.x;
 	bool valid = p < P;
@@ -83,14 +84,15 @@ __global__ void __launch_bounds__(128) prep_kernel(
 	XFLOAT re = 0.f, im = 0.f, c2 = 0.f, f = 0.f;
 	if (valid)
 	{
-		x = p % imgX;
-		y = p / imgX;
+		const int ps = act ? (int)act[p] : p;   // source pixel; outputs stay at slot p
+		x = ps % imgX;
+		y = ps / imgX;
 		if (y > maxR)
 			y -= imgY;
-		re = g_real[p];
-		im = g_imag[p];
-		c2 = g_corr[p] / 2;
-		f = EXPANDED ? g_corr[p] : sqrtf(c2);
+		re = g_real[ps];
+		im = g_imag[ps];
+		c2 = g_corr[ps] / 2;
+		f = EXPANDED ? g_corr[ps] : sqrtf(c2);
 		fp[p] = EXPANDED ? c2 : f;
 		pxy[p] = make_float2((XFLOAT)x, (XFLOAT)y);
 	}
@@ -797,7 +799,8 @@ void launchAll(int cfg, const XFLOAT *eulers, const float2 *img_t, const XFLOAT 
 
 inline void prepare(XFLOAT *scratch, const XFLOAT *trans_x, const XFLOAT *trans_y,
 		const XFLOAT *g_real, const XFLOAT *g_imag, const XFLOAT *g_corr,
-		int T, int P, const AccProjectorKernel &projector, cudaStream_t stream, bool expanded)
+		int T, int P, const AccProjectorKernel &projector, cudaStream_t stream, bool expanded,
+		const unsigned *act = nullptr)   // I93-P1: P = number of active pixels when act != nullptr
 {
 	float2 *img_t = reinterpret_cast<float2 *>(scratch);
 	float2 *pxy = reinterpret_cast<float2 *>(scratch + 2 * (size_t)T * P);
@@ -808,11 +811,11 @@ inline void prepare(XFLOAT *scratch, const XFLOAT *trans_x, const XFLOAT *trans_
 	{
 		cudaMemsetAsync(Bt, 0, sizeof(XFLOAT) * T, stream);
 		prep_kernel<true><<<blocks, 128, 0, stream>>>(trans_x, trans_y, g_real, g_imag, g_corr, img_t, fp, Bt, pxy,
-				T, P, projector.imgX, projector.imgY, projector.maxR);
+				T, P, projector.imgX, projector.imgY, projector.maxR, act);
 	}
 	else
 		prep_kernel<false><<<blocks, 128, 0, stream>>>(trans_x, trans_y, g_real, g_imag, g_corr, img_t, fp, Bt, pxy,
-				T, P, projector.imgX, projector.imgY, projector.maxR);
+				T, P, projector.imgX, projector.imgY, projector.maxR, act);
 }
 
 /* Returns true if the tiled kernel handled the call. */
@@ -821,11 +824,14 @@ inline bool run(XFLOAT *scratch, AccProjectorKernel &projector,
 		const XFLOAT *corr_img, const XFLOAT *Fimg_real, const XFLOAT *Fimg_imag,
 		const XFLOAT *eulers, XFLOAT *diff2s,
 		unsigned long orientation_num, unsigned long translation_num, unsigned long image_size,
-		cudaStream_t stream)
+		cudaStream_t stream, const unsigned *act = nullptr, int act_n = 0)
 {
 	int mode = impl();
 	if (mode <= 0 || scratch == nullptr || orientation_num == 0)
 		return false;
+	// I93-P1: only the v3 kernels read pixel coordinates from pxy (the v1/v2 configurations 0-23 derive them from p)
+	if (act != nullptr && (act_n <= 0 || (unsigned long)act_n >= image_size || (forcedCfg() >= 0 && forcedCfg() < 50)))
+		act = nullptr;
 	if (envInt("RELION_D2C_VERBOSE", 0))
 	{
 		static std::mutex m; static int nprint = 0;
@@ -836,8 +842,8 @@ inline bool run(XFLOAT *scratch, AccProjectorKernel &projector,
 				projector.mdlX, projector.mdlXY, projector.mdlZ, projector.mdlInitY, projector.mdlInitZ, (double)projector.padding_factor);
 	}
 	bool expanded = (mode == 2);
-	int O = (int)orientation_num, T = (int)translation_num, P = (int)image_size;
-	prepare(scratch, trans_x, trans_y, Fimg_real, Fimg_imag, corr_img, T, P, projector, stream, expanded);
+	int O = (int)orientation_num, T = (int)translation_num, P = act ? act_n : (int)image_size;
+	prepare(scratch, trans_x, trans_y, Fimg_real, Fimg_imag, corr_img, T, P, projector, stream, expanded, act);
 	const float2 *img_t = reinterpret_cast<const float2 *>(scratch);
 	const float2 *pxy = reinterpret_cast<const float2 *>(scratch + 2 * (size_t)T * P);
 	const XFLOAT *fp = scratch + 2 * (size_t)T * P + 2 * (size_t)P;

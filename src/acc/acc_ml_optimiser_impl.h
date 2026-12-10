@@ -5,6 +5,7 @@
 #include "src/acc/cuda/h14_cache.h"
 #include "src/acc/cuda/h14_wdiff.cuh"
 #include "src/acc/cuda/i72_obody.cuh"
+#include "src/acc/cuda/i93_act.cuh"
 #endif
 #include "src/acc/acc_stage_timer.h"
 #include "src/acc/acc_ctf_cache_job.h"
@@ -2026,6 +2027,22 @@ void getAllSquaredDifferencesCoarse(
 		devAcc->waitAll();
     #endif
 
+		// I93-P1: active pixels of this pass (Minvsigma2 != 0) for the tiled coarse kernel; nullptr = stock pixel grid
+		const unsigned *d2c_act = nullptr;
+		int d2c_act_n = 0;
+#ifdef _CUDA_ENABLED
+		if (d2c_scratch_ptr != nullptr)
+		{
+			const i93act::List *al = i93act::coarseList(op.local_Minvsigma2.data, (size_t) image_size,
+					(size_t) op.local_Minvsigma2.xdim);
+			if (al != nullptr)
+			{
+				d2c_act = al->d;
+				d2c_act_n = al->n;
+			}
+		}
+#endif
+
 		for (unsigned long iclass = sp.iclass_min, allWeights_pos=0; iclass <= sp.iclass_max; iclass++)
 		{
 			int iproj;
@@ -2058,7 +2075,8 @@ void getAllSquaredDifferencesCoarse(
 						accMLO->classStreams[iclass],
 						do_CC,
 						accMLO->dataIs3D,
-						d2c_scratch_ptr ? d2c_scratch_ptr + d2c_per_class * (size_t)(iclass - sp.iclass_min) : nullptr);
+						d2c_scratch_ptr ? d2c_scratch_ptr + d2c_per_class * (size_t)(iclass - sp.iclass_min) : nullptr,
+						d2c_act, d2c_act_n);
 #if !defined(_SYCL_ENABLED) || defined(USE_ONEDPL)
 				if (img_id == sp.nr_images - 1)
                     mapAllWeightsToMweights(
@@ -4547,6 +4565,22 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 			devAcc->waitAll();
 		#endif
 
+			// I93-P1: the pixels whose weighted sums storeWeightedSums reads (Mresol_fine > -1), nullptr = all
+			const unsigned *wavg_act = nullptr;
+			unsigned wavg_act_n = 0;
+#ifdef _CUDA_ENABLED
+			if (!accMLO->dataIs3D && (size_t) baseMLO->Mresol_fine[optics_group].nzyxdim == (size_t) image_size)
+			{
+				const i93act::List *al = i93act::wavgList(baseMLO->Mresol_fine[optics_group].data, (size_t) image_size,
+						(size_t) baseMLO->Mresol_fine[optics_group].xdim);
+				if (al != nullptr)
+				{
+					wavg_act = al->d;
+					wavg_act_n = (unsigned) al->n;
+				}
+			}
+#endif
+
 			classPos = 0;
 			for (unsigned long iclass = sp.iclass_min; iclass <= sp.iclass_max; iclass++)
 			{
@@ -4593,7 +4627,8 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 						baseMLO->refs_are_ctf_corrected,
 						ctf_premultiplied,
 						accMLO->dataIs3D,
-						accMLO->classStreams[iclass]);
+						accMLO->classStreams[iclass],
+						wavg_act, wavg_act_n);
 
 				AAXA_pos += image_size;
 				classPos += orientation_num*translation_num;

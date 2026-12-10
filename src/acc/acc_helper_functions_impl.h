@@ -16,6 +16,7 @@
 #include <cstdint>
 #include "src/acc/cuda/architecture_policy.h"
 #include "src/acc/cuda/cuda_kernels/diff2_coarse_tiled.cuh"
+#include "src/acc/cuda/i93_act.cuh"
 	using deviceStream_t = cudaStream_t;
 #elif _HIP_ENABLED
 	using deviceStream_t = hipStream_t;
@@ -418,7 +419,9 @@ void runWavgKernel(
 		bool refs_are_ctf_corrected,
 		bool ctf_premultiplied,
 		bool data_is_3D,
-		deviceStream_t stream)
+		deviceStream_t stream,
+		const unsigned *act_list,
+		unsigned act_n)
 {
 	//cudaFuncSetCacheConfig(cuda_kernel_wavg_fast, cudaFuncCachePreferShared);
 
@@ -444,7 +447,9 @@ void runWavgKernel(
 				(XFLOAT) op.sum_weight,
 				(XFLOAT) op.significant_weight,
 				part_scale,
-				stream
+				stream,
+				act_list,
+				act_n
 				);
 		else if (projector.mdlZ!=0)
 #if defined ALTCPU || defined _SYCL_ENABLED
@@ -470,7 +475,9 @@ void runWavgKernel(
 				(XFLOAT) op.sum_weight,
 				(XFLOAT) op.significant_weight,
 				part_scale,
-				stream
+				stream,
+				act_list,
+				act_n
 				);
 		else
 #if defined ALTCPU || defined _SYCL_ENABLED
@@ -496,7 +503,9 @@ void runWavgKernel(
 				(XFLOAT) op.sum_weight,
 				(XFLOAT) op.significant_weight,
 				part_scale,
-				stream
+				stream,
+				act_list,
+				act_n
 				);
 	}
 	else
@@ -521,7 +530,9 @@ void runWavgKernel(
 				(XFLOAT) op.sum_weight,
 				(XFLOAT) op.significant_weight,
 				part_scale,
-				stream
+				stream,
+				act_list,
+				act_n
 				);
 		else if (projector.mdlZ!=0)
 #if defined ALTCPU || defined _SYCL_ENABLED
@@ -547,7 +558,9 @@ void runWavgKernel(
 				(XFLOAT) op.sum_weight,
 				(XFLOAT) op.significant_weight,
 				part_scale,
-				stream
+				stream,
+				act_list,
+				act_n
 				);
 		else
 #if defined ALTCPU || defined _SYCL_ENABLED
@@ -573,7 +586,9 @@ void runWavgKernel(
 				(XFLOAT) op.sum_weight,
 				(XFLOAT) op.significant_weight,
 				part_scale,
-				stream
+				stream,
+				act_list,
+				act_n
 				);
 	}
 #ifdef _CUDA_ENABLED
@@ -1456,7 +1471,9 @@ void runDiff2KernelCoarse(
 		deviceStream_t stream,
 		bool do_CC,
 		bool data_is_3D,
-		XFLOAT *d2c_scratch)
+		XFLOAT *d2c_scratch,
+		const unsigned *act_list,
+		int act_n)
 {
 	const long unsigned blocks3D = (data_is_3D? D2C_BLOCK_SIZE_DATA3D : D2C_BLOCK_SIZE_REF3D);
 
@@ -1486,8 +1503,17 @@ void runDiff2KernelCoarse(
 			runDiff2KernelCoarse(projector, trans_x, trans_y, trans_z, corr_img, Fimg_real, Fimg_imag, d_eulers,
 					d_check, local_sqrtXi2, orientation_num, translation_num, image_size, stream, do_CC, data_is_3D, nullptr);
 		}
+		// I93-P1 check mode (RELION_I93_D2CACT=2): the stock tiled kernel on a copy of the pre-initialised scores
+		XFLOAT *d_i93 = nullptr;
+		if (act_list != nullptr && i93act::d2cMode() == 2 && d_check == nullptr)
+		{
+			DEBUG_HANDLE_ERROR(cudaMalloc((void**)&d_i93, ncheck * sizeof(XFLOAT)));
+			DEBUG_HANDLE_ERROR(cudaMemcpyAsync(d_i93, diff2s, ncheck * sizeof(XFLOAT), cudaMemcpyDeviceToDevice, stream));
+			d2c_tiled::run(d2c_scratch, projector, trans_x, trans_y, corr_img, Fimg_real, Fimg_imag, d_eulers, d_i93,
+					orientation_num, translation_num, image_size, stream);
+		}
 		if (d2c_tiled::run(d2c_scratch, projector, trans_x, trans_y, corr_img, Fimg_real, Fimg_imag, d_eulers, diff2s,
-				orientation_num, translation_num, image_size, stream))
+				orientation_num, translation_num, image_size, stream, act_list, act_n))
 		{
 			LAUNCH_HANDLE_ERROR(cudaGetLastError());
 			if (d_check)
@@ -1495,8 +1521,15 @@ void runDiff2KernelCoarse(
 				d2c_tiled::compare(d_check, diff2s, ncheck, stream);
 				DEBUG_HANDLE_ERROR(cudaFree(d_check));
 			}
+			if (d_i93)
+			{
+				i93act::compare(d_i93, diff2s, ncheck, stream);
+				DEBUG_HANDLE_ERROR(cudaFree(d_i93));
+			}
 			return;
 		}
+		if (d_i93)
+			DEBUG_HANDLE_ERROR(cudaFree(d_i93));
 		if (d_check)
 			DEBUG_HANDLE_ERROR(cudaFree(d_check));
 	}

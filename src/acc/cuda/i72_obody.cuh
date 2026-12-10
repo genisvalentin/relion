@@ -50,6 +50,15 @@ struct Bodies
 };
 
 // One thread per output pixel of a (Y rows, X = Y/2+1 cols) half transform.
+// The host code (Projector::project, shiftImageInFourierTransform; -O3 -march=x86-64-v3) has no fused multiply-adds,
+// so every operation here is an explicitly rounded __d*_rn in the host's evaluation order: the coordinates, the
+// r_max test, floor and the bounds checks then decide exactly as on the host (a contracted r^2 flipped pixels on the
+// r_max circle in the first build).
+#define I72_M(a, b) __dmul_rn((a), (b))
+#define I72_A(a, b) __dadd_rn((a), (b))
+#define I72_S(a, b) __dsub_rn((a), (b))
+#define I72_LI(a, l, h) I72_A((l), I72_M(I72_S((h), (l)), (a)))   // LIN_INTERP(a, l, h) = l + (h - l) * a
+// One thread per output pixel of a (Y rows, X = Y/2+1 cols) half transform.
 static __global__ void obody_sum(double *__restrict__ out, int Y, int X, Bodies B)
 {
 	const int n = blockIdx.x * blockDim.x + threadIdx.x;
@@ -59,6 +68,7 @@ static __global__ void obody_sum(double *__restrict__ out, int Y, int X, Bodies 
 	const int r_max_out = X - 1;
 	const int y = (i <= r_max_out) ? i : i - Y;
 	const int x = j;
+	const double xd = x, yd = y;
 	// project(): x <= FLOOR(sqrt(r_max_out^2 - y^2)), i.e. x^2 + y^2 <= r_max_out^2 for integers
 	const bool inside = (x * x + y * y <= r_max_out * r_max_out);
 	double sr = 0., si = 0.;
@@ -68,21 +78,21 @@ static __global__ void obody_sum(double *__restrict__ out, int Y, int X, Bodies 
 		double vr = 0., vi = 0.;
 		if (inside)
 		{
-			double xp = b.a00 * x + b.a01 * y;
-			double yp = b.a10 * x + b.a11 * y;
-			double zp = b.a20 * x + b.a21 * y;
-			const double r2 = xp * xp + yp * yp + zp * zp;
+			double xp = I72_A(I72_M(b.a00, xd), I72_M(b.a01, yd));
+			double yp = I72_A(I72_M(b.a10, xd), I72_M(b.a11, yd));
+			double zp = I72_A(I72_M(b.a20, xd), I72_M(b.a21, yd));
+			const double r2 = I72_A(I72_A(I72_M(xp, xp), I72_M(yp, yp)), I72_M(zp, zp));
 			if (!(r2 > b.rmax2))
 			{
 				const bool neg = (xp < 0);
 				if (neg) { xp = -xp; yp = -yp; zp = -zp; }
 				const int x0 = (int)floor(xp);
-				const double fx = xp - x0;
+				const double fx = I72_S(xp, (double)x0);
 				int y0 = (int)floor(yp);
-				const double fy = yp - y0;
+				const double fy = I72_S(yp, (double)y0);
 				y0 -= b.yinit;
 				int z0 = (int)floor(zp);
-				const double fz = zp - z0;
+				const double fz = I72_S(zp, (double)z0);
 				z0 -= b.zinit;
 				if (!(x0 < 0 || x0 + 1 >= b.xdim || y0 < 0 || y0 + 1 >= b.ydim || z0 < 0 || z0 + 1 >= b.zdim))
 				{
@@ -93,8 +103,6 @@ static __global__ void obody_sum(double *__restrict__ out, int Y, int X, Bodies 
 					const float2 d100 = I72_V(X0, Y0, Z1), d101 = I72_V(X1, Y0, Z1);
 					const float2 d110 = I72_V(X0, Y1, Z1), d111 = I72_V(X1, Y1, Z1);
 #undef I72_V
-					// LIN_INTERP(a, l, h) = l + (h - l) * a, in the host order
-#define I72_LI(a, l, h) ((l) + ((h) - (l)) * (a))
 					const double x00r = I72_LI(fx, (double)d000.x, (double)d001.x), x00i = I72_LI(fx, (double)d000.y, (double)d001.y);
 					const double x01r = I72_LI(fx, (double)d100.x, (double)d101.x), x01i = I72_LI(fx, (double)d100.y, (double)d101.y);
 					const double x10r = I72_LI(fx, (double)d010.x, (double)d011.x), x10i = I72_LI(fx, (double)d010.y, (double)d011.y);
@@ -103,7 +111,6 @@ static __global__ void obody_sum(double *__restrict__ out, int Y, int X, Bodies 
 					const double xy1r = I72_LI(fy, x01r, x11r), xy1i = I72_LI(fy, x01i, x11i);
 					vr = I72_LI(fz, xy0r, xy1r);
 					vi = I72_LI(fz, xy0i, xy1i);
-#undef I72_LI
 					if (neg)
 						vi = -vi;
 				}
@@ -112,17 +119,22 @@ static __global__ void obody_sum(double *__restrict__ out, int Y, int X, Bodies 
 		if (!b.noshift)
 		{
 			double sb, ca;
-			sincos(2. * 3.14159265358979323846 * (x * b.xs + y * b.ys), &sb, &ca);
-			const double ac = ca * vr, bd = sb * vi, abcd = (ca + sb) * (vr + vi);
-			vr = ac - bd;
-			vi = abcd - ac - bd;
+			// dotp = 2 * PI * (x * xshift + y * yshift)
+			sincos(I72_M(2. * 3.14159265358979323846, I72_A(I72_M(xd, b.xs), I72_M(yd, b.ys))), &sb, &ca);
+			const double ac = I72_M(ca, vr), bd = I72_M(sb, vi), abcd = I72_M(I72_A(ca, sb), I72_A(vr, vi));
+			vr = I72_S(ac, bd);
+			vi = I72_S(I72_S(abcd, ac), bd);
 		}
-		sr += vr;
-		si += vi;
+		sr = I72_A(sr, vr);
+		si = I72_A(si, vi);
 	}
 	out[2 * (size_t)n] = sr;
 	out[2 * (size_t)n + 1] = si;
 }
+#undef I72_LI
+#undef I72_S
+#undef I72_A
+#undef I72_M
 
 // Engagement: GPU sums and host fallbacks, one stderr line per power-of-two count.
 inline void count(bool gpu)

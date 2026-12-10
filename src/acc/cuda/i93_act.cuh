@@ -123,9 +123,13 @@ inline const List *activeList(Cache &c, const R *arr, size_t P, size_t xdim, Pre
 		for (size_t i = 0; i < P; i++)
 			if (act(arr[i]))
 				v.push_back((unsigned)i);
+		// The list is published to other threads' streams as soon as this returns, so the upload must have landed:
+		// a pageable cudaMemcpy H2D may return before its DMA completes (CUDA runtime API, "API synchronization
+		// behavior"), hence the explicit async copy + stream synchronisation.
 		unsigned *d = nullptr;
 		if (cudaMalloc(&d, n * sizeof(unsigned)) != cudaSuccess ||
-		    cudaMemcpy(d, v.data(), n * sizeof(unsigned), cudaMemcpyHostToDevice) != cudaSuccess)
+		    cudaMemcpyAsync(d, v.data(), n * sizeof(unsigned), cudaMemcpyHostToDevice, cudaStreamPerThread) != cudaSuccess ||
+		    cudaStreamSynchronize(cudaStreamPerThread) != cudaSuccess)
 		{
 			cudaGetLastError();
 			if (d) cudaFree(d);

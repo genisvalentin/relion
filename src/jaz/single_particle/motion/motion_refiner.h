@@ -81,13 +81,14 @@ class MotionRefiner
 			
 			bool debug, findShortestMovie;
 			
-			int nr_omp_threads;
+			int nr_omp_threads, reference_threads;
 			std::string outPath;
 			
 			std::string starFn, movie_toReplace, movie_replaceBy;
 			
 			// Allow continuation of crashed jobs
 			bool only_do_unfinished;
+			bool skipLogPdf;
 			
 			bool estimateParams,
 				 estimateMotion,

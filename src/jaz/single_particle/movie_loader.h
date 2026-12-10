@@ -8,6 +8,9 @@
 
 class MovieLoader
 {
+	static bool readParallelTiffFrame(const std::string& name, int frame, int num_threads,
+	                                  long width, long height, Image<float>& destination);
+
 	public:
 
 		template <typename T>
@@ -104,7 +107,8 @@ BufferedImage<T> MovieLoader::readDense(
 
 		if (isCompressedMRC)
 			reader.readFrameInto(muGraphFrame_xmipp, frame0 + f);
-		else
+		else if (fc != 1 || num_threads <= 1 || !readParallelTiffFrame(
+				movieFn, frame0 + f, num_threads, w0, h0, muGraphFrame_xmipp))
 			muGraphFrame_xmipp.read(movieFn, true, frame0 + f, false, true);
 
 		RawImage<T> muGraphFrame(muGraphFrame_xmipp);

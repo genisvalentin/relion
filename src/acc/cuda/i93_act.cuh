@@ -65,7 +65,8 @@ struct Cache
 	// check mode
 	unsigned long long ccalls = 0, cvalues = 0;
 	double cmax_sig = 0, cmax_rel = 0, cmax_all = 0;
-	unsigned long long cequal = 0, cuntouched = 0;
+	unsigned long long cequal = 0, cuntouched = 0, cequal2 = 0;
+	double cmax_rel2 = 0, fmax_sig = 0, fmax_rel = 0;
 	~Cache()
 	{
 		if (calls + bypass > 0)
@@ -73,11 +74,13 @@ struct Cache
 			             name, modefn(), calls, px_full, px_active, px_full ? 100.0 * (double)px_active / (double)px_full : 0.0,
 			             lists.size(), bypass);
 		if (ccalls > 0 && modefn == d2cMode)
-			std::fprintf(stderr, "I93_%s_CHECK calls=%llu values=%llu max_abs(d2-min | d2-min<30)=%.6g max_abs(d2-min)=%.6g max_rel=%.6g\n",
-			             name, ccalls, cvalues, cmax_sig, cmax_all, cmax_rel);
+			std::fprintf(stderr, "I93_%s_CHECK calls=%llu values=%llu max_abs(d2-min | d2-min<30)=%.6g max_abs(d2-min)=%.6g max_rel=%.6g"
+			             " floor(stock vs stock): max_abs(d2-min | d2-min<30)=%.6g max_rel=%.6g\n",
+			             name, ccalls, cvalues, cmax_sig, cmax_all, cmax_rel, fmax_sig, fmax_rel);
 		if (ccalls > 0 && modefn != d2cMode)
-			std::fprintf(stderr, "I93_%s_CHECK calls=%llu consumed_values=%llu bitwise_equal=%llu max_rel=%.6g untouched_nonzero=%llu\n",
-			             name, ccalls, cvalues, cequal, cmax_rel, cuntouched);
+			std::fprintf(stderr, "I93_%s_CHECK calls=%llu consumed_values=%llu bitwise_equal=%llu max_dev/max=%.6g untouched_nonzero=%llu"
+			             " floor(full vs full): bitwise_equal=%llu max_dev/max=%.6g\n",
+			             name, ccalls, cvalues, cequal, cmax_rel, cuntouched, cequal2, cmax_rel2);
 	}
 };
 inline Cache &cache() { static Cache c("D2CACT", d2cMode); return c; }
@@ -158,49 +161,62 @@ inline const List *wavgList(const int *mresol, size_t P, size_t xdim)
 }
 
 // wavg check mode: ref = full-grid outputs, out = list outputs, pre = outputs before both calls; 3 arrays of P each
+// d_ref2: a second full-grid run (same inputs): the same statistics against d_ref give the atomic-order floor.
+// Relative deviations are taken against the largest |value| of the same array (parts, AA, XA), because single sums can
+// cancel to near zero.
 template <typename F>
 inline void compareWavg(const F *d_ref, const F *d_out, const F *d_pre, size_t P, const List &l,
-		cudaStream_t stream)
+		cudaStream_t stream, const F *d_ref2)
 {
-	std::vector<F> a(3 * P), b(3 * P), z(3 * P);
+	std::vector<F> a(3 * P), b(3 * P), z(3 * P), a2(3 * P);
 	for (int k = 0; k < 3; k++)
 	{
 		cudaMemcpyAsync(&a[k * P], d_ref + k * P, P * sizeof(F), cudaMemcpyDeviceToHost, stream);
 		cudaMemcpyAsync(&b[k * P], d_out + k * P, P * sizeof(F), cudaMemcpyDeviceToHost, stream);
 		cudaMemcpyAsync(&z[k * P], d_pre + k * P, P * sizeof(F), cudaMemcpyDeviceToHost, stream);
+		cudaMemcpyAsync(&a2[k * P], d_ref2 + k * P, P * sizeof(F), cudaMemcpyDeviceToHost, stream);
 	}
 	cudaStreamSynchronize(stream);
 	std::vector<unsigned> h(l.n);
 	cudaMemcpy(h.data(), l.d, l.n * sizeof(unsigned), cudaMemcpyDeviceToHost);
 	std::vector<char> on(P, 0);
 	for (unsigned i : h) on[i] = 1;
-	unsigned long long vals = 0, eq = 0, untouched = 0;
-	double mrel = 0;
+	unsigned long long vals = 0, eq = 0, eq2 = 0, untouched = 0;
+	double mrel = 0, mrel2 = 0;
 	for (int k = 0; k < 3; k++)
+	{
+		double amax = 0;
+		for (size_t i = 0; i < P; i++)
+			if (on[i]) amax = std::max(amax, std::fabs((double)a[k * P + i] - (double)z[k * P + i]));
 		for (size_t i = 0; i < P; i++)
 		{
-			const F x = a[k * P + i], y = b[k * P + i];
+			const F x = a[k * P + i], y = b[k * P + i], x2 = a2[k * P + i];
 			if (on[i])
 			{
 				vals++;
 				if (std::memcmp(&x, &y, sizeof(F)) == 0) eq++;
-				else if (x != 0) mrel = std::max(mrel, std::fabs((double)x - (double)y) / std::fabs((double)x));
+				else if (amax > 0) mrel = std::max(mrel, std::fabs((double)x - (double)y) / amax);
+				if (std::memcmp(&x, &x2, sizeof(F)) == 0) eq2++;
+				else if (amax > 0) mrel2 = std::max(mrel2, std::fabs((double)x - (double)x2) / amax);
 			}
 			else if (std::memcmp(&y, &z[k * P + i], sizeof(F)) != 0)
 				untouched++;
 		}
+	}
 	Cache &c = wcache();
 	std::lock_guard<std::mutex> lk(c.mu);
 	c.ccalls++;
 	c.cvalues += vals;
 	c.cequal += eq;
+	c.cequal2 += eq2;
 	c.cmax_rel = std::max(c.cmax_rel, mrel);
+	c.cmax_rel2 = std::max(c.cmax_rel2, mrel2);
 	c.cuntouched += untouched;
 }
 
 // check mode: d_ref = stock tiled scores, d_new = compacted scores (same pre-initialised values)
 template <typename F>
-inline void compare(const F *d_ref, const F *d_new, size_t n, cudaStream_t stream)
+inline void compare(const F *d_ref, const F *d_new, size_t n, cudaStream_t stream, bool floor = false)
 {
 	std::vector<F> a(n), b(n);
 	cudaMemcpyAsync(a.data(), d_ref, n * sizeof(F), cudaMemcpyDeviceToHost, stream);
@@ -218,6 +234,12 @@ inline void compare(const F *d_ref, const F *d_new, size_t n, cudaStream_t strea
 	}
 	Cache &c = cache();
 	std::lock_guard<std::mutex> lk(c.mu);
+	if (floor)
+	{
+		c.fmax_sig = std::max(c.fmax_sig, msig);
+		c.fmax_rel = std::max(c.fmax_rel, mrel);
+		return;
+	}
 	c.ccalls++;
 	c.cvalues += n;
 	c.cmax_sig = std::max(c.cmax_sig, msig);

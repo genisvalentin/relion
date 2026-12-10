@@ -1504,12 +1504,16 @@ void runDiff2KernelCoarse(
 					d_check, local_sqrtXi2, orientation_num, translation_num, image_size, stream, do_CC, data_is_3D, nullptr);
 		}
 		// I93-P1 check mode (RELION_I93_D2CACT=2): the stock tiled kernel on a copy of the pre-initialised scores
+		// (a second stock run gives the split-K atomic-order floor of the same call)
 		XFLOAT *d_i93 = nullptr;
 		if (act_list != nullptr && i93act::d2cMode() == 2 && d_check == nullptr)
 		{
-			DEBUG_HANDLE_ERROR(cudaMalloc((void**)&d_i93, ncheck * sizeof(XFLOAT)));
+			DEBUG_HANDLE_ERROR(cudaMalloc((void**)&d_i93, 2 * ncheck * sizeof(XFLOAT)));
 			DEBUG_HANDLE_ERROR(cudaMemcpyAsync(d_i93, diff2s, ncheck * sizeof(XFLOAT), cudaMemcpyDeviceToDevice, stream));
+			DEBUG_HANDLE_ERROR(cudaMemcpyAsync(d_i93 + ncheck, diff2s, ncheck * sizeof(XFLOAT), cudaMemcpyDeviceToDevice, stream));
 			d2c_tiled::run(d2c_scratch, projector, trans_x, trans_y, corr_img, Fimg_real, Fimg_imag, d_eulers, d_i93,
+					orientation_num, translation_num, image_size, stream);
+			d2c_tiled::run(d2c_scratch, projector, trans_x, trans_y, corr_img, Fimg_real, Fimg_imag, d_eulers, d_i93 + ncheck,
 					orientation_num, translation_num, image_size, stream);
 		}
 		if (d2c_tiled::run(d2c_scratch, projector, trans_x, trans_y, corr_img, Fimg_real, Fimg_imag, d_eulers, diff2s,
@@ -1524,6 +1528,7 @@ void runDiff2KernelCoarse(
 			if (d_i93)
 			{
 				i93act::compare(d_i93, diff2s, ncheck, stream);
+				i93act::compare(d_i93, d_i93 + ncheck, ncheck, stream, true);
 				DEBUG_HANDLE_ERROR(cudaFree(d_i93));
 			}
 			return;

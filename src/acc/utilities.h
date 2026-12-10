@@ -1057,17 +1057,22 @@ void kernel_wavg(
 		{
 			const size_t P = image_size;
 			XFLOAT *buf = nullptr;
-			if (cudaMalloc((void **)&buf, 9 * P * sizeof(XFLOAT)) == cudaSuccess)
+			if (cudaMalloc((void **)&buf, 12 * P * sizeof(XFLOAT)) == cudaSuccess)
 			{
+				// buf: [pre | full grid | list | full grid again (the atomic-order floor)], 3 arrays of P each
 				XFLOAT *outs[3] = { g_wdiff2s_parts, g_wdiff2s_AA, g_wdiff2s_XA };
 				for (int k = 0; k < 3; k++)
 				{
 					cudaMemcpyAsync(buf + k * P, outs[k], P * sizeof(XFLOAT), cudaMemcpyDeviceToDevice, stream);
 					cudaMemcpyAsync(buf + (3 + k) * P, outs[k], P * sizeof(XFLOAT), cudaMemcpyDeviceToDevice, stream);
+					cudaMemcpyAsync(buf + (9 + k) * P, outs[k], P * sizeof(XFLOAT), cudaMemcpyDeviceToDevice, stream);
 				}
 				i93_in_check = true;
 				kernel_wavg<REFCTF, REF3D, DATA3D, block_sz>(g_eulers, projector, image_size, orientation_num, g_img_real,
 						g_img_imag, g_trans_x, g_trans_y, g_trans_z, g_weights, g_ctfs, buf + 3 * P, buf + 4 * P, buf + 5 * P,
+						translation_num, weight_norm, significant_weight, part_scale, stream, nullptr, 0);
+				kernel_wavg<REFCTF, REF3D, DATA3D, block_sz>(g_eulers, projector, image_size, orientation_num, g_img_real,
+						g_img_imag, g_trans_x, g_trans_y, g_trans_z, g_weights, g_ctfs, buf + 9 * P, buf + 10 * P, buf + 11 * P,
 						translation_num, weight_norm, significant_weight, part_scale, stream, nullptr, 0);
 				kernel_wavg<REFCTF, REF3D, DATA3D, block_sz>(g_eulers, projector, image_size, orientation_num, g_img_real,
 						g_img_imag, g_trans_x, g_trans_y, g_trans_z, g_weights, g_ctfs, g_wdiff2s_parts, g_wdiff2s_AA,
@@ -1078,7 +1083,7 @@ void kernel_wavg(
 				i93act::List l;
 				l.d = act;
 				l.n = (int)n_act;
-				i93act::compareWavg(buf + 3 * P, buf + 6 * P, buf, P, l, stream);
+				i93act::compareWavg(buf + 3 * P, buf + 6 * P, buf, P, l, stream, buf + 9 * P);
 				cudaFree(buf);
 				return;
 			}

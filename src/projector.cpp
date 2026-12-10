@@ -24,6 +24,7 @@
 #include <src/jaz/image/buffered_image.h>
 #ifdef _CUDA_ENABLED
 	#include <cufft.h>
+	#include "src/acc/cuda/i49_recon.h"   // I93-V1b fauxDownload
 #elif _HIP_ENABLED
 	#include <hipfft/hipfft.h>
 #endif
@@ -619,8 +620,15 @@ void Projector::computeFourierTransformMap(
 			run_calcPowerSpectrum(~dFaux, padoridim, ~ddata, YSIZE(data), ~dpower_spectrum, ~dcounter,
 								  max_r2, min_r2, normfft, padding_factor, weight,
 								  ~dfourier_mask, fmXsz, fmYsz, fmZsz, do_fourier_mask, ref_dim == 3);
-			ddata.setHostPtr(MULTIDIM_ARRAY(data));
-			ddata.cpToHost();
+#ifdef _CUDA_ENABLED
+			// I93-V1b: only the rows' prefixes inside the sphere r2 <= max_r2 (host tails zeroed); RELION_I93_VOLPACK=0: full copy
+			ddata.streamSync();
+			if (!(ref_dim == 3 && i49::fauxDownload(MULTIDIM_ARRAY(data), ~ddata, ZSIZE(data), YSIZE(data), XSIZE(data), max_r2)))
+#endif
+			{
+				ddata.setHostPtr(MULTIDIM_ARRAY(data));
+				ddata.cpToHost();
+			}
 			dfourier_mask.freeIfSet();
 		}
 		else

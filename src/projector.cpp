@@ -183,35 +183,10 @@ long int Projector::getSize()
 
 
 // Fill data array with oversampled Fourier transform, and calculate its power spectrum
-#if defined _CUDA_ENABLED
-// I93-S5: RELION_I93_PSSKIP 0 = always compute the radial power spectrum on the device, 1 (default) = skip its atomics when
-// the caller discards it (need_power_spectrum = false), 2 = check: skip, then also run the stock kernel on a second
-// buffer and compare the data arrays bitwise (summary line I93_PSSKIP at exit).
-static int i93PsSkipMode()
-{
-	static const int m = [] { const char *e = getenv("RELION_I93_PSSKIP"); return (e != NULL && *e) ? atoi(e) : 1; }();
-	return m;
-}
-struct I93PsStats
-{
-	unsigned long long calls = 0, skipped = 0, checks = 0, check_bad = 0;
-	bool announced = false;
-	~I93PsStats()
-	{
-		if (calls == 0) return;
-		const char *r = getenv("OMPI_COMM_WORLD_RANK");
-		fprintf(stderr, "I93_PSSKIP rank=%s mode=%d calls=%llu skipped=%llu checks=%llu mismatching=%llu\n", r ? r : "-",
-		        i93PsSkipMode(), calls, skipped, checks, check_bad);
-	}
-};
-static I93PsStats i93_ps;
-static std::mutex i93_ps_mu;
-#endif
-
 void Projector::computeFourierTransformMap(
 		MultidimArray<RFLOAT> &vol_in, MultidimArray<RFLOAT> &power_spectrum,
 		int current_size, int nr_threads, bool do_gridding, bool do_heavy, int min_ires,
-		const MultidimArray<RFLOAT>* fourier_mask, bool do_gpu, bool keep_input, bool need_power_spectrum)
+		const MultidimArray<RFLOAT>* fourier_mask, bool do_gpu, bool keep_input)
 {
 	I49_SCOPE("P: computeFourierTransformMap");
 	TIMING_TIC(TIMING_TOP);
@@ -636,11 +611,6 @@ void Projector::computeFourierTransformMap(
 		min_r2 = ROUND(min_ires * padding_factor) * ROUND(min_ires * padding_factor);
 	}
 
-#if defined _CUDA_ENABLED
-	const bool i93_skip_ps = do_heavy && do_gpu && !need_power_spectrum && i93PsSkipMode() > 0;
-#else
-	const bool i93_skip_ps = false;
-#endif
 	if(do_heavy)
 	{
 		RFLOAT weight = 1.;
@@ -649,37 +619,7 @@ void Projector::computeFourierTransformMap(
 		{
 			run_calcPowerSpectrum(~dFaux, padoridim, ~ddata, YSIZE(data), ~dpower_spectrum, ~dcounter,
 								  max_r2, min_r2, normfft, padding_factor, weight,
-								  ~dfourier_mask, fmXsz, fmYsz, fmZsz, do_fourier_mask, ref_dim == 3, !i93_skip_ps);
-#if defined _CUDA_ENABLED
-			std::vector<Complex> i93_ref;   // check mode: the stock kernel's data array
-			{
-				std::lock_guard<std::mutex> lk(i93_ps_mu);
-				i93_ps.calls++;
-				if (i93_skip_ps) i93_ps.skipped++;
-				if (i93_skip_ps && !i93_ps.announced)
-				{
-					i93_ps.announced = true;
-					const char *r = getenv("OMPI_COMM_WORLD_RANK");
-					fprintf(stderr, "I93_PSSKIP rank=%s mode=%d: discarded reference power spectra are not accumulated on the GPU%s "
-					        "[opt-out: RELION_I93_PSSKIP=0]\n", r ? r : "-", i93PsSkipMode(),
-					        i93PsSkipMode() == 2 ? " (check: data arrays vs the stock kernel, bitwise)" : "");
-				}
-			}
-			if (i93_skip_ps && i93PsSkipMode() == 2)
-			{
-				AccPtr<Complex> dref = ptrFactory.make<Complex>(MULTIDIM_SIZE(data));
-				dref.accAlloc();
-				dref.deviceInit(0);
-				run_calcPowerSpectrum(~dFaux, padoridim, ~dref, YSIZE(data), ~dpower_spectrum, ~dcounter,
-									  max_r2, min_r2, normfft, padding_factor, weight,
-									  ~dfourier_mask, fmXsz, fmYsz, fmZsz, do_fourier_mask, ref_dim == 3, true);
-				i93_ref.resize(MULTIDIM_SIZE(data));
-				dref.setHostPtr(i93_ref.data());
-				dref.cpToHost();
-				dref.streamSync();
-				dref.freeIfSet();
-			}
-#endif
+								  ~dfourier_mask, fmXsz, fmYsz, fmZsz, do_fourier_mask, ref_dim == 3);
 #ifdef _CUDA_ENABLED
 			// I93-V1b: only the rows' prefixes inside the sphere r2 <= max_r2 (host tails zeroed); RELION_I93_FAUXPACK=0: full copy
 			ddata.streamSync();
@@ -689,20 +629,6 @@ void Projector::computeFourierTransformMap(
 				ddata.setHostPtr(MULTIDIM_ARRAY(data));
 				ddata.cpToHost();
 			}
-#if defined _CUDA_ENABLED
-			if (!i93_ref.empty())
-			{
-				ddata.streamSync();
-				const bool same = memcmp(i93_ref.data(), MULTIDIM_ARRAY(data), MULTIDIM_SIZE(data) * sizeof(Complex)) == 0;
-				std::lock_guard<std::mutex> lk(i93_ps_mu);
-				i93_ps.checks++;
-				if (!same)
-				{
-					i93_ps.check_bad++;
-					fprintf(stderr, "I93_PSSKIP_CHECK MISMATCH (projector data array differs from the stock kernel)\n");
-				}
-			}
-#endif
 			dfourier_mask.freeIfSet();
 		}
 		else
@@ -754,12 +680,9 @@ void Projector::computeFourierTransformMap(
 #if defined _CUDA_ENABLED || defined _HIP_ENABLED
 		if(do_gpu)
 		{
-			if (!i93_skip_ps)   // I93-S5: else power_spectrum keeps its zeros (the caller discards it)
-			{
 			run_updatePowerSpectrum(~dcounter, dcounter.getSize(), ~dpower_spectrum);
 			dpower_spectrum.setHostPtr(MULTIDIM_ARRAY(power_spectrum));
 			dpower_spectrum.cpToHost();
-			}
 		}
 		else
 #endif

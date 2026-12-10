@@ -10,6 +10,10 @@ Read this with the owning issue. Its work package selects fixture, recipe, base/
 
 The Hermes sandbox container must use the host network: `--network=host` in `terminal.docker_extra_args` of the software-architect profile (next to the GPU/profiler flags). On Podman's default bridge (`10.88.0.0/16`) the container loses all egress while the host's Cisco Secure Client VPN is connected (forwarded traffic is dropped; host programs still work), which blocked [[FIX-PFCRT-17K]] acquisition. The setting only applies to a newly created container: remove the old one (`podman rm -f <id>`) and restart Hermes, never while a run is active. Preflight before any download: `timeout 8 bash -c 'echo > /dev/tcp/1.1.1.1/443'`; with host networking `/proc/net/route` no longer shows the `10.88.0.1` gateway. Fallback without egress: download on the host into the shared `/opt` path; the acquisition scripts accept already-present payloads and verify them locally.
 
+## CPU Bayesian polishing
+
+See [[FIX-POL-CPU-922371]] for the isolated worktree, the streamed-frame, reference and finalization recipes, and their stage-only acceptance checks.
+
 ## Available tests
 
 | Test ID | Entry point / recipe relative to testbed | Completion and scoring |

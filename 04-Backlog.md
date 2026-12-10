@@ -17,6 +17,10 @@ For iteration reduction, start with [[D0]] and see [[02-Roadmap#Next research �
 
 - [[I92]] — active (priority 1, user request 2026-12-10): bring the broad-posterior kernel work done for the multi-body head ([[I86]] shift tables, BP8 runs, grouped wavg) to beta-gal iteration 2. That iteration is GPU-bound on the same three kernels: BP8 51%, fine diff2 27%, wavg 11%. None of this work has been measured on beta-gal yet.
 
+### CPU Bayesian polishing
+
+Separate from the CUDA speedup ledger: [[POL-M01]] (streamed-frame extraction), [[POL-M02]] (STAR/PDF finalization), [[POL-M03]] (native TIFF decoding) and [[POL-M04]] (reference FFTs and resume). See [[FIX-POL-CPU-922371]] for the local fixture and test entry points. The running cluster job has not been changed.
+
 ### Haswell/P100: unchanged iteration time despite lower GEMM utilization
 
 [[I85|Inverse-noise grid reuse]] shipped in [[06-Releases#v12 — relion-opt-v12]] after three strict local FSC passes and a 600 px extraction smoke. [[I81|Production-only handoff]] is the normal 600 px, ~500k-particle ribosome refinement on P100; [[EXP-I81-CLUSTER-WALL]] records the two completed jobs on different allocations and v12 queued. No separate cluster profiling is required. [[I82|Ordered bitmap fine-job setup]] and [[I60|actual Fourier-window logging]] shipped in [[06-Releases#v13 — relion-opt-v13]] after exact live parity and local scientific qualification; no crop change or credible wall gain claimed. [[A7]] owns exact packing/layout tuning; [[I87]] tracks a separate bounded coarse snap-down only if a measured batching crossover justifies changing bandwidth. Defer [[I84|device CTF]] and [[I83|device coarse-to-fine handoff]] until the stage evidence justifies them. Keep GEMM, rescoring, sampling and layout fixed during comparisons. [[C1]] owns portability.

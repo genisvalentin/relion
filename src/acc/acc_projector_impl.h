@@ -5,6 +5,29 @@
 #include <cstring>
 
 
+// I91: a 3D model's separate real / imaginary texture arrays are read only when the interleaved K1 copy is absent
+// (RELION_D2C_IMPL=0 or RELION_D2C_TEX2=0) or project3Dmodel is told not to use it (RELION_I38_TEX2=0); every kernel
+// reads mdlCplx otherwise (diff2_coarse_tiled.cuh, acc_projectorkernel_impl.h). Keeping both copies doubles the
+// projector memory (I90 S0b: 288 px final iteration, two followers on one 8 GB GPU, out of memory). With the K1 copy
+// in use the separate arrays are not allocated or filled; their texture objects stay 0. Same values are read, so
+// results are bitwise unchanged. RELION_I91_K1ONLY=0 restores both copies.
+#if defined(_CUDA_ENABLED) && !defined(PROJECTOR_NO_TEXTURES)
+static bool i91WantCplx()
+{
+	static const bool w = []{ const char *e = getenv("RELION_D2C_IMPL"), *t = getenv("RELION_D2C_TEX2");
+		return !(e && *e && atoi(e) == 0) && !(t && *t && atoi(t) == 0); }();
+	return w && sizeof(XFLOAT) == 4;
+}
+static bool i91K1Only()
+{
+	static const bool k = []{
+		const char *i38 = getenv("RELION_I38_TEX2"), *e = getenv("RELION_I91_K1ONLY");
+		const bool proj_uses_cplx = !(i38 != NULL && i38[0] == '0');
+		return proj_uses_cplx && !(e != NULL && *e && atoi(e) == 0); }();
+	return k && i91WantCplx();
+}
+#endif
+
 bool AccProjector::setMdlDim(
 #ifdef _SYCL_ENABLED
 		deviceStream_t dev,
@@ -59,6 +82,12 @@ bool AccProjector::setMdlDim(
 		{
 			texArrayReal = new cudaArray_t();
 			texArrayImag = new cudaArray_t();
+			*texArrayReal = 0;
+			*texArrayImag = 0;
+			if (i91K1Only())   // I91: only the interleaved K1 copy (initMdl)
+			{
+				return true;
+			}
 
 			// -- make extents for automatic pitch:ing (aligment) of allocated 3D arrays
 			cudaExtent volumeSize = make_cudaExtent(mdlX, mdlY, mdlZ);
@@ -222,18 +251,19 @@ void AccProjector::initMdl(XFLOAT *real, XFLOAT *imag)
 		copyParams.extent = make_cudaExtent(mdlX, mdlY, mdlZ);
 		copyParams.kind   = cudaMemcpyHostToDevice;
 
-		// -- Copy data
-		copyParams.dstArray = *texArrayReal;
-		copyParams.srcPtr   = make_cudaPitchedPtr(real, mdlX * sizeof(XFLOAT), mdlY, mdlZ);
-		DEBUG_HANDLE_ERROR(cudaMemcpy3D(&copyParams));
-		copyParams.dstArray = *texArrayImag;
-		copyParams.srcPtr   = make_cudaPitchedPtr(imag, mdlX * sizeof(XFLOAT), mdlY, mdlZ);
-		DEBUG_HANDLE_ERROR(cudaMemcpy3D(&copyParams));
+		// -- Copy data (I91: not when only the K1 copy is kept)
+		if (*texArrayReal != 0)
+		{
+			copyParams.dstArray = *texArrayReal;
+			copyParams.srcPtr   = make_cudaPitchedPtr(real, mdlX * sizeof(XFLOAT), mdlY, mdlZ);
+			DEBUG_HANDLE_ERROR(cudaMemcpy3D(&copyParams));
+			copyParams.dstArray = *texArrayImag;
+			copyParams.srcPtr   = make_cudaPitchedPtr(imag, mdlX * sizeof(XFLOAT), mdlY, mdlZ);
+			DEBUG_HANDLE_ERROR(cudaMemcpy3D(&copyParams));
+		}
 
 		// K1: interleaved float2 texture for the tiled coarse diff2 kernel (RELION_D2C_IMPL != 0, default)
-		static const bool want_cplx = []{ const char *e = getenv("RELION_D2C_IMPL"), *t = getenv("RELION_D2C_TEX2");
-			return !(e && *e && atoi(e) == 0) && !(t && *t && atoi(t) == 0); }();
-		if (want_cplx && sizeof(XFLOAT) == 4)
+		if (i91WantCplx())
 		{
 			cudaExtent volumeSize = make_cudaExtent(mdlX, mdlY, mdlZ);
 			if (texArrayCplx == 0)
@@ -359,8 +389,11 @@ void AccProjector::clear()
 	{
 #ifndef PROJECTOR_NO_TEXTURES
 		#ifdef _CUDA_ENABLED
-			cudaDestroyTextureObject(*mdlReal);
-			cudaDestroyTextureObject(*mdlImag);
+			if (*mdlReal != 0)   // I91: 0 when only the K1 copy was kept
+			{
+				cudaDestroyTextureObject(*mdlReal);
+				cudaDestroyTextureObject(*mdlImag);
+			}
 			if (mdlCplx != 0)
 			{
 				cudaDestroyTextureObject(mdlCplx);
@@ -378,8 +411,11 @@ void AccProjector::clear()
 		if(mdlZ!=0) //3D case
 		{
 		#ifdef _CUDA_ENABLED
-			cudaFreeArray(*texArrayReal);
-			cudaFreeArray(*texArrayImag);
+			if (*texArrayReal != 0)
+			{
+				cudaFreeArray(*texArrayReal);
+				cudaFreeArray(*texArrayImag);
+			}
 		#elif _HIP_ENABLED
 			hipFreeArray(*texArrayReal);
 			hipFreeArray(*texArrayImag);

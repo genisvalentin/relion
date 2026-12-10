@@ -12,6 +12,6 @@ Imported results are prior records, not new validation. A positive scientific ga
 
 **Cluster production runs:** [[EXP-I81-CLUSTER-WALL]] records original RELION job `660575` (`1-02:43:39`, 2 nodes / 60 allocated CPUs) and v11 job `672980` (`17:14:07`, 1 node / 30 allocated CPUs). The 1.551× observed elapsed ratio is across different allocations, not a code-only or scientific comparison. v12 is queued; no result yet.
 
-**CPU polishing (separate from CUDA speedup accounting):** [[EXP-POL-RECOMBINE]] measures cropped and native movie resume; [[EXP-POL-TIFF]] isolates the additional 1.31× frame-stage gain from native TIFF strip workers; [[EXP-POL-REFERENCE]] separates skipping reference transforms from cold FFT scaling; [[EXP-POL-FINALIZE]] checks earlier particle availability, not PDF rendering speed. Stage parity on the proxy movie is not a production FSC gate.
+**CPU polishing (separate from CUDA speedup accounting):** [[EXP-POL-RECOMBINE]] measures cropped and native movie resume; [[EXP-POL-TIFF]] isolates the additional 1.31× frame-stage gain from native TIFF strip workers; [[EXP-POL-REFERENCE]] separates skipping reference transforms from cold FFT scaling; [[EXP-POL-FINALIZE]] checks earlier particle availability, not PDF rendering speed. Stage parity on the proxy movie is not a production FSC gate. [[EXP-POL-RAM]] measures the reference input lifetime reduction separately from the existing resume skip, and [[EXP-POL-TILES]] tests the halo geometry on raw movies without claiming a throughput result.
 
 ![[Experiments.base]]

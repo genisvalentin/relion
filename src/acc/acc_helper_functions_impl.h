@@ -2789,9 +2789,55 @@ void windowFourierTransform2(
 	}
 }
 
+#ifdef _CUDA_ENABLED
+// I93-S5: cuda_kernel_calcPowerSpectrum without the power-spectrum and counter atomics, for callers that discard the
+// spectrum (MlModel::setFourierTransformMaps outside tau2 updates). Every ddata element is written by the same
+// statements in the same order (multiplications only, no contraction possible), so the data array is bitwise identical.
+template<typename T>
+__global__ void i93_kernel_fauxData(T *dFaux, int padoridim, T *ddata, int data_sz, int max_r2, int min_r2, RFLOAT normfft,
+		RFLOAT padding_factor, RFLOAT weight, RFLOAT *dfourier_mask, int fx, int fy, int fz, bool do_fourier_mask)
+{
+	int idx = blockIdx.x*blockDim.x + threadIdx.x;
+	int idy = blockIdx.y*blockDim.y + threadIdx.y;
+	int idz = blockIdx.z*blockDim.z + threadIdx.z;
+	int XSIZE = padoridim/2+1;
+	int dx, dxy;
+	dx = (data_sz/2+1);
+	dxy = (blockDim.z != 1)? data_sz*dx:0;
+	if(idx<XSIZE && idy<padoridim && idz<padoridim)
+	{
+		int jp = idx;
+		int ip = (idy<XSIZE)? idy:idy-padoridim;
+		int kp = (idz<XSIZE)? idz:idz-padoridim;
+		int r2 = kp*kp + ip*ip + jp*jp;
+		if (r2 <= max_r2)
+		{
+			if (do_fourier_mask)
+			{
+				int lkp = ROUND(kp/padding_factor);
+				int lip = ROUND(ip/padding_factor);
+				int ljp = ROUND(jp/padding_factor);
+				lkp = (lkp < 0) ? (lkp + fz) : (lkp);
+				lip = (lip < 0) ? (lip + fy) : (lip);
+				weight = dfourier_mask[lkp*fy*fx + lip*fx + ljp];
+			}
+			T val;
+			val = dFaux[idz*XSIZE*padoridim + idy*XSIZE + idx];
+			val.x *= normfft; val.y *= normfft;
+			val.x *= weight;  val.y *= weight;
+			ddata[(kp+data_sz/2)*dxy + (ip+data_sz/2)*dx+ (jp)] = val;
+			val.x = val.y = 0.;
+			if (r2 <= min_r2)
+				ddata[(kp+data_sz/2)*dxy + (ip+data_sz/2)*dx + (jp)] = val;
+		}
+	}
+}
+#endif
+
 void run_calcPowerSpectrum(Complex *dFaux, int padoridim, Complex *ddata, int data_sz, RFLOAT *dpower_spectrum, RFLOAT *dcounter,
 											  int max_r2, int min_r2, RFLOAT normfft, RFLOAT padding_factor, RFLOAT weight,
-											  RFLOAT *dfourier_mask, int fx, int fy, int fz, bool do_fourier_mask, bool if3D)
+											  RFLOAT *dfourier_mask, int fx, int fy, int fz, bool do_fourier_mask, bool if3D,
+											  bool do_ps)
 {
 #ifdef _CUDA_ENABLED
 	dim3 bs(32,4);
@@ -2800,6 +2846,17 @@ void run_calcPowerSpectrum(Complex *dFaux, int padoridim, Complex *ddata, int da
 	{
 		bs.z = 2;
 		gs.z = ceil(padoridim/(float)bs.z);
+	}
+	if(!do_ps)
+	{
+		if(sizeof(RFLOAT) == sizeof(double))
+			i93_kernel_fauxData<<<gs,bs>>>((double2*)dFaux,padoridim,(double2*)ddata,data_sz,max_r2,min_r2,normfft,padding_factor,
+					weight,dfourier_mask,fx,fy,fz,do_fourier_mask);
+		else
+			i93_kernel_fauxData<<<gs,bs>>>((float2*)dFaux,padoridim,(float2*)ddata,data_sz,max_r2,min_r2,normfft,padding_factor,
+					weight,dfourier_mask,fx,fy,fz,do_fourier_mask);
+		LAUNCH_HANDLE_ERROR(cudaGetLastError());
+		return;
 	}
 	if(sizeof(RFLOAT) == sizeof(double))
 		cuda_kernel_calcPowerSpectrum<<<gs,bs>>>((double2*)dFaux,padoridim,(double2*)ddata,data_sz,dpower_spectrum,dcounter,

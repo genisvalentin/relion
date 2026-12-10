@@ -49,7 +49,8 @@ void run_CenterFFTbySign(Complex *img_in, int xSize, int ySize, int zSize, devic
 
 void run_calcPowerSpectrum(Complex *dFaux, int padoridim, Complex *ddata, int data_sz, RFLOAT *dpower_spectrum, RFLOAT *dcounter,
 											  int max_r2, int min_r2, RFLOAT normfft, RFLOAT padding_factor, RFLOAT weight,
-											  RFLOAT *dfourier_mask, int fx, int fy, int fz, bool do_fourier_mask, bool if3D);
+											  RFLOAT *dfourier_mask, int fx, int fy, int fz, bool do_fourier_mask, bool if3D,
+											  bool do_ps = true);   // I93-S5: false = data array only (CUDA), no power-spectrum atomics
 
 void run_updatePowerSpectrum(RFLOAT *dcounter, int sz, RFLOAT *dpower_spectrum);
 
@@ -236,7 +237,8 @@ public:
 	void computeFourierTransformMap(MultidimArray<RFLOAT> &vol_in, MultidimArray<RFLOAT> &power_spectrum,
                                         int current_size = -1, int nr_threads = 1, bool do_gridding = true, bool do_heavy = true,
 	                                int min_ires = -1, const MultidimArray<RFLOAT> *fourier_mask = NULL, bool do_gpu = false,
-	                                bool keep_input = false); // I49-S2: keep_input = never modify vol_in (copy only if the host gridding path runs)
+	                                bool keep_input = false, // I49-S2: keep_input = never modify vol_in (copy only if the host gridding path runs)
+	                                bool need_power_spectrum = true); // I93-S5: false = the caller discards power_spectrum
 
 	/* Because we interpolate in Fourier space to make projections and/or reconstructions, we have to correct
 	 * the real-space maps by dividing them by the Fourier Transform of the interpolator

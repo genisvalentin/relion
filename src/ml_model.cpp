@@ -1697,7 +1697,8 @@ void MlModel::setFourierTransformMaps(bool update_tau2_spectra, int nr_threads, 
 		else
 		{
 			MultidimArray<RFLOAT> dummy;
-			PPref[iclass].computeFourierTransformMap(Isrc, dummy, current_size, nr_threads, true, do_heavy, min_ires, fourier_mask, do_gpu, use_direct);
+			PPref[iclass].computeFourierTransformMap(Isrc, dummy, current_size, nr_threads, true, do_heavy, min_ires, fourier_mask, do_gpu, use_direct,
+					false);   // I93-S5: the spectrum is discarded here (RELION_I93_PSSKIP)
 		}
 	}
 

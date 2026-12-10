@@ -226,10 +226,12 @@ inline void debugOne(Body b, int Y, int X, const double *host, cudaStream_t s)
 //   shift Fimg and Fimg_nomask by the refined body offset (shiftImageInFourierTransform).
 // Eligible when the phase demodulation and MTF calls are no-ops (no odd Zernikes, a single MTF). cuFFT replaces FFTW
 // and the background sum is a fixed-order block reduction, so results differ from the host at double rounding only.
-// RELION_I72_DEV: 0 = host tail (G1 sum downloaded), 1 = device tail (default), 2 = both, compare, continue with device.
+// RELION_I72_DEV: 0 = host tail (G1 sum downloaded; default), 1 = device tail, 2 = both, compare, continue with device.
+// Default 0: on the RTX 2000 Ada (FP64 at 1/64 rate) the double device tail is neutral against the host tail
+// (runs/I72/g2-r4: U7 +0.55 s, U1 -0.15 s against G1 only), so it is not a default there; FP64-strong devices unmeasured.
 inline int devMode()
 {
-	static const int m = [] { const char *e = std::getenv("RELION_I72_DEV"); return (e != NULL && *e) ? std::atoi(e) : 1; }();
+	static const int m = [] { const char *e = std::getenv("RELION_I72_DEV"); return (e != NULL && *e) ? std::atoi(e) : 0; }();
 	return m;
 }
 

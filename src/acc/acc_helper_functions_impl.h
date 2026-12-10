@@ -40,7 +40,11 @@ long int makeJobsForDiff2Fine(
 	long unsigned w_base = dataMask.firstPos, w(0), k(0);
 	// be on the safe side with the jobArrays: make them as large as they could possibly be
 	// (this will be reduced at exit of this function)
-	dataMask.setNumberOfJobs(orientation_num*translation_num);
+	// I61: plus one entry. After an orientation with significant translations the loop below opens the next job
+	// (jobOrigin[k], jobExtent[k] with k = number of jobs so far). With one fine translation (e.g. --oversampling 0
+	// and a single offset) and every orientation significant, that is entry orientation_num*translation_num, one
+	// past the stock allocation: a heap overflow that glibc reported later as an abort in an unrelated malloc.
+	dataMask.setNumberOfJobs(orientation_num*translation_num + 1);
 	dataMask.setNumberOfWeights(orientation_num*translation_num);
 	dataMask.jobOrigin.freeHostIfSet();
 	dataMask.jobExtent.freeHostIfSet();

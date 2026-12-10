@@ -47,6 +47,9 @@
  #include <vector>
 #endif
 #include "src/mpi.h"
+#include <cstdlib>
+#include <cstring>
+#include <vector>
 
 // maximum amount of data that can be sent in MPI
 // 512 MB is already on a safe side. If this still causes OpenMPI crash,
@@ -497,6 +500,41 @@ void MpiNode::report_MPI_ERROR(int error_code)
 
 void printMpiNodesMachineNames(MpiNode &node, int nthreads)
 {
+	// I93-S4: the leader prints every rank's host line itself from one MPI_Gather of the host names, instead of each
+	// follower printing between barriers followed by sleep(1) "to flush all std::cout" (a fixed 1 s in every MPI run's
+	// start-up). Same lines, deterministic order. RELION_I93_HOSTLIST=0 restores the stock sequence.
+	static const bool i93_hostlist = !(std::getenv("RELION_I93_HOSTLIST") != nullptr && std::getenv("RELION_I93_HOSTLIST")[0] == '0');
+	if (i93_hostlist)
+	{
+		char name[64];
+		std::memset(name, 0, sizeof(name));
+		std::strncpy(name, node.getHostName().c_str(), sizeof(name) - 1);
+		std::vector<char> all(node.isLeader() ? sizeof(name) * node.size : 1);
+		MPI_Gather(name, sizeof(name), MPI_CHAR, all.data(), sizeof(name), MPI_CHAR, 0, MPI_COMM_WORLD);
+		if (node.isLeader())
+		{
+			std::cout << " === RELION MPI setup ===" << std::endl;
+			std::cout << " + Number of MPI processes                 = " << node.size << std::endl;
+			if (nthreads > 1)
+			{
+				std::cout << " + Number of threads per MPI process       = " << nthreads << std::endl;
+				std::cout << " + Total number of threads therefore       = " << nthreads * node.size << std::endl;
+			}
+			std::cout << " + Leader      (0) runs on host            = " << std::string(&all[0]) << std::endl;
+			for (int follower = 1; follower < node.size; follower++)
+			{
+				std::cout << " + Follower ";
+				std::cout.width(5);
+				std::cout << follower;
+				std::cout << "  runs on host            = " << std::string(&all[sizeof(name) * follower]) << std::endl;
+			}
+			std::cout << " ==========================" << std::endl;
+			std::cout << " I93: host list printed by the leader (no 1 s flush sleep) [opt-out: RELION_I93_HOSTLIST=0]" << std::endl;
+			std::cout.flush();
+		}
+		node.barrierWait();
+		return;
+	}
 	if (node.isLeader())
 	{
 		std::cout << " === RELION MPI setup ===" << std::endl;

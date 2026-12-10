@@ -20,15 +20,40 @@
 
 #include <src/ml_optimiser_mpi.h>
 #include "src/acc/acc_ctf_cache_job.h"
+#include "src/i49_timer.h"
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <unistd.h>
+
+// I93-S0: seconds since this process was exec'd (/proc/self/stat field 22 vs /proc/uptime; 1/CLK_TCK resolution)
+static double i93ProcessAgeSeconds()
+{
+	std::ifstream f("/proc/self/stat");
+	std::string line;
+	if (!std::getline(f, line)) return -1.;
+	const size_t r = line.rfind(')');
+	if (r == std::string::npos) return -1.;
+	std::istringstream is(line.substr(r + 2));
+	std::string tok;
+	for (int field = 3; field <= 22 && (is >> tok); field++) {}
+	double up = -1.;
+	std::ifstream("/proc/uptime") >> up;
+	return up - std::stod(tok) / (double) sysconf(_SC_CLK_TCK);
+}
 
 int main(int argc, char **argv)
 {
+	const double i93_age_main = i93ProcessAgeSeconds();
 	MlOptimiserMpi optimiser;
 
 	try
 	{
+		if (i49t::reg().enabled) i49t::reg().add("run: process exec -> main", i93_age_main);
 		// Read in parameters from the command line
+		{ I49_SCOPE("run: read() (MPI init, arguments)");
 		optimiser.read(argc, argv);
+		}
 
 		// Set things up
 		optimiser.initialise();

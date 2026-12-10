@@ -19,6 +19,9 @@
  ***************************************************************************/
 
 #include <random>
+#include <thread>
+#include <exception>
+#include <cstring>
 #include "src/exp_model.h"
 #include <sys/statvfs.h>
 using namespace gravis;
@@ -1226,4 +1229,86 @@ void Experiment::write(FileName fn_out, bool remove_offset_priors)
         }
     }
 
+}
+
+// I93-S2: deferred, threaded pre-read. Each thread takes a contiguous range of the needed particles (consecutive
+// particles usually share a stack file) and keeps its own fImageHandler. Every image is read exactly as in read():
+// 2D SPA: decompose -> openFile (on a stack change) -> readFromOpenFile(name, hFile, -1, false) -> setXmippOrigin;
+// tomo/3D: Image<float>::read(name). Only the scheduling differs, so particles[p].img holds the same bytes.
+long Experiment::i93PrereadImages(const std::vector<char> &need, int nr_threads, bool check)
+{
+	std::vector<long> ids;
+	std::vector<FileName> names;
+	for (long p = 0; p < (long) particles.size(); p++)
+	{
+		if (!need.empty() && !need[p])
+			continue;
+		FileName fn;
+		MDimg.getValue(EMDL_IMAGE_NAME, fn, p);
+		ids.push_back(p);
+		names.push_back(fn);
+	}
+	const long m = ids.size();
+	if (m == 0)
+		return 0;
+	const bool stack_reader = !(is_tomo || is_3D);
+	auto read_range = [&](long q0, long q1, std::vector<MultidimArray<float> > *out)
+	{
+		fImageHandler hFile;
+		FileName fn_stack, fn_open_stack = "";
+		long int dump;
+		for (long q = q0; q < q1; q++)
+		{
+			Image<float> img;
+			if (stack_reader)
+			{
+				names[q].decompose(dump, fn_stack);
+				if (fn_stack != fn_open_stack)
+				{
+					hFile.openFile(fn_stack, WRITE_READONLY);
+					fn_open_stack = fn_stack;
+				}
+				img.readFromOpenFile(names[q], hFile, -1, false);
+				img().setXmippOrigin();
+			}
+			else
+				img.read(names[q]);
+			if (out)
+				(*out)[q - q0] = img();
+			else
+				particles[ids[q]].img = img();
+		}
+	};
+	const int nt = (int) std::max(1L, std::min<long>(nr_threads, m));
+	std::vector<std::exception_ptr> err(nt);
+	std::vector<std::thread> th;
+	for (int t = 0; t < nt; t++)
+		th.emplace_back([&, t]() {
+			try { read_range(m * t / nt, m * (t + 1) / nt, nullptr); }
+			catch (...) { err[t] = std::current_exception(); }
+		});
+	for (auto &x : th)
+		x.join();
+	for (auto &e : err)
+		if (e)
+			std::rethrow_exception(e);
+	if (check)
+	{
+		// serial re-read, compared element by element as raw bytes
+		const long chunk = 256;
+		std::vector<MultidimArray<float> > ref(chunk);
+		for (long q0 = 0; q0 < m; q0 += chunk)
+		{
+			const long q1 = std::min(m, q0 + chunk);
+			read_range(q0, q1, &ref);
+			for (long q = q0; q < q1; q++)
+			{
+				const MultidimArray<float> &a = particles[ids[q]].img, &b = ref[q - q0];
+				if (!a.sameShape(b) || STARTINGX(a) != STARTINGX(b) || STARTINGY(a) != STARTINGY(b) ||
+				    std::memcmp(MULTIDIM_ARRAY(a), MULTIDIM_ARRAY(b), NZYXSIZE(a) * sizeof(float)) != 0)
+					REPORT_ERROR("I93_PREREAD_CHECK: threaded pre-read differs from the serial reader for " + names[q]);
+			}
+		}
+	}
+	return m;
 }

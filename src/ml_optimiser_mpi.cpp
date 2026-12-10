@@ -49,6 +49,19 @@
 #include <sched.h>
 #include <stdlib.h>
 #include "src/h13_host.h"
+#include <thread>
+#include <memory>
+#include <exception>
+#include <chrono>
+
+// I93 switches (read once). RELION_I93_INITOVL: 0 serial, 1 overlap (default), 2 overlap + bitwise check.
+// RELION_I93_PREREAD: 0 stock pre-read (every rank, serial), 1 deferred threaded pre-read of the images each rank
+// uses (default), 2 = 1 + serial re-read and bytewise compare.
+static int i93EnvInt(const char *name, int dflt)
+{
+	const char *e = getenv(name);
+	return (e != NULL && *e) ? atoi(e) : dflt;
+}
 
 //#define PRINT_GPU_MEM_INFO
 //#define DEBUG
@@ -168,6 +181,8 @@ void MlOptimiserMpi::initialise()
 	}
 
 	grad_pseudo_halfsets = gradient_refine && !do_split_random_halves;
+	// I93-S0 (RELION_MSTEP_TIMERS=1 only): GPU/MPI set-up split (driver init, context, handshakes)
+	std::unique_ptr<i49t::Scope> i93_s0_total(new i49t::Scope("I: S0 GPU/MPI set-up (total)"));
 #if defined _CUDA_ENABLED || defined _HIP_ENABLED
     /************************************************************************/
 	//Setup GPU related resources
@@ -194,6 +209,7 @@ void MlOptimiserMpi::initialise()
 			accGPUDeviceProp deviceProp;
 			int compatibleDevices(0);
 			// Send device count seen by this follower
+			std::unique_ptr<i49t::Scope> i93_s0_query(new i49t::Scope("I: S0 device count + properties (driver init)"));
 			HANDLE_ERROR(accGPUGetDeviceCount(&devCount));
 			for(int i=0; i<devCount; i++ )
 			{
@@ -209,6 +225,7 @@ void MlOptimiserMpi::initialise()
 				//else
 				//std::cout << "Rank " << node->rank  << " found a " << deviceProp.name << " GPU with compute-capability " << deviceProp.major << "." << deviceProp.minor << std::endl;
 			}
+			i93_s0_query.reset();
 			if(compatibleDevices==0)
 				REPORT_ERROR("You have no GPUs compatible with RELION (CUDA/HIP-capable with supported GPU targets");
 			else if(compatibleDevices!=devCount)
@@ -370,7 +387,11 @@ void MlOptimiserMpi::initialise()
 					gpuDevices.push_back(deviceAffinity);
 					gpuDeviceShares.push_back(1);
 				}
-				HANDLE_ERROR(accGPUSetDevice(deviceAffinity));
+				{ I49_SCOPE("I: S0 set device (context on first call)"); HANDLE_ERROR(accGPUSetDevice(deviceAffinity));
+#ifdef _CUDA_ENABLED
+				  if (i == 0) HANDLE_ERROR(cudaFree(0));   // context creation, timed here (the first CUDA call would do it anyway)
+#endif
+				}
 #ifdef _CUDA_ENABLED
 				{
 					// H7-S7: host wait policy of this process's primary context (RELION_H7_SCHED=spin|yield|block|auto;
@@ -493,7 +514,7 @@ void MlOptimiserMpi::initialise()
 		}
 		MPI_Barrier(MPI_COMM_WORLD);
 
-		h10SetupTurns();   // H10: all ranks (collective)
+		{ I49_SCOPE("I: S0 H10 turn set-up"); h10SetupTurns(); }   // H10: all ranks (collective)
 
 		if(do_auto_refine)
 		{
@@ -502,6 +523,7 @@ void MlOptimiserMpi::initialise()
 				unsigned long long boxLim (10000);
 				for (int i = 0; i < gpuDevices.size(); i ++)
 				{
+					I49_SCOPE("I: S0 checkFixedSizedObjects");
 					MlDeviceBundle b(this);
 					b.setDevice(gpuDevices[i]);
 					unsigned long long t = b.checkFixedSizedObjects(gpuDeviceShares[i]);
@@ -801,6 +823,7 @@ will still yield good performance and possibly a more stable execution. \n" << s
 		node->barrierWait();
 	}
 #endif	// End of SYCL
+	i93_s0_total.reset();
 
 	// Split the data into two random halves
 	if (do_split_random_halves)
@@ -821,14 +844,108 @@ will still yield good performance and possibly a more stable execution. \n" << s
 	fftw_plan_with_nthreads(nr_threads);
 #endif
 
+	// I93-S2: with parallel disc I/O every rank used to pre-read ALL particles serially inside mydata.read(). Defer
+	// the pre-read until the random halves are known, then read only what this rank uses (its half set; rank 1 also
+	// the sigma2 particles; the leader nothing) on nr_threads threads. Same reader and bytes.
+	static const int i93_preread = i93EnvInt("RELION_I93_PREREAD", 1);
+	i93_defer_preread = i93_preread > 0 && iter == 0 && do_preread_images && do_parallel_disc_io && fn_scratch == "" &&
+			fn_ref != "None" && fn_ref != "denovo" && !do_som;
+
 	{ I49_SCOPE("I: initialiseGeneral"); MlOptimiser::initialiseGeneral(node->rank); }
 
 	{ I49_SCOPE("I: initialiseWorkLoad"); initialiseWorkLoad(); }
 
-	// Only the first follower calculates the sigma2_noise spectra (and if fn_ref == None, later sets initial guesses for Iref)
-	if (node->rank == 1) { I49_SCOPE("I: initialiseSigma2Noise"); MlOptimiser::initialiseSigma2Noise(); }
+	if (i93_preread_pending)
+	{
+		I49_SCOPE("I: I93 deferred pre-read");
+		const auto t0 = std::chrono::steady_clock::now();
+		std::vector<char> need(mydata.numberOfParticles(), 0);
+		if (!node->isLeader())
+		{
+			// this follower's particles: its half set (the leader hands out jobs anywhere inside it)
+			long s_first = 0, s_last = (long) mydata.sorted_idx.size() - 1;
+			if (do_split_random_halves)
+			{
+				const long n1 = mydata.numberOfParticles(1);
+				if (node->rank % 2 == 1)
+					s_last = n1 - 1;
+				else
+					s_first = n1;
+			}
+			for (long q = s_first; q <= s_last; q++)
+				need[mydata.sorted_idx[q]] = 1;
+			if (node->rank == 1)
+			{
+				// the sigma2 particles: same selection as calculateSumOfPowerSpectraAndAverageImage (sorted order,
+				// first minimum_nr_particles_sigma2_noise per optics group, stop when all groups are full)
+				std::vector<long> done(mymodel.nr_optics_groups, 0);
+				for (long q = 0; q < mydata.numberOfParticles(); q++)
+				{
+					const long pid = mydata.sorted_idx[q];
+					const long og = mydata.getOpticsGroup(pid);
+					if (done[og] >= minimum_nr_particles_sigma2_noise) continue;
+					need[pid] = 1;
+					done[og]++;
+					bool all = true;
+					for (size_t g = 0; g < done.size(); g++) if (done[g] < minimum_nr_particles_sigma2_noise) all = false;
+					if (all) break;
+				}
+			}
+		}
+		const long nread = mydata.i93PrereadImages(need, nr_threads, i93_preread == 2);
+		const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+		std::cout << " I93: rank " << node->rank << " pre-read " << nread << " of " << mydata.numberOfParticles()
+		          << " images on " << nr_threads << " threads in " << sec << " s" << (i93_preread == 2 ? " (bytewise check ok)" : "")
+		          << " (RELION_I93_PREREAD=0: stock pre-read)" << std::endl;
+		i93_preread_pending = false;
+	}
 
-        { I49_SCOPE("I: initialiseReferences"); MlOptimiser::initialiseReferences(); }
+	// I93-S1: rank 1 low-pass-filters the initial reference (initialiseReferences) on a second thread while it
+	// estimates the initial noise spectra. Independent when a reference is given: sigma2 sets Iref only for
+	// --ref None (setSigmaNoiseEstimatesAndSetAverageImage); FFTW planning is serialised by the FourierTransformer.
+	static const int i93_initovl = i93EnvInt("RELION_I93_INITOVL", 1);
+	const bool i93_ovl = node->rank == 1 && i93_initovl > 0 && iter == 0 && fn_ref != "None" && fn_ref != "denovo" && !do_som;
+	if (i93_ovl)
+	{
+		std::vector<MultidimArray<RFLOAT> > i93_pre;
+		if (i93_initovl == 2)
+			i93_pre = mymodel.Iref;
+		std::exception_ptr i93_err;
+		std::thread i93_ref([&]() {
+			try { I49_SCOPE("I: initialiseReferences (I93 thread)"); MlOptimiser::initialiseReferences(); }
+			catch (...) { i93_err = std::current_exception(); }
+		});
+		{ I49_SCOPE("I: initialiseSigma2Noise"); MlOptimiser::initialiseSigma2Noise(); }
+		{ I49_SCOPE("I: I93 join initialiseReferences"); i93_ref.join(); }
+		if (i93_err)
+			std::rethrow_exception(i93_err);
+		std::string chk;
+		if (i93_initovl == 2)
+		{
+			std::vector<MultidimArray<RFLOAT> > got = mymodel.Iref;
+			mymodel.Iref = i93_pre;
+			MlOptimiser::initialiseReferences();
+			long nmis = 0, ncmp = 0;
+			for (size_t c = 0; c < got.size(); c++)
+			{
+				if (!got[c].sameShape(mymodel.Iref[c])) { nmis++; continue; }
+				for (long n = 0; n < NZYXSIZE(got[c]); n++, ncmp++)
+					nmis += memcmp(&DIRECT_MULTIDIM_ELEM(got[c], n), &DIRECT_MULTIDIM_ELEM(mymodel.Iref[c], n), sizeof(RFLOAT)) != 0;
+			}
+			if (nmis != 0)
+				REPORT_ERROR("I93_INITOVL_CHECK: overlapped initial low-pass differs from the serial one");
+			chk = " (bitwise check ok: " + integerToString(ncmp) + " voxels)";
+		}
+		std::cout << " I93: rank 1 overlapped the initial reference low-pass with the noise estimation" << chk
+		          << " (RELION_I93_INITOVL=0: serial)" << std::endl;
+	}
+	else
+	{
+		// Only the first follower calculates the sigma2_noise spectra (and if fn_ref == None, later sets initial guesses for Iref)
+		if (node->rank == 1) { I49_SCOPE("I: initialiseSigma2Noise"); MlOptimiser::initialiseSigma2Noise(); }
+
+		{ I49_SCOPE("I: initialiseReferences"); MlOptimiser::initialiseReferences(); }
+	}
 
 	// Now the first follower broadcasts resulting sigma2_noise to everyone else
 	{ I49_SCOPE("I: Bcast sigma2_noise (waits for rank 1)");

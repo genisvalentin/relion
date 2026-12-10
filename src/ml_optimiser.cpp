@@ -2116,6 +2116,11 @@ void MlOptimiser::initialiseGeneral(int rank)
         // Read in the experimental image metadata
         // If do_preread_images: only the leader reads all images into RAM
         bool do_preread = (do_preread_images) ? (do_parallel_disc_io || rank == 0) : false;
+        if (do_preread && i93_defer_preread)
+        {
+            do_preread = false;          // I93-S2: read later, only the images this rank uses
+            i93_preread_pending = true;
+        }
         bool is_helical_segment = (do_helical_refine) || ((mymodel.ref_dim == 2) && (helical_tube_outer_diameter > 0.));
         int myverb = (rank==0) ? 1 : 0;
         { I49_SCOPE("I: mydata.read (incl. preread)");
@@ -2892,6 +2897,8 @@ void MlOptimiser::calculateSumOfPowerSpectraAndAverageImage(MultidimArray<RFLOAT
         Image<RFLOAT> img;
         if (do_preread_images && do_parallel_disc_io)
         {
+            if (NZYXSIZE(mydata.particles[part_id].img) == 0)   // I93-S2 guard: never use a particle that was not pre-read
+                REPORT_ERROR("calculateSumOfPowerSpectraAndAverageImage: particle " + integerToString(part_id) + " was not pre-read");
             img().reshape(mydata.particles[part_id].img);
             FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(mydata.particles[part_id].img)
             {
@@ -6505,6 +6512,8 @@ void MlOptimiser::getFourierTransformsAndCtfs(
         // If all followers had preread images into RAM: get those now
         if (do_preread_images)
         {
+            if (NZYXSIZE(mydata.particles[part_id].img) == 0)   // I93-S2 guard: never use a particle that was not pre-read
+                REPORT_ERROR("getFourierTransformsAndCtfs: particle " + integerToString(part_id) + " was not pre-read");
             img().reshape(mydata.particles[part_id].img);
 
             FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(mydata.particles[part_id].img)

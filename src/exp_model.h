@@ -386,6 +386,12 @@ public:
 		bool need_tiltpsipriors_for_helical_refine = false,
         bool set_offset_priors_to_offsets = false, int verb = 0);
 
+	// I93-S2: pre-read the images of the particles with need[p] != 0 (all particles if need is empty) on nr_threads
+	// threads, one open-file handle per thread. Same reader, arguments and bytes as the serial pre-read in read().
+	// check: afterwards read every needed image again serially and compare it bytewise (REPORT_ERROR on a mismatch).
+	// Returns the number of images read.
+	long i93PrereadImages(const std::vector<char> &need, int nr_threads, bool check);
+
 	// Write
 	void write(FileName fn_root, bool remove_offset_priors = false);
 

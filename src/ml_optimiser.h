@@ -1235,6 +1235,11 @@ public:
 	// testbed I59: parallel per-image part of calculateSumOfPowerSpectraAndAverageImage(); false = not applicable
 	bool i59SumOfPowerSpectraParallel(MultidimArray<RFLOAT> &Mavg, bool myverb, int barstep);
 
+	// I93-S2: set by MlOptimiserMpi before initialiseGeneral: skip the pre-read inside mydata.read(); the MPI
+	// initialisation then pre-reads only the images each rank uses (i93_preread_pending), on nr_threads threads.
+	bool i93_defer_preread = false;
+	bool i93_preread_pending = false;
+
 	// Adjust angular sampling based on the expected angular accuracies for auto-refine procedure
 	void updateAngularSampling(bool verb = true);
 

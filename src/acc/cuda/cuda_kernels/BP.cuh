@@ -1158,9 +1158,7 @@ __global__ void __launch_bounds__(BP8_THREADS) cuda_kernel_backproject3D_bp8(
 		int mdl_inity,
 		int mdl_initz,
 		const float2 * __restrict__ g_tab = nullptr,
-		unsigned long long *g_chk = nullptr,
-		const unsigned * __restrict__ g_act = nullptr,   // I93-P1: active-pixel list (thread slot -> pixel), or null
-		unsigned n_act = 0)
+		unsigned long long *g_chk = nullptr)
 {
 	// slice 6 PACK: s_pw holds (weight, translation index as bits) pairs, read through s_pwt
 	__shared__ __align__(8) XFLOAT s_pw[PACK ? 2 * BP8_CAP_PAIRS : BP8_CAP_PAIRS];
@@ -1175,10 +1173,9 @@ __global__ void __launch_bounds__(BP8_THREADS) cuda_kernel_backproject3D_bp8(
 
 	const unsigned tid = threadIdx.x;
 	const unsigned lane = tid & 31u, warp = tid >> 5;
-	// I93-P1: with an active list, thread slot s handles pixel g_act[s]; every per-pixel operation below is unchanged
-	const unsigned slot = blockIdx.x * BP8_THREADS + tid;
-	const bool in_img = (g_act != nullptr) ? (slot < n_act) : (slot < img_xy);
-	const unsigned px = in_img ? ((g_act != nullptr) ? __ldg(&g_act[slot]) : slot) : 0u;
+	const unsigned pixel = blockIdx.x * BP8_THREADS + tid;
+	const bool in_img = pixel < img_xy;
+	const unsigned px = in_img ? pixel : 0u;
 	const int x = px % img_x;
 	int y = px / img_x;
 	if (y > (int)(img_y / 2))

@@ -1301,6 +1301,92 @@ void getFourierTransformsAndCtfs(long int part_id,
 			MultidimArray<Complex> Fsum_obody;
 			Fsum_obody.initZeros(Fimg);
 
+			// I72-G2: the stock tail (CTF, subtraction, masked FFT pair, refined-offset shift) as a function of its three
+			// arrays, so that RELION_I72_DEV=2 can replay it on copies
+			auto i72_host_tail = [&](MultidimArray<Complex> &Fsum_obody, MultidimArray<Complex> &i72_fimg,
+			                         MultidimArray<Complex> &i72_fimg_nomask)
+			{
+			// Now that we have all the summed projections of the obodies, apply CTF, masks etc
+			// Apply the CTF to this reference projection
+			if (baseMLO->do_ctf_correction)
+			{
+				FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(Fsum_obody)
+				{
+					DIRECT_MULTIDIM_ELEM(Fsum_obody, n) *= DIRECT_MULTIDIM_ELEM(Fctf, n);
+				}
+
+				// Also do phase modulation, for beam tilt correction and other asymmetric aberrations
+				baseMLO->mydata.obsModel.demodulatePhase(optics_group, Fsum_obody, true); // true means do_modulate_instead
+				baseMLO->mydata.obsModel.divideByMtf(optics_group, Fsum_obody, true); // true means do_multiply_instead
+
+			}
+
+			// Subtract the other-body FT from the current image FT
+			// First the unmasked one, which will be used for reconstruction
+			// Only do this if the flag below is true. Otherwise, use the original particles for reconstruction
+			if (baseMLO->do_reconstruct_subtracted_bodies)
+				i72_fimg_nomask -= Fsum_obody;
+
+			// For the masked one, have to mask outside the circular mask to prevent negative values outside the mask in the subtracted image!
+			const int i72 = i72HostSubMode();
+			MultidimArray<Complex> i72_ref;
+			if (i72 == 2)
+				i72_ref = Fsum_obody;
+			if (i72 == 0 || i72 == 2)
+			{
+				MultidimArray<Complex> &F = (i72 == 2) ? i72_ref : Fsum_obody;
+				CenterFFTbySign(F);
+				windowFourierTransform(F, Faux, baseMLO->image_full_size[optics_group]);
+				accMLO->transformer.inverseFourierTransform(Faux, img());
+
+				softMaskOutsideMap(img(), my_mask_radius, (RFLOAT)baseMLO->width_mask_edge);
+
+				// And back to Fourier space now
+				accMLO->transformer.FourierTransform(img(), Faux);
+				windowFourierTransform(Faux, F, baseMLO->image_current_size[optics_group]);
+				CenterFFTbySign(F);
+			}
+			if (i72 != 0)
+			{
+				// I72-H1: same steps on a per-worker scratch array (plans reused) with the cached soft-mask geometry
+				thread_local MultidimArray<RFLOAT> i72_img;
+				if (!i72_img.sameShape(img()))
+					i72_img.resize(img());
+				i72_img.xinit = img().xinit; i72_img.yinit = img().yinit; i72_img.zinit = img().zinit;
+				CenterFFTbySign(Fsum_obody);
+				windowFourierTransform(Fsum_obody, Faux, baseMLO->image_full_size[optics_group]);
+				accMLO->transformer.inverseFourierTransform(Faux, i72_img);
+				i72SoftMaskOutsideMap(i72_img, my_mask_radius, (RFLOAT)baseMLO->width_mask_edge);
+				accMLO->transformer.FourierTransform(i72_img, Faux);
+				windowFourierTransform(Faux, Fsum_obody, baseMLO->image_current_size[optics_group]);
+				CenterFFTbySign(Fsum_obody);
+				if (i72 == 2)
+				{
+					if (!i72_ref.sameShape(Fsum_obody) || std::memcmp(MULTIDIM_ARRAY(i72_ref), MULTIDIM_ARRAY(Fsum_obody),
+					                                                  MULTIDIM_SIZE(Fsum_obody) * sizeof(Complex)) != 0)
+						REPORT_ERROR("I72_CHECK: masked other-body sum differs from the stock code");
+					static std::atomic<long> n_ok(0);
+					const long q = ++n_ok;
+					if ((q & (q - 1)) == 0)
+						std::cerr << " I72_CHECK ok " << q << std::endl;
+				}
+			}
+
+			// Subtract the other-body FT from the masked exp_Fimgs
+			i72_fimg -= Fsum_obody;
+
+			// 23jul17: NEW: as we haven't applied the (nonROUNDED!!)  my_refined_ibody_offset yet, do this now in the FourierTransform
+			Faux = i72_fimg;
+			shiftImageInFourierTransform(Faux, i72_fimg, (RFLOAT)baseMLO->image_full_size[optics_group],
+					XX(my_refined_ibody_offset), YY(my_refined_ibody_offset),
+                    (accMLO->shiftsIs3D) ? ZZ(my_refined_ibody_offset) : 0);
+			Faux = i72_fimg_nomask;
+			shiftImageInFourierTransform(Faux, i72_fimg_nomask, (RFLOAT)baseMLO->image_full_size[optics_group],
+					XX(my_refined_ibody_offset), YY(my_refined_ibody_offset),
+                    (accMLO->shiftsIs3D) ? ZZ(my_refined_ibody_offset) : 0);
+			};
+			bool i72d_done = false;
+
 			// I72-G1: the other-body sum on the GPU (src/acc/cuda/i72_obody.cuh); the host loop below is the stock
 			// producer, used when RELION_I72_GPU=0, for ineligible inputs, and as the reference in mode 2
 			bool i72g_done = false;
@@ -1383,9 +1469,88 @@ void getFourierTransformsAndCtfs(long int part_id,
 					const int nthr = 128;
 					i72g::obody_sum<<<(Y * X + nthr - 1) / nthr, nthr, 0, d.getStream()>>>(~d, Y, X, B);
 					LAUNCH_HANDLE_ERROR(cudaGetLastError());
-					d.cpToHost();
-					d.streamSync();
 					i72g_done = true;
+					// I72-G2: the rest of the subtraction on the device (i72_obody.cuh); host tail otherwise
+					const int dmode = i72g::devMode();
+					const int Yf = baseMLO->image_full_size[optics_group];
+					const bool do_ctf = baseMLO->do_ctf_correction;
+					const bool dev_ok = dmode != 0 && i72g_mode == 1 && !baseMLO->mydata.obsModel.hasOddZernike &&
+					                    !baseMLO->mydata.obsModel.hasMultipleMtfs && Yf % 2 == 0 && Y % 2 == 0 && Yf >= Y &&
+					                    X == Y / 2 + 1 && op.Fimg.at(img_id).sameShape(Fsum_obody) &&
+					                    op.Fimg_nomask.at(img_id).sameShape(Fsum_obody) &&
+					                    (!do_ctf || (long)NZYXSIZE(Fctf) == (long)Y * X);
+					i72g::FftPair *fp = dev_ok ? i72g::plans(Yf) : NULL;
+					if (dev_ok && fp != NULL)
+					{
+						MultidimArray<Complex> chk_img, chk_nomask;
+						if (dmode == 2)
+						{
+							d.cpToHost();
+							d.streamSync();
+							chk_img = op.Fimg.at(img_id);
+							chk_nomask = op.Fimg_nomask.at(img_id);
+						}
+						const cudaStream_t st = d.getStream();
+						const int Xf = Yf / 2 + 1;
+						const int par = (int)((STARTINGY(Fsum_obody) + STARTINGX(Fsum_obody)) & 1);
+						AccPtr<double> dctf = ptrFactory.make<double>(do_ctf ? (size_t)Y * X : (size_t)1);
+						AccPtr<double> dimg = ptrFactory.make<double>((size_t)2 * Y * X);
+						AccPtr<double> dnom = ptrFactory.make<double>((size_t)2 * Y * X);
+						AccPtr<double> dfull = ptrFactory.make<double>((size_t)2 * Yf * Xf);
+						AccPtr<double> dreal = ptrFactory.make<double>((size_t)Yf * Yf);
+						AccPtr<double> dbg = ptrFactory.make<double>((size_t)1);
+						dimg.setHostPtr((double *)MULTIDIM_ARRAY(op.Fimg.at(img_id)));
+						dnom.setHostPtr((double *)MULTIDIM_ARRAY(op.Fimg_nomask.at(img_id)));
+						dctf.deviceAlloc(); dimg.deviceAlloc(); dnom.deviceAlloc(); dfull.deviceAlloc(); dreal.deviceAlloc(); dbg.deviceAlloc();
+						if (do_ctf)
+						{
+							dctf.setHostPtr((double *)MULTIDIM_ARRAY(Fctf));
+							dctf.cpToDevice();
+						}
+						dimg.cpToDevice();
+						dnom.cpToDevice();
+						HANDLE_ERROR(cudaMemsetAsync(~dfull, 0, (size_t)2 * Yf * Xf * sizeof(double), st));
+						i72g::dev_ctf_window_up<<<(Y * X + nthr - 1) / nthr, nthr, 0, st>>>(~d, do_ctf ? ~dctf : NULL, ~dfull, Y, X, Yf, Xf, par);
+						LAUNCH_HANDLE_ERROR(cudaGetLastError());
+						cufftSetStream(fp->inv, st);
+						cufftSetStream(fp->fwd, st);
+						if (cufftExecZ2D(fp->inv, (cufftDoubleComplex *)~dfull, ~dreal) != CUFFT_SUCCESS)
+							REPORT_ERROR("I72-G2: cufftExecZ2D failed");
+						RFLOAT radius = my_mask_radius;
+						if (radius < 0)
+							radius = (RFLOAT)Yf / 2.;
+						i72g::dev_mask_sum<<<1, 256, 0, st>>>(~dreal, Yf, radius, (RFLOAT)baseMLO->width_mask_edge, ~dbg);
+						i72g::dev_mask_apply<<<(Yf * Yf + 255) / 256, 256, 0, st>>>(~dreal, Yf, radius, (RFLOAT)baseMLO->width_mask_edge, ~dbg);
+						LAUNCH_HANDLE_ERROR(cudaGetLastError());
+						if (cufftExecD2Z(fp->fwd, ~dreal, (cufftDoubleComplex *)~dfull) != CUFFT_SUCCESS)
+							REPORT_ERROR("I72-G2: cufftExecD2Z failed");
+						RFLOAT sx = XX(my_refined_ibody_offset), sy = YY(my_refined_ibody_offset);
+						const RFLOAT oridim = (RFLOAT)baseMLO->image_full_size[optics_group];
+						sx /= -oridim;
+						sy /= -oridim;
+						const int noshift = (ABS(sx) < XMIPP_EQUAL_ACCURACY && ABS(sy) < XMIPP_EQUAL_ACCURACY) ? 1 : 0;
+						i72g::dev_window_down_subtract<<<(Y * X + nthr - 1) / nthr, nthr, 0, st>>>(~dfull, Yf, Xf,
+								(double)((unsigned long)Yf * (unsigned long)Yf), ~d, ~dimg, ~dnom, Y, X, par,
+								baseMLO->do_reconstruct_subtracted_bodies ? 1 : 0, sx, sy, noshift);
+						LAUNCH_HANDLE_ERROR(cudaGetLastError());
+						dimg.cpToHost();
+						dnom.cpToHost();
+						dimg.streamSync();
+						i72d_done = true;
+						if (dmode == 2)
+						{
+							i72_host_tail(Fsum_obody, chk_img, chk_nomask);
+							i72g::compareTail((const double *)MULTIDIM_ARRAY(chk_img), (const double *)MULTIDIM_ARRAY(op.Fimg.at(img_id)),
+							                  (const double *)MULTIDIM_ARRAY(chk_nomask), (const double *)MULTIDIM_ARRAY(op.Fimg_nomask.at(img_id)),
+							                  (size_t)2 * Y * X);
+						}
+					}
+					else
+					{
+						d.cpToHost();
+						d.streamSync();
+					}
+					i72g::countDev(i72d_done);
 				}
 				i72g::count(ok);
 			}
@@ -1479,84 +1644,8 @@ void getFourierTransformsAndCtfs(long int part_id,
 			}
 #endif
 
-			// Now that we have all the summed projections of the obodies, apply CTF, masks etc
-			// Apply the CTF to this reference projection
-			if (baseMLO->do_ctf_correction)
-			{
-				FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(Fsum_obody)
-				{
-					DIRECT_MULTIDIM_ELEM(Fsum_obody, n) *= DIRECT_MULTIDIM_ELEM(Fctf, n);
-				}
-
-				// Also do phase modulation, for beam tilt correction and other asymmetric aberrations
-				baseMLO->mydata.obsModel.demodulatePhase(optics_group, Fsum_obody, true); // true means do_modulate_instead
-				baseMLO->mydata.obsModel.divideByMtf(optics_group, Fsum_obody, true); // true means do_multiply_instead
-
-			}
-
-			// Subtract the other-body FT from the current image FT
-			// First the unmasked one, which will be used for reconstruction
-			// Only do this if the flag below is true. Otherwise, use the original particles for reconstruction
-			if (baseMLO->do_reconstruct_subtracted_bodies)
-				op.Fimg_nomask.at(img_id) -= Fsum_obody;
-
-			// For the masked one, have to mask outside the circular mask to prevent negative values outside the mask in the subtracted image!
-			const int i72 = i72HostSubMode();
-			MultidimArray<Complex> i72_ref;
-			if (i72 == 2)
-				i72_ref = Fsum_obody;
-			if (i72 == 0 || i72 == 2)
-			{
-				MultidimArray<Complex> &F = (i72 == 2) ? i72_ref : Fsum_obody;
-				CenterFFTbySign(F);
-				windowFourierTransform(F, Faux, baseMLO->image_full_size[optics_group]);
-				accMLO->transformer.inverseFourierTransform(Faux, img());
-
-				softMaskOutsideMap(img(), my_mask_radius, (RFLOAT)baseMLO->width_mask_edge);
-
-				// And back to Fourier space now
-				accMLO->transformer.FourierTransform(img(), Faux);
-				windowFourierTransform(Faux, F, baseMLO->image_current_size[optics_group]);
-				CenterFFTbySign(F);
-			}
-			if (i72 != 0)
-			{
-				// I72-H1: same steps on a per-worker scratch array (plans reused) with the cached soft-mask geometry
-				thread_local MultidimArray<RFLOAT> i72_img;
-				if (!i72_img.sameShape(img()))
-					i72_img.resize(img());
-				i72_img.xinit = img().xinit; i72_img.yinit = img().yinit; i72_img.zinit = img().zinit;
-				CenterFFTbySign(Fsum_obody);
-				windowFourierTransform(Fsum_obody, Faux, baseMLO->image_full_size[optics_group]);
-				accMLO->transformer.inverseFourierTransform(Faux, i72_img);
-				i72SoftMaskOutsideMap(i72_img, my_mask_radius, (RFLOAT)baseMLO->width_mask_edge);
-				accMLO->transformer.FourierTransform(i72_img, Faux);
-				windowFourierTransform(Faux, Fsum_obody, baseMLO->image_current_size[optics_group]);
-				CenterFFTbySign(Fsum_obody);
-				if (i72 == 2)
-				{
-					if (!i72_ref.sameShape(Fsum_obody) || std::memcmp(MULTIDIM_ARRAY(i72_ref), MULTIDIM_ARRAY(Fsum_obody),
-					                                                  MULTIDIM_SIZE(Fsum_obody) * sizeof(Complex)) != 0)
-						REPORT_ERROR("I72_CHECK: masked other-body sum differs from the stock code");
-					static std::atomic<long> n_ok(0);
-					const long q = ++n_ok;
-					if ((q & (q - 1)) == 0)
-						std::cerr << " I72_CHECK ok " << q << std::endl;
-				}
-			}
-
-			// Subtract the other-body FT from the masked exp_Fimgs
-			op.Fimg.at(img_id) -= Fsum_obody;
-
-			// 23jul17: NEW: as we haven't applied the (nonROUNDED!!)  my_refined_ibody_offset yet, do this now in the FourierTransform
-			Faux = op.Fimg.at(img_id);
-			shiftImageInFourierTransform(Faux, op.Fimg.at(img_id), (RFLOAT)baseMLO->image_full_size[optics_group],
-					XX(my_refined_ibody_offset), YY(my_refined_ibody_offset),
-                    (accMLO->shiftsIs3D) ? ZZ(my_refined_ibody_offset) : 0);
-			Faux = op.Fimg_nomask.at(img_id);
-			shiftImageInFourierTransform(Faux, op.Fimg_nomask.at(img_id), (RFLOAT)baseMLO->image_full_size[optics_group],
-					XX(my_refined_ibody_offset), YY(my_refined_ibody_offset),
-                    (accMLO->shiftsIs3D) ? ZZ(my_refined_ibody_offset) : 0);
+			if (!i72d_done)
+				i72_host_tail(Fsum_obody, op.Fimg.at(img_id), op.Fimg_nomask.at(img_id));
 		} // end if mymodel.nr_bodies > 1
 
 

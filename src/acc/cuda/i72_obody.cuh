@@ -15,6 +15,7 @@
 // (statistics on stderr; the GPU sum is used, so outputs equal mode 1).
 
 #include <cuda_runtime.h>
+#include <cufft.h>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -213,6 +214,209 @@ inline void debugOne(Body b, int Y, int X, const double *host, cudaStream_t s)
 	std::fprintf(stderr, " I72_GPU_DEBUG Y=%d X=%d maxhost=%.4e maxdiff=%.4e at i=%d j=%d host=(%.6e,%.6e) dev=(%.6e,%.6e) dims=%d,%d,%d init=%d,%d rmax2=%.1f a=%.6f,%.6f,%.6f,%.6f,%.6f,%.6f\n",
 	             Y, X, mh, md, i, j, host[2 * n], host[2 * n + 1], h[2 * n], h[2 * n + 1], b.xdim, b.ydim, b.zdim, b.yinit, b.zinit,
 	             b.rmax2, b.a00, b.a01, b.a10, b.a11, b.a20, b.a21);
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// I72-G2: the rest of the subtraction on the device, after the G1 sum (stock order, all double):
+//   Fsum *= Fctf; Fimg_nomask -= Fsum (if reconstructing subtracted bodies);
+//   CenterFFTbySign(Fsum); window to the full size; inverse FFT; softMaskOutsideMap(radius, edge) (stock background
+//   fill); forward FFT (/ size); window to the current size; CenterFFTbySign; Fimg -= result;
+//   shift Fimg and Fimg_nomask by the refined body offset (shiftImageInFourierTransform).
+// Eligible when the phase demodulation and MTF calls are no-ops (no odd Zernikes, a single MTF). cuFFT replaces FFTW
+// and the background sum is a fixed-order block reduction, so results differ from the host at double rounding only.
+// RELION_I72_DEV: 0 = host tail (G1 sum downloaded), 1 = device tail (default), 2 = both, compare, continue with device.
+inline int devMode()
+{
+	static const int m = [] { const char *e = std::getenv("RELION_I72_DEV"); return (e != NULL && *e) ? std::atoi(e) : 1; }();
+	return m;
+}
+
+#define I72_PI 3.14159265358979323846
+
+// Fsum *= ctf (in place, kept for Fimg_nomask), then sign and window up into full (zeroed): windowFourierTransform
+// copies FFTW-logical (ip, j) with ip^2 + j^2 <= (X-1)^2 when growing, everything when the size is unchanged.
+static __global__ void dev_ctf_window_up(double *__restrict__ F, const double *__restrict__ ctf, double *__restrict__ full,
+                                         int Y, int X, int Yf, int Xf, int par)
+{
+	const int n = blockIdx.x * blockDim.x + threadIdx.x;
+	if (n >= Y * X)
+		return;
+	const int i = n / X, j = n - (n / X) * X;
+	double vr = F[2 * (size_t)n], vi = F[2 * (size_t)n + 1];
+	if (ctf != NULL)
+	{
+		const double c = ctf[n];
+		vr *= c;
+		vi *= c;
+		F[2 * (size_t)n] = vr;
+		F[2 * (size_t)n + 1] = vi;
+	}
+	if (((i + j + par) & 1) != 0) { vr = -vr; vi = -vi; }
+	const int ip = (i < X) ? i : i - Y;
+	if (Yf == Y || ip * ip + j * j <= (X - 1) * (X - 1))
+	{
+		const size_t o = (size_t)((ip < 0) ? ip + Yf : ip) * Xf + j;
+		full[2 * o] = vr;
+		full[2 * o + 1] = vi;
+	}
+}
+
+// softMaskOutsideMap background: one block, fixed per-thread stride and tree order (deterministic)
+static __global__ void dev_mask_sum(const double *__restrict__ img, int N, double radius, double width, double *__restrict__ bg)
+{
+	__shared__ double s1[256], s2[256];
+	double a = 0., b = 0.;
+	const double radius_p = radius + width;
+	const int h = N / 2;
+	for (int p = threadIdx.x; p < N * N; p += blockDim.x)
+	{
+		const int li = p / N - h, lj = p % N - h;
+		const double r = sqrt((double)(li * li + lj * lj));
+		if (r < radius)
+			continue;
+		if (r > radius_p) { a += 1.; b += img[p]; }
+		else
+		{
+			const double rc = 0.5 + 0.5 * cos(I72_PI * (radius_p - r) / width);
+			a += rc;
+			b += rc * img[p];
+		}
+	}
+	s1[threadIdx.x] = a;
+	s2[threadIdx.x] = b;
+	__syncthreads();
+	for (int w = blockDim.x / 2; w > 0; w >>= 1)
+	{
+		if (threadIdx.x < w) { s1[threadIdx.x] += s1[threadIdx.x + w]; s2[threadIdx.x] += s2[threadIdx.x + w]; }
+		__syncthreads();
+	}
+	if (threadIdx.x == 0)
+		bg[0] = s2[0] / s1[0];
+}
+
+static __global__ void dev_mask_apply(double *__restrict__ img, int N, double radius, double width, const double *__restrict__ bg)
+{
+	const int p = blockIdx.x * blockDim.x + threadIdx.x;
+	if (p >= N * N)
+		return;
+	const int h = N / 2;
+	const int li = p / N - h, lj = p % N - h;
+	const double r = sqrt((double)(li * li + lj * lj));
+	if (r < radius)
+		return;
+	const double radius_p = radius + width;
+	const double s = bg[0];
+	if (r > radius_p)
+		img[p] = s;
+	else
+	{
+		const double rc = 0.5 + 0.5 * cos(I72_PI * (radius_p - r) / width);
+		img[p] = (1 - rc) * img[p] + rc * s;
+	}
+}
+
+static __device__ __forceinline__ void dev_shift(double &vr, double &vi, int x, int y, double xs, double ys)
+{
+	double sb, ca;
+	sincos(__dmul_rn(2. * I72_PI, __dadd_rn(__dmul_rn((double)x, xs), __dmul_rn((double)y, ys))), &sb, &ca);
+	const double ac = __dmul_rn(ca, vr), bd = __dmul_rn(sb, vi), abcd = __dmul_rn(__dadd_rn(ca, sb), __dadd_rn(vr, vi));
+	vr = __dsub_rn(ac, bd);
+	vi = __dsub_rn(__dsub_rn(abcd, ac), bd);
+}
+
+// forward result / size, window down, sign, Fimg -= ; Fimg_nomask -= Fsum*ctf (optional); both shifted
+static __global__ void dev_window_down_subtract(const double *__restrict__ full, int Yf, int Xf, double size,
+                                                const double *__restrict__ F, double *__restrict__ img, double *__restrict__ nomask,
+                                                int Y, int X, int par, int do_nomask, double xs, double ys, int noshift)
+{
+	const int n = blockIdx.x * blockDim.x + threadIdx.x;
+	if (n >= Y * X)
+		return;
+	const int i = n / X, j = n - (n / X) * X;
+	const int ip = (i < X) ? i : i - Y;
+	const size_t o = (size_t)((ip < 0) ? ip + Yf : ip) * Xf + j;
+	double mr = full[2 * o] / size, mi = full[2 * o + 1] / size;
+	if (((i + j + par) & 1) != 0) { mr = -mr; mi = -mi; }
+	double ar = img[2 * (size_t)n] - mr, ai = img[2 * (size_t)n + 1] - mi;
+	double br = nomask[2 * (size_t)n], bi = nomask[2 * (size_t)n + 1];
+	if (do_nomask) { br -= F[2 * (size_t)n]; bi -= F[2 * (size_t)n + 1]; }
+	if (!noshift)
+	{
+		// shiftImageInFourierTransform rows: i < X -> y = i, else y = i - Y
+		const int y = (i < X) ? i : i - Y;
+		dev_shift(ar, ai, j, y, xs, ys);
+		dev_shift(br, bi, j, y, xs, ys);
+	}
+	img[2 * (size_t)n] = ar;
+	img[2 * (size_t)n + 1] = ai;
+	nomask[2 * (size_t)n] = br;
+	nomask[2 * (size_t)n + 1] = bi;
+}
+
+struct FftPair
+{
+	int n = 0;
+	cufftHandle inv = 0, fwd = 0;
+	~FftPair()
+	{
+		if (n) { cufftDestroy(inv); cufftDestroy(fwd); }
+	}
+};
+
+// cuFFT plans per worker thread and full size (a worker sees one or two sizes per E-step)
+inline FftPair *plans(int N)
+{
+	thread_local FftPair p[2];
+	thread_local int next = 0;
+	for (FftPair &q : p)
+		if (q.n == N)
+			return &q;
+	FftPair &q = p[next];
+	next = (next + 1) % 2;
+	if (q.n) { cufftDestroy(q.inv); cufftDestroy(q.fwd); q.n = 0; }
+	if (cufftPlan2d(&q.inv, N, N, CUFFT_Z2D) != CUFFT_SUCCESS)
+		return NULL;
+	if (cufftPlan2d(&q.fwd, N, N, CUFFT_D2Z) != CUFFT_SUCCESS)
+	{
+		cufftDestroy(q.inv);
+		return NULL;
+	}
+	q.n = N;
+	return &q;
+}
+
+// Engagement of the device tail (one stderr line per power-of-two count)
+inline void countDev(bool dev)
+{
+	static std::atomic<long> nd(0), nh(0);
+	const long q = dev ? ++nd : ++nh;
+	if ((q & (q - 1)) == 0)
+		std::fprintf(stderr, dev ? " I72_DEV tails %ld\n" : " I72_DEV host_tails %ld\n", q);
+}
+
+// Statistics of mode 2 (per call: max |device - host| / max |host| over Fimg and Fimg_nomask)
+inline void compareTail(const double *hi, const double *di, const double *hn, const double *dn, size_t n2)
+{
+	double m = 0., d = 0.;
+	for (size_t k = 0; k < n2; k++)
+	{
+		m = std::fmax(m, std::fmax(std::fabs(hi[k]), std::fabs(hn[k])));
+		d = std::fmax(d, std::fmax(std::fabs(di[k] - hi[k]), std::fabs(dn[k] - hn[k])));
+	}
+	const double rel = (m > 0.) ? d / m : d;
+	static std::mutex mu;
+	static long calls = 0;
+	static double maxrel = 0.;
+	std::lock_guard<std::mutex> g(mu);
+	calls++;
+	maxrel = std::fmax(maxrel, rel);
+	if (!(rel < 1e-9))
+	{
+		std::fprintf(stderr, " I72_DEV_CHECK FAIL rel=%.3e\n", rel);
+		std::abort();
+	}
+	if ((calls & (calls - 1)) == 0)
+		std::fprintf(stderr, " I72_DEV_CHECK calls=%ld maxrel=%.3e\n", calls, maxrel);
 }
 
 } // namespace i72g

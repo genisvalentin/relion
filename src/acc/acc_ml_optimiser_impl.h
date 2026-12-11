@@ -1698,6 +1698,19 @@ inline void getFourierTransformsAndCtfsStaged(long int part_id,
 // ----------------------------------------------------------------------------
 // ------------------ getAllSquaredDifferencesCoarse --------------------------
 // ----------------------------------------------------------------------------
+// I95: --skip_align on the accelerated path. The sampling object then holds one orientation and one translation per
+// particle (MlOptimiser::expectationSomeParticles), and sp.itrans_min / sp.idir_min / sp.ipsi_min are this particle's
+// index into them, while the kernels' arrays are per particle (relative indices from 0). Sampling lookups must add the
+// base; for every other mode the base is 0, so nothing changes there.
+inline long int i95TransBase(const MlOptimiser *baseMLO, const SamplingParameters &sp)
+{
+	return baseMLO->do_skip_align ? (long int)sp.itrans_min : 0L;
+}
+inline long int i95DirBase(const MlOptimiser *baseMLO, const SamplingParameters &sp)
+{
+	return (baseMLO->do_skip_align || baseMLO->do_skip_rotate) ? (long int)sp.idir_min : 0L;
+}
+
 template <class MlClass>
 void getAllSquaredDifferencesCoarse(
 		unsigned exp_ipass,
@@ -1899,7 +1912,8 @@ void getAllSquaredDifferencesCoarse(
 
 		for (long int itrans = 0; itrans < translation_num; itrans++)
 		{
-			baseMLO->sampling.getTranslationsInPixel(itrans, 0, my_pixel_size, oversampled_translations_x,
+			// I95: with --skip_align the sampling holds one translation per particle; sp.itrans_min is this particle's
+			baseMLO->sampling.getTranslationsInPixel(itrans + i95TransBase(baseMLO, sp), 0, my_pixel_size, oversampled_translations_x,
 					oversampled_translations_y, oversampled_translations_z,
 					(baseMLO->do_helical_refine) && (! baseMLO->ignore_helical_symmetry));
 
@@ -2244,7 +2258,7 @@ void getAllSquaredDifferencesFine(
 		int j = 0;
 		for (long int itrans = 0; itrans < (sp.itrans_max - sp.itrans_min + 1); itrans++)
 		{
-			baseMLO->sampling.getTranslationsInPixel(itrans, baseMLO->adaptive_oversampling, my_pixel_size, oversampled_translations_x,
+			baseMLO->sampling.getTranslationsInPixel(itrans + i95TransBase(baseMLO, sp), baseMLO->adaptive_oversampling, my_pixel_size, oversampled_translations_x,
 					oversampled_translations_y, oversampled_translations_z,
 					(baseMLO->do_helical_refine) && (! baseMLO->ignore_helical_symmetry));
 
@@ -3178,8 +3192,9 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
                     pdf = tdiff2;
                 }
 
-                pdf_offset_zeros[(exp_iclass-sp.iclass_min)*sp.nr_trans + itrans] = pdf_zeros;
-                pdf_offset     [(exp_iclass-sp.iclass_min)*sp.nr_trans + itrans] = pdf;
+                // I95: itrans runs over sampling indices; the array is per (class, translation of this particle)
+                pdf_offset_zeros[(exp_iclass-sp.iclass_min)*sp.nr_trans + itrans - sp.itrans_min] = pdf_zeros;
+                pdf_offset     [(exp_iclass-sp.iclass_min)*sp.nr_trans + itrans - sp.itrans_min] = pdf;
             }
         }
 
@@ -3851,7 +3866,7 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
         //Pregenerate oversampled translation objects for kernel-call
         for (long int itrans = 0, iitrans = 0; itrans < sp.nr_trans; itrans++)
         {
-            baseMLO->sampling.getTranslationsInPixel(itrans, baseMLO->adaptive_oversampling, my_pixel_size,
+            baseMLO->sampling.getTranslationsInPixel(itrans + i95TransBase(baseMLO, sp), baseMLO->adaptive_oversampling, my_pixel_size,
                     oversampled_translations_x, oversampled_translations_y, oversampled_translations_z,
                     (baseMLO->do_helical_refine) && (! baseMLO->ignore_helical_symmetry));
             for (long int iover_trans = 0; iover_trans < sp.nr_oversampled_trans; iover_trans++, iitrans++)
@@ -4028,7 +4043,7 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
     else
         op.max_index.coarseIndexToCoarseIndices(sp);
 
-    baseMLO->sampling.getTranslationsInPixel(op.max_index.itrans, baseMLO->adaptive_oversampling, my_pixel_size,
+    baseMLO->sampling.getTranslationsInPixel(op.max_index.itrans + i95TransBase(baseMLO, sp), baseMLO->adaptive_oversampling, my_pixel_size,
             oversampled_translations_x, oversampled_translations_y, oversampled_translations_z,
             (baseMLO->do_helical_refine) && (! baseMLO->ignore_helical_symmetry));
 
@@ -4040,7 +4055,8 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
            baseMLO->sampling.getOrientations(op.max_index.idir, op.max_index.ipsi, baseMLO->adaptive_oversampling, oversampled_rot, oversampled_tilt, oversampled_psi,
                 op.pointer_dir_nonzeroprior, op.directions_prior, op.pointer_psi_nonzeroprior, op.psi_prior);
 
-    baseMLO->sampling.getOrientations(op.max_index.idir, op.max_index.ipsi, baseMLO->adaptive_oversampling, oversampled_rot, oversampled_tilt, oversampled_psi,
+    baseMLO->sampling.getOrientations(op.max_index.idir + i95DirBase(baseMLO, sp), op.max_index.ipsi + i95DirBase(baseMLO, sp),
+            baseMLO->adaptive_oversampling, oversampled_rot, oversampled_tilt, oversampled_psi,
             op.pointer_dir_nonzeroprior, op.directions_prior, op.pointer_psi_nonzeroprior, op.psi_prior);
 
     RFLOAT rot = oversampled_rot[op.max_index.ioverrot];
@@ -4130,7 +4146,7 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 			for (long int itrans = 0; itrans < (sp.itrans_max - sp.itrans_min + 1); itrans++)
 			{
 				//TODO Called multiple time to generate same list, reuse the same list
-				baseMLO->sampling.getTranslationsInPixel(itrans, baseMLO->adaptive_oversampling, my_pixel_size,
+				baseMLO->sampling.getTranslationsInPixel(itrans + i95TransBase(baseMLO, sp), baseMLO->adaptive_oversampling, my_pixel_size,
 						oversampled_translations_x, oversampled_translations_y, oversampled_translations_z,
 						(baseMLO->do_helical_refine) && (! baseMLO->ignore_helical_symmetry));
 

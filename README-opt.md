@@ -1,6 +1,41 @@
-# RELION optimization v14
+# RELION optimization v15
 
-v14 adds CPU Bayesian polishing optimizations on top of the released v13 CUDA refinement code. No CUDA scoring defaults, sampling, particle box sizes, reference padding or precision defaults changed.
+v15 = v14 (CPU Bayesian polishing) + the CUDA refinement work integrated after v13: multi-body refinement, broad-posterior back-projection, active-pixel scoring, leaner start-up and packed transfers. Every change is on by default where it applies, and each has a runtime opt-out (environment variable, `=0`). No sampling, padding, precision or scoring-policy defaults changed. Pascal keeps the v11 profile: the non-GEMM scorer unless configured with `-DPASCAL_FP32_GEMM=ON`.
+
+## CUDA refinement changes in v15
+
+| Area | Change | Opt-out |
+|---|---|---|
+| Multi-body | Body-prior direction selection from the existing sparse prior scan (I66) | `RELION_I66_BODYPRIOR=0` |
+| Multi-body | Mask × reference and COM translation fused into one threaded pass (I67) | `RELION_I67_REFPREP=0` |
+| Multi-body | Other-body projection, shift and subtraction on the GPU in double precision (I72-G1); host subtraction reuses FFTW plans and soft-mask tables (I72-H1) | `RELION_I72_GPU=0`, `RELION_I72_HOSTSUB=0` |
+| Multi-body | No alternating GPU turns between followers in multi-body iterations (I77) | set `RELION_H10_TURNS=1` to force turns |
+| Multi-body | Leader solvent-corrected FSC: both halves concurrently, each read once, unmasked transform reused for phase randomisation, per-body pipelining (I78) | `RELION_I78_FSC=0` |
+| Memory | Only the interleaved copy of each 3D projector map is kept when every kernel reads it (I91) | `RELION_I91_K1ONLY=0` |
+| Back-projection | Per-image translated-image tables for weighted averaging and BP8, grouped orientations, per-thread translated column (I86); very wide translation sets go to the BB7 path (I88) | `RELION_I86_TAB=0`, `RELION_I86_WGRP=1`, `RELION_I86_BP8COL=0` |
+| Scoring | Active-pixel lists: the coarse diff2 and weighted-average kernels skip pixels with zero inverse noise (I93-P1) | `RELION_I93_D2CACT=0`, `RELION_I93_WAVGACT=0` |
+| Transfers | Row-packed volume transfers for GPU symmetrise/reconstruct and for the projector-map download (I93-V1/V1b) | `RELION_I93_VOLPACK=0`, `RELION_I93_FAUXPACK=0` |
+| Start-up | Threaded particle pre-read, leader-printed host list (no 1 s sleep), initial low-pass overlapped with the noise estimation (I93-S1/S2/S4) | `RELION_I93_PREREAD=0`, `RELION_I93_HOSTLIST=0`, `RELION_I93_INITOVL=0` |
+| Fixes | Fine-job slot overflow with a single fine translation (I61); FFTW planner clean-up deferred while the overlapped start-up thread holds plans (I93 fix; affected CPU-path runs such as `--skip_align` before release) | — |
+
+Local qualification (RTX 2000 Ada, CUDA 13.2, n3/j8; quality = corrected masked FSC within strict gates against the native and earlier-release references):
+- beta-galactosidase L3: 57.8 / 57.6 s against the pinned 601.0 s baseline (10.4×); 58.5 s for the final candidate with the start-up check mode on. Strict FSC pass.
+- Multi-body ribosome (6 bodies, 6k particles, 288 px): 766.4 s vs 1715.2 s native upstream (2.24×); per-body gates pass.
+- TRPV5-50K and RIB-30K full refinements: strict FSC pass (quality transfer, not timed claims).
+
+These are local measurements, not P100 or cluster timings.
+
+## What the refinement log shows (v15)
+
+At the start of `relion_refine_mpi` the leader prints:
+- `RELION version: 5.1.1-relion-opt-v15` (plus `-commit-xxxxxx` when built from Git);
+- `RELION-OPT build:` compiler, build type, host `-march`, CUDA toolkit, `CUDA_ARCH` targets, profile, whether the A2 batched scorer is compiled in and whether `PASCAL_FP32_GEMM` is on;
+- `RELION-OPT MPI:` the MPI library version and rank count; `RELION-OPT host CPU:` the CPU model and online CPUs;
+- `RELION-OPT environment:` either "no overrides" or one `RELION-OPT environment override:` line per set `RELION_*`/`CUDA_*` variable (site paths such as `RELION_SCRATCH_DIR` are not listed).
+
+Each follower prints one `RELION-OPT device:` line per GPU: host, device index, name, `sm_XY`, SM count, clock, memory, driver and runtime versions, and which paths that device uses (batched coarse GEMM, TF32, Volta-class back-projection).
+
+Engagement lines during the run (one per rank or per run, opt-out named on the line): `I93: ...` start-up and active-pixel lines, `I93_D2CACT`/`I93_WAVGACT`/`I93_VOLPACK`/`I93_FAUXPACK` summaries, `I86_TAB`, `A2_STATS`, `I85_NOISE_GRID`, `I82_FINE_JOBS_USED`, `FourierBoxSize:`, and for multi-body runs the I72/I78 lines. `RELION_MSTEP_TIMERS=1` adds per-phase timers (`MSTEP rank=...`) without changing any computation.
 
 ## Bayesian polishing (v14)
 
@@ -18,15 +53,15 @@ Use a C++17 compiler with OpenMP support and the cluster's MPI, FFTW, TIFF and P
 ```sh
 cmake -S . -B build-polish -DCMAKE_BUILD_TYPE=Release \
   -DCUDA=OFF -DGUI=OFF -DFETCH_WEIGHTS=OFF \
-  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v14-polish"
+  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v15-polish"
 cmake --build build-polish --parallel 8
 cmake --install build-polish
-"$HOME/opt/relion-opt-v14-polish/bin/relion_motion_refine" --version
+"$HOME/opt/relion-opt-v15-polish/bin/relion_motion_refine" --version
 ```
 
 For a quicker compile of only the polishing executables, use `cmake --build build-polish --parallel 8 --target motion_refine motion_refine_mpi`, then run them directly from `build-polish/bin/`. Do not run `cmake --install` after that targeted build; RELION's install manifest expects all enabled executables. If the compiler does not recognize the default `x86-64-v3` spelling, use your working v13 host-architecture setting or configure `-DRELION_NATIVE_ARCH=OFF` for portability.
 
-If you also need CUDA refinement, build the full suite with the separate CUDA recipe below. Confirm that CMake logs `Threaded FFTW for polishing:` if you want parallel cold reference FFTs. The archive build reports `5.1.1-relion-opt-v14` without a Git SHA; retain the archive checksum with your build.
+If you also need CUDA refinement, build the full suite with the separate CUDA recipe below. Confirm that CMake logs `Threaded FFTW for polishing:` if you want parallel cold reference FFTs. The archive build reports `5.1.1-relion-opt-v15` without a Git SHA; retain the archive checksum with your build.
 
 ### MPI layout and continuation on 64 GB / 2 × 20-core nodes
 
@@ -36,7 +71,7 @@ Do **not** move from 34.2 GB/rank to two ranks on a 64 GB node on the strength o
 
 When your previous job and all its ranks have exited, you can choose to continue with the same command, input paths, output folder and scientific flags plus `--only_do_unfinished` (GUI Continue already supplies this). Do not run two processes into the same output folder. On a completed-tracks/FCC resume, look for `Skipping reference transforms (no motion fitting needed).` Keep your old installation available for rollback.
 
-## Inherited CUDA refinement changes (v11–v13)
+## Inherited CUDA refinement changes (v11–v13, unchanged in v15)
 
 This is a source release of the optimized RELION 5.1.1 fork, not an upstream RELION release. v12 adds exact host reuse of inverse-noise grids in ordinary single-body 2D CUDA likelihood refinements. Each MPI follower builds its own read-only grids once per iteration; the likelihood and weighted-sum DC rules, sampling, and reconstruction are unchanged. Unsupported modes use the previous path. Set `RELION_I85_NOISE_GRID=0` to opt out. The normal `I85_NOISE_GRID` log lines report how many grids the rank prepared and whether it used the cache; they are not timings.
 
@@ -54,7 +89,7 @@ For a Pascal P100 (`sm_60`), with the CUDA 12 toolkit in `/usr/local/cuda-12.9`:
 cmake -S . -B build-p100 \
   -DCUDAToolkit_ROOT=/usr/local/cuda-12.9 -DCUDA_ARCH=60 \
   -DRELION_NATIVE_ARCH_VALUE=haswell \
-  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v14" -DFETCH_WEIGHTS=OFF
+  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v15" -DFETCH_WEIGHTS=OFF
 cmake --build build-p100 --parallel 8
 cmake --install build-p100
 ```

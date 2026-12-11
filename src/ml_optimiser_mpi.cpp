@@ -29,6 +29,7 @@
 #ifdef _CUDA_ENABLED
 	#include "src/acc/cuda/cuda_ml_optimiser.h"
 	#include "src/acc/cuda/h14_cache.h"
+	#include "src/acc/cuda/architecture_policy.h"
 #elif _HIP_ENABLED
 	#include "src/acc/hip/hip_ml_optimiser.h"
 #elif _SYCL_ENABLED
@@ -77,6 +78,60 @@ static int i93EnvInt(const char *name, int dflt)
     	#define RCTOC(timer,label)
 #endif
 
+extern char **environ;
+
+// relion-opt v15 release logging (no computation): build identity, MPI library, host CPU and every RELION_* / CUDA_*
+// environment override, printed once by the leader; each follower prints its devices and the selected CUDA paths.
+static void relOptPrintBuildAndEnvironment(int nranks)
+{
+	std::cout << "RELION-OPT build: " << g_RELION_BUILD_INFO
+#ifdef RELION_A2_BATCH_ENABLED
+		<< " (A2 batched scorer compiled in)"
+#else
+		<< " (A2 batched scorer compiled out)"
+#endif
+		<< std::endl;
+	char lib[MPI_MAX_LIBRARY_VERSION_STRING] = {0};
+	int len = 0;
+	if (MPI_Get_library_version(lib, &len) == MPI_SUCCESS)
+	{
+		std::string s(lib, len);
+		size_t nl = s.find_first_of("\r\n");
+		if (nl != std::string::npos) s.resize(nl);
+		std::cout << "RELION-OPT MPI: " << s << " ranks=" << nranks << std::endl;
+	}
+	{
+		std::ifstream ci("/proc/cpuinfo");
+		std::string line, model = "unknown";
+		while (std::getline(ci, line))
+			if (line.compare(0, 10, "model name") == 0) { size_t c = line.find(':'); if (c != std::string::npos) model = line.substr(c + 2); break; }
+		std::cout << "RELION-OPT host CPU: " << model << ", online CPUs=" << std::thread::hardware_concurrency() << std::endl;
+	}
+	std::vector<std::string> ov;
+	for (char **e = environ; e != NULL && *e != NULL; e++)
+		if (!strncmp(*e, "RELION_", 7) || !strncmp(*e, "CUDA_", 5))
+		{
+			std::string v(*e);
+			// site paths, launchers and GUI settings are not optimisation switches
+			static const char *site[] = {"RELION_SCRATCH", "RELION_QSUB", "RELION_QUEUE", "RELION_MPI", "RELION_ERROR_LOCAL",
+				"RELION_CTFFIND", "RELION_GCTF", "RELION_MOTIONCOR", "RELION_RESMAP", "RELION_TOPAZ", "RELION_PYTHON",
+				"RELION_SHELL", "RELION_PDFVIEWER", "RELION_MINIMUM_DEDICATED", "RELION_THREAD_MAX", "RELION_ALLOW_CHANGE",
+				"RELION_STD_LAUNCH", "RELION_PDB", "RELION_CHIMERA", "RELION_HELP", "RELION_ALLOW_SAVE", "RELION_SUBMIT"};
+			bool skip = false;
+			for (size_t k = 0; k < sizeof(site) / sizeof(site[0]) && !skip; k++)
+				skip = v.rfind(site[k], 0) == 0;
+			if (skip) continue;
+			ov.push_back(v);
+		}
+	std::sort(ov.begin(), ov.end());
+	if (ov.empty())
+		std::cout << "RELION-OPT environment: no RELION_*/CUDA_* overrides (all optimisations at their release defaults)" << std::endl;
+	else
+		for (size_t i = 0; i < ov.size(); i++)
+			std::cout << "RELION-OPT environment override: " << ov[i] << std::endl;
+	std::cout << std::flush;
+}
+
 void MlOptimiserMpi::read(int argc, char **argv)
 {
 #ifdef DEBUG
@@ -87,7 +142,10 @@ void MlOptimiserMpi::read(int argc, char **argv)
     node = new MpiNode(argc, argv);
 
     if (node->isLeader())
+    {
     	PRINT_VERSION_INFO();
+    	relOptPrintBuildAndEnvironment(node->size);
+    }
 
     // First read in non-parallelisation-dependent variables
     MlOptimiser::read(argc, argv, node->rank);
@@ -412,6 +470,32 @@ void MlOptimiserMpi::initialise()
 #endif
 				gpuOptimiserDeviceMap.push_back(bundleId);
 			}
+#ifdef _CUDA_ENABLED
+			// relion-opt v15 release logging: one line per device of this follower (no computation)
+			for (size_t j = 0; j < gpuDevices.size(); j++)
+			{
+				cudaDeviceProp p;
+				int drv = 0, rt = 0, clk = 0;
+				if (cudaGetDeviceProperties(&p, gpuDevices[j]) != cudaSuccess) { cudaGetLastError(); continue; }
+				cudaDriverGetVersion(&drv);
+				cudaRuntimeGetVersion(&rt);
+				cudaDeviceGetAttribute(&clk, cudaDevAttrClockRate, gpuDevices[j]);
+				char hn[MPI_MAX_PROCESSOR_NAME] = {0};
+				int hl = 0;
+				MPI_Get_processor_name(hn, &hl);
+				bool batched = relion_cuda::allowsBatchedScoring(p.major);
+#ifndef RELION_A2_BATCH_ENABLED
+				batched = false;
+#endif
+				fprintf(stdout, "RELION-OPT device: follower %d on %s device %d = %s, sm_%d%d, %d SMs, %.0f MHz, %.1f GB, driver %d.%d, runtime %d.%d;"
+				        " paths: batched coarse GEMM=%s, TF32=%s, Volta-class back-projection=%s\n",
+				        node->rank, hn, gpuDevices[j], p.name, p.major, p.minor, p.multiProcessorCount, clk / 1000.0,
+				        p.totalGlobalMem / 1073741824.0, drv / 1000, (drv % 1000) / 10, rt / 1000, (rt % 1000) / 10,
+				        batched ? "yes" : "no", relion_cuda::allowsTf32(p.major) && batched ? "yes" : "no",
+				        relion_cuda::allowsVoltaPaths(p.major) ? "yes" : "no");
+				fflush(stdout);
+			}
+#endif
 		}
 
 

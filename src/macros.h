@@ -47,6 +47,7 @@
 
 #define RELION_SHORT_VERSION "5.1.1"
 extern const char *g_RELION_VERSION;
+extern const char *g_RELION_BUILD_INFO;
 
 #include <math.h>
 #include <signal.h>

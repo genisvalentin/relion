@@ -15,6 +15,7 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 | Release | Tag | Commit | Date | Headline (test scope as stated) |
 |---|---|---|---|---|
+| v15 | `relion-opt-v15` | `8fd32445bd98e47bb8c6f15a1062746e25c9034f` | 2026-12-11 | v14 + `opt/int24` CUDA refinement (multi-body, back-projection tables, active-pixel scoring, packed transfers, start-up) and release log lines; FIX-BG-L3 57.2 s from the archive build, strict FSC pass. |
 | v14 | `relion-opt-v14` | `40481766e428415c70441417dc0f252c74285eb7` | 2026-12-10 | CPU polishing: parallel TIFF/recombination and reference FFTs, lower cold RAM and exact resume skip; no tiling or new CUDA refinement claim. |
 | v13 | `relion-opt-v13` | `5119645236dad3e59ba3e5432452261801a40655` | 2026-12-09 | Exact fine-job bitmap reuse and Fourier scoring-window logs; strict masked FSC; no reliable wall gain claimed. |
 | v12 | `relion-opt-v12` | `d2f7f0a03d2ff7d7f5989c850ceb91631d458c0e` | 2026-12-08 | Exact inverse-noise grid reuse; strict FSC in three Ada pairs; local median paired wall −0.90% near repeat spread. |
@@ -35,6 +36,49 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 ## Unreleased
 
 The next work is tracked in [[02-Roadmap]] and [[04-Backlog]].
+
+---
+
+## v15 — relion-opt-v15
+
+- **Tag and artifact:**
+  - Annotated `relion-opt-v15` peels to `8fd32445bd98e47bb8c6f15a1062746e25c9034f`: `opt/int24` @ `80eba324` merged with `relion-opt-v14`, plus one release commit.
+  - Source-only `/workspace/projects/relion-opt-releases/relion-opt-v15.tar.gz`; SHA-256 `e4f4a45aebe10ca1cb7736b1c9a7a572722df0cfedfdee52e260f89ea2c129e3` (adjacent `.sha256`).
+  - Local project release, not published upstream.
+- **Changes since v14 (CUDA refinement; v14's polishing is unchanged):**
+  - **Multi-body:**
+    - [[I66]] body-prior direction selection;
+    - [[I67]] fused mask × reference and COM translation;
+    - [[I72]] other-body subtraction on the GPU and host plan/mask reuse;
+    - [[I77]] no GPU turns in multi-body iterations;
+    - [[I78]] concurrent leader FSC;
+    - [[I91]] single interleaved projector copy.
+  - **Back-projection:**
+    - [[I86]] translated-image tables, grouped weighted averaging, BP8 per-thread column;
+    - [[I88]] wide-translation calls to BB7;
+    - [[I61]] fine-job slot fix.
+  - **[[I93]]:**
+    - active-pixel lists for coarse diff2 and weighted averaging;
+    - row-packed volume and projector-map transfers;
+    - threaded pre-read, leader host list and overlapped initial low-pass;
+    - FFTW clean-up fix.
+  - Every change has a `RELION_*=0` opt-out; `README-opt.md` has the table.
+- **Release logging:**
+  - The leader prints `RELION-OPT build:` (compiler, build type, host `-march`, CUDA toolkit, `CUDA_ARCH`, profile, A2 compiled in or out, `PASCAL_FP32_GEMM`), `RELION-OPT MPI:` (library and ranks) and `RELION-OPT host CPU:`.
+  - It also prints `RELION-OPT environment:`, which is either "no overrides" or one line per set `RELION_*`/`CUDA_*` variable; site paths are excluded.
+  - Each follower prints `RELION-OPT device:` (name, `sm_XY`, SMs, clock, memory, driver and runtime, and the paths that device uses).
+  - Logging only, no computation change.
+- **Verification** (`testbed/runs/REL15/stage`, `stage-v15.sh`):
+  - **Archive build:** fresh non-Git extraction; CMake configure, build and install with CUDA 12.9.1 and `'-DCUDA_ARCH=60;89'`. The `-DCUDA_ARCH=60` configure compiles the A2 scorer out.
+  - **Binaries:** cubins `sm_60` and `sm_89` in both refinement executables; `--version` reports `5.1.1-relion-opt-v15`.
+  - **FIX-BG-L3 from the installed default:** 57.2 s. Strict FSC pass against the pinned baseline (Δ −0.003 / −0.001 Å) and against the same-session native NAT.1 of 2026-12-10 (Δ +0.005 / −0.007 Å). Fourier-box log check passed (21 records); I93 engagement lines present.
+  - **L2-MBSMOKE** (`runs/I66/l3.py --updates 1`): `L2_CANDIDATE_FIRST_UPDATE_PASS`, no I49 fallback.
+  - **Log lines:** present in both runs.
+  - **Draft found and fixed:** the first build printed the MPI library string with its trailing NUL (`stage-r1-nul`). That build was not tagged.
+- **Limitations:**
+  - Runtime was tested on Ada only. P100 was checked by native `sm_60` cubins and the `CUDA_ARCH=60` configure only.
+  - The 10.4× figure is local and relative to the pinned 601 s baseline.
+  - The multi-body 2.24× is from `opt/int23` qualification ([[EXP-I93-EXT]]); v15 itself ran only the one-update smoke.
 
 ---
 

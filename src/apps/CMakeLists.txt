@@ -19,7 +19,7 @@ file(GLOB REL_GUI_SRC "${CMAKE_SOURCE_DIR}/src/manualpicker.cpp" "${CMAKE_SOURCE
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/")
 include(GetGitRevisionDescription)
 get_git_head_revision(GIT_REFSPEC GIT_SHA1_FULL)
-set(RELION_VERSION_SUFFIX "-relion-opt-v13")
+set(RELION_VERSION_SUFFIX "-relion-opt-v14")
 if (GIT_SHA1_FULL)
    string(SUBSTRING ${GIT_SHA1_FULL} 0 6 GIT_SHA1_PREFIX)
    if (NOT GIT_SHA1_PREFIX STREQUAL "GITDIR")
@@ -220,6 +220,31 @@ endif()
 # This is empty for ICC.
 # See https://github.com/3dem/relion/issues/958#issuecomment-1498521352.
 target_link_libraries(relion_lib PUBLIC ${FFTW_LIBRARIES})
+
+# Bayesian polishing builds two large 3D FFT plans at startup. Use the optional
+# threaded companion of the *same* system FFTW and CPU precision, not a second FFTW.
+option(POLISH_FFTW_THREADS "Use FFTW threads for polishing reference transforms when available" ON)
+if(POLISH_FFTW_THREADS AND NOT MKLFFT AND NOT FORCE_OWN_FFTW AND FFTW_FOUND)
+    if(DoublePrec_CPU)
+        set(_polish_base_fft "${_FFTW_DOUBLE}")
+        get_filename_component(_polish_fft_dir "${_polish_base_fft}" DIRECTORY)
+        find_library(POLISH_FFTW3_THREADS NAMES fftw3_threads PATHS "${_polish_fft_dir}" NO_DEFAULT_PATH)
+        set(_polish_fft_threads "${POLISH_FFTW3_THREADS}")
+    else()
+        set(_polish_base_fft "${_FFTW_SINGLE}")
+        get_filename_component(_polish_fft_dir "${_polish_base_fft}" DIRECTORY)
+        find_library(POLISH_FFTW3F_THREADS NAMES fftw3f_threads PATHS "${_polish_fft_dir}" NO_DEFAULT_PATH)
+        set(_polish_fft_threads "${POLISH_FFTW3F_THREADS}")
+    endif()
+    if(_polish_fft_threads)
+        find_package(Threads REQUIRED)
+        set_property(SOURCE "${CMAKE_SOURCE_DIR}/src/jaz/single_particle/motion/motion_refiner.cpp"
+                     APPEND PROPERTY COMPILE_DEFINITIONS RELION_POLISH_FFTW_THREADS)
+        target_link_libraries(relion_lib PRIVATE "${_polish_fft_threads}" "${_polish_base_fft}" Threads::Threads)
+        message(STATUS "Threaded FFTW for polishing: ${_polish_fft_threads}")
+    endif()
+endif()
+
 if(NOT MKLFFT)
 	if(BUILD_OWN_FFTW)
 		add_dependencies(relion_lib own_fftw_lib)

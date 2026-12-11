@@ -40,6 +40,50 @@
 
 using namespace gravis;
 
+namespace
+{
+// The FFTW planning setting is process-wide. During MotionRefiner::init no
+// other work is running in this rank. Restore one thread before particle FFTs.
+class ScopedReferenceFFTThreads
+{
+	bool active = false;
+public:
+	ScopedReferenceFFTThreads(int requested, int verb)
+	{
+		if (requested > 1)
+		{
+#ifdef RELION_POLISH_FFTW_THREADS
+#ifdef RELION_SINGLE_PRECISION
+			active = fftwf_init_threads() != 0;
+			if (active) fftwf_plan_with_nthreads(requested);
+#else
+			active = fftw_init_threads() != 0;
+			if (active) fftw_plan_with_nthreads(requested);
+#endif
+#endif
+			if (!active && verb > 0)
+				std::cerr << " + Threaded FFTW unavailable; using serial reference FFTs." << std::endl;
+		}
+		if (verb > 0)
+			std::cout << " + Reference FFTW threads: " << (active ? requested : 1) << std::endl;
+	}
+
+	~ScopedReferenceFFTThreads()
+	{
+#ifdef RELION_POLISH_FFTW_THREADS
+		if (active)
+		{
+#ifdef RELION_SINGLE_PRECISION
+			fftwf_plan_with_nthreads(1);
+#else
+			fftw_plan_with_nthreads(1);
+#endif
+		}
+#endif
+	}
+};
+}
+
 MotionRefiner::MotionRefiner()
 :	motionParamEstimator(),
 	motionEstimator(),
@@ -63,6 +107,7 @@ void MotionRefiner::read(int argc, char **argv)
 	micrographHandler.firstFrame = textToInteger(parser.getOption("--first_frame", "First move frame to process", "1")) - 1;
 	micrographHandler.lastFrame = textToInteger(parser.getOption("--last_frame", "Last movie frame to process (default is all)", "-1")) - 1;
 	only_do_unfinished = parser.checkOption("--only_do_unfinished", "Skip those steps for which output files already exist.");
+	skipLogPdf = parser.checkOption("--skip_log_pdf", "Do not assemble logfile.pdf (per-micrograph plots and polished particles are unaffected).");
 	verb = textToInteger(parser.getOption("--verb", "Verbosity", "1"));
 	
 	motionEstimator.read(parser, argc, argv);
@@ -72,6 +117,11 @@ void MotionRefiner::read(int argc, char **argv)
 	parser.addSection("Computational options");
 	
 	nr_omp_threads = textToInteger(parser.getOption("--j", "Number of (OMP) threads", "1"));
+	reference_threads = textToInteger(parser.getOption("--reference_threads",
+		"Threads per rank for the 3D reference FFTs (default: --j; 1 disables threading)", "-1"));
+	if (reference_threads == -1) reference_threads = nr_omp_threads;
+	if (nr_omp_threads < 1 || reference_threads < 1)
+		REPORT_ERROR("--j and --reference_threads must specify positive thread counts (or -1 for the reference default).");
 	particlesForFcc = textToInteger(parser.getOption("--B_parts", "Number of particles used for B-factor estimation (negative means all)", "-1"));
 	minMG = textToInteger(parser.getOption("--min_MG", "First micrograph index", "0"));
 	maxMG = textToInteger(parser.getOption("--max_MG", "Last micrograph index (default is to process all)", "-1"));
@@ -314,22 +364,20 @@ void MotionRefiner::init()
 	                  (recombMdts.size() > 0 || !exists(outPath + "shiny" + frameRecombiner.getOutputSuffix() + ".star"));
 	generateStar = frameRecombiner.doingRecombination();
 	
-	bool doAnything = estimateParams || estimateMotion || recombineFrames;
-	bool needsReference = doAnything;
+	const bool needsProjectors = estimateMotion || estimateParams;
+	if (!needsProjectors && !recombineFrames)
+		exit(0); //TODO: To be replaced with RELION_EXIT_SUCCESS
 
-	if (!doAnything) 
-		exit(0); //TODO: To be replaced with RELION_EXIT_SUCCESS	
-	
-	if (needsReference)
+	if (verb > 0) std::cout << " + Reading references ..." << std::endl;
+	// A recombination-only resume needs the grid and FSC cutoff, not map voxels.
 	{
-		if (verb > 0) std::cout << " + Reading references ..." << std::endl;
-		
-		reference.load(verb, debug);
+		const ScopedReferenceFFTThreads fftThreads(needsProjectors ? reference_threads : 1,
+		                                           needsProjectors ? verb : 0);
+		reference.load(verb, debug, needsProjectors);
 	}
-
 	micrographHandler.validatePixelSize(reference.angpix);
-	
-	if (estimateMotion || estimateParams)
+
+	if (needsProjectors)
 	{
 		if (verb > 0) std::cout << " + Initializing motion estimator ..." << std::endl;
 		
@@ -462,8 +510,11 @@ void MotionRefiner::combineEPSAndSTARfiles()
 	}
 	
 	MetaDataTable mdtAll;
-	
-	if (frameRecombiner.doingRecombination())
+	// append() reserves exactly its new length. Avoid reallocating the entire
+	// accumulated row vector for every micrograph in a large polishing job.
+	if (frameRecombiner.doingRecombination()) mdtAll.reserve(mdt0.numberOfObjects());
+
+	if (!skipLogPdf && frameRecombiner.doingRecombination())
 	{
 		if (exists(outPath+"bfactors.eps"))
 		{
@@ -482,7 +533,7 @@ void MotionRefiner::combineEPSAndSTARfiles()
 	{
 		FileName fn_root = getOutputFileNameRoot(outPath, allMdts[g]);
 		
-		if (exists(fn_root+"_tracks.eps"))
+		if (!skipLogPdf && exists(fn_root+"_tracks.eps"))
 		{
 			fn_eps.push_back(fn_root+"_tracks.eps");
 		}
@@ -509,12 +560,7 @@ void MotionRefiner::combineEPSAndSTARfiles()
 			}
 		}
 	}
-	
-	if (fn_eps.size() > 0)
-	{
-		joinMultipleEPSIntoSinglePDF(outPath + "logfile.pdf", fn_eps);
-	}
-	
+
 	if (frameRecombiner.doingRecombination())
 	{
 		for (int og = 0; og < obsModel.numberOfOpticsGroups(); og++)
@@ -555,20 +601,24 @@ void MotionRefiner::combineEPSAndSTARfiles()
 			}
 		}
 
-		obsModel.save(mdtAll, outPath + "shiny" + frameRecombiner.getOutputSuffix() + ".star");
+		const FileName shiny = outPath + "shiny" + frameRecombiner.getOutputSuffix() + ".star";
+		obsModel.save(mdtAll, shiny);
+		if (verb > 0) std::cout << " + Written new particle STAR file in " << shiny << std::endl;
 	}
-	
-	if (verb > 0)
+
+	// Report conversion is not needed to consume the polished particles.
+	if (!fn_eps.empty())
 	{
-		std::cout << " + Done! " << std::endl;
-		std::cout << " + Written logfile in " << outPath << "logfile.pdf" << std::endl;
-		
-		if (frameRecombiner.doingRecombination())
-		{
-			std::cout << " + Written new particle STAR file in "
-					  << outPath << "shiny" + frameRecombiner.getOutputSuffix() + ".star" << std::endl;
-		}
+		if (verb > 0) std::cout << " + Computing polishing report ..." << std::endl;
+		joinMultipleEPSIntoSinglePDF(outPath + "logfile.pdf", fn_eps);
+		if (verb > 0) std::cout << " + Written logfile in " << outPath << "logfile.pdf" << std::endl;
 	}
+	else if (verb > 0 && skipLogPdf)
+	{
+		std::cout << " + Skipping polishing report (--skip_log_pdf)." << std::endl;
+	}
+
+	if (verb > 0) std::cout << " + Done! " << std::endl;
 }
 
 // Get the output filename from the micrograph filename

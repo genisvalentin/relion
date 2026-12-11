@@ -54,7 +54,7 @@ void ReferenceMap::read(IOParser& parser, int argc, char* argv[])
 	paddingFactor = textToFloat(parser.getOption("--pad", "Padding factor", "2"));
 }
 
-void ReferenceMap::load(int verb, bool debug)
+void ReferenceMap::load(int verb, bool debug, bool buildProjectors)
 {
 	if (reconFn0 == "" || reconFn1 == "")
 	{
@@ -89,7 +89,7 @@ void ReferenceMap::load(int verb, bool debug)
 
 	if (debug) std::cout << "reading: " << reconFn0 << "\n";
 
-	maps[0].read(reconFn0);
+	maps[0].read(reconFn0, buildProjectors);
 
 	if ( maps[0].data.xdim != maps[0].data.ydim
 	  || maps[0].data.ydim != maps[0].data.zdim)
@@ -99,7 +99,7 @@ void ReferenceMap::load(int verb, bool debug)
 
 	if (debug) std::cout << "reading: " << reconFn1 << "\n";
 
-	maps[1].read(reconFn1);
+	maps[1].read(reconFn1, buildProjectors);
 
 	if ( maps[1].data.xdim != maps[1].data.ydim
 	  || maps[1].data.ydim != maps[1].data.zdim)
@@ -124,28 +124,38 @@ void ReferenceMap::load(int verb, bool debug)
 
 	if (maskFn != "")
 	{
-		if (verb > 0) std::cout << " + Masking references ...\n";
-
-		Image<RFLOAT> maskedRef;
-
-		mask.read(maskFn);
-
-		ImageOp::multiply(mask, maps[0], maskedRef);
-		maps[0] = maskedRef;
-
-		ImageOp::multiply(mask, maps[1], maskedRef);
-		maps[1] = maskedRef;
-
-		hasMask = true;
+		mask.read(maskFn, buildProjectors);
+		if (!mask.data.sameShape(maps[0].data, true))
+			REPORT_ERROR("Reference mask dimensions differ from the half maps: " + maskFn);
 	}
 
-	if (verb > 0) std::cout << " + Transforming references ...\n";
+	if (buildProjectors)
+	{
+		if (maskFn != "")
+		{
+			if (verb > 0) std::cout << " + Masking references ...\n";
+			ImageOp::multiplyBy(maps[0], mask);
+			ImageOp::multiplyBy(maps[1], mask);
+			hasMask = true;
+			// The projectors need the masked half-maps, not the mask volume.
+			mask.clear();
+		}
 
-	projectors[0] = Projector(s, TRILINEAR, paddingFactor, 10, 2);
-	projectors[0].computeFourierTransformMap(maps[0].data, powSpec[0].data, maps[0].data.xdim);
-
-	projectors[1] = Projector(s, TRILINEAR, paddingFactor, 10, 2);
-	projectors[1].computeFourierTransformMap(maps[1].data, powSpec[1].data, maps[1].data.xdim);
+		if (verb > 0) std::cout << " + Transforming references ..." << std::endl;
+		for (int i = 0; i < 2; ++i)
+		{
+			projectors[i] = Projector(s, TRILINEAR, paddingFactor, 10, 2);
+			projectors[i].computeFourierTransformMap(maps[i].data, powSpec[i].data, s);
+			// Do not retain half 1's real-space voxels during the larger
+			// second FFT peak (half 1's Fourier projector remains live).
+			maps[i].clear();
+		}
+		if (verb > 0) std::cout << " + Reference projectors ready." << std::endl;
+	}
+	else if (verb > 0)
+	{
+		std::cout << " + Skipping reference transforms (no motion fitting needed)." << std::endl;
+	}
 
 	if (fscFn != "")
 	{

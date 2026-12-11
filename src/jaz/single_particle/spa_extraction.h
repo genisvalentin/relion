@@ -70,14 +70,19 @@ std::vector<std::vector<Image<Complex>>> SpaExtraction::extractMovieStackFS(
 		}
 	}
 
+	// Streaming recombination supplies one frame, so give each worker its
+	// own particles and scratch space. Keep the existing multi-frame schedule.
+	const bool splitParticles = fc == 1 && num_threads > 1;
+	const long tasks = splitParticles ? pc : fc;
 	#pragma omp parallel for num_threads(num_threads)
-	for (long int f = 0; f < fc; f++)
+	for (long task = 0; task < tasks; task++)
 	{
-		int tf = omp_get_thread_num();
-
-		for (long p = 0; p < pc; p++)
+		const long f = splitParticles ? 0 : task;
+		const long first = splitParticles ? task : 0;
+		const long end = splitParticles ? task + 1 : pc;
+		const int t = omp_get_thread_num();
+		for (long p = first; p < end; p++)
 		{
-			int t = tf;
 
 			out[p][f] = Image<Complex>(sqMg,sqMg);
 

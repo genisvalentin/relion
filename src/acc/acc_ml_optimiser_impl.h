@@ -1,4 +1,3 @@
-#include <atomic>
 #ifdef _CUDA_ENABLED
 #include "src/acc/cuda/cuda_kernels/diff2_coarse_tiled.cuh"
 #include "src/acc/cuda/cuda_sigfinal.cuh"
@@ -1703,13 +1702,6 @@ inline void getFourierTransformsAndCtfsStaged(long int part_id,
 // particle (MlOptimiser::expectationSomeParticles), and sp.itrans_min / sp.idir_min / sp.ipsi_min are this particle's
 // index into them, while the kernels' arrays are per particle (relative indices from 0). Sampling lookups must add the
 // base; for every other mode the base is 0, so nothing changes there.
-// I95 debug: RELION_I95_DEBUG=N prints the pass results of the first N particles of each rank (stderr)
-inline bool i95Debug(const MlOptimiser *baseMLO, const OptimisationParamters &op)
-{
-	static const long n = [] { const char *e = getenv("RELION_I95_DEBUG"); return (e != NULL && *e) ? atol(e) : 0L; }();
-	static std::atomic<long> calls(0);
-	return n > 0 && calls++ < 2 * n;
-}
 inline long int i95TransBase(const MlOptimiser *baseMLO, const SamplingParameters &sp)
 {
 	return baseMLO->do_skip_align ? (long int)sp.itrans_min : 0L;
@@ -1920,7 +1912,6 @@ void getAllSquaredDifferencesCoarse(
 
 		for (long int itrans = 0; itrans < translation_num; itrans++)
 		{
-			// I95: with --skip_align the sampling holds one translation per particle; sp.itrans_min is this particle's
 			baseMLO->sampling.getTranslationsInPixel(itrans + i95TransBase(baseMLO, sp), 0, my_pixel_size, oversampled_translations_x,
 					oversampled_translations_y, oversampled_translations_z,
 					(baseMLO->do_helical_refine) && (! baseMLO->ignore_helical_symmetry));
@@ -3697,15 +3688,7 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
                     // Take them from the weights that storeWeightedSums actually uses, as the CPU path does.
                     op.sum_weight = cumulative_sum.getAccValueAt(cumulative_sum.getSize() - 1);
                     if (op.sum_weight == 0)
-                    {
-                        fprintf(stderr, "I95_ZERO part=%lu weights=%zu iclass=[%lu,%lu] itrans=%lu w0=%g pdf_off=%g pdf_off_zero=%d sigma2_off=%g old_off=(%g,%g) tr=(%g,%g) prior=(%g,%g)\n",
-                                op.part_id, weightSize, sp.iclass_min, sp.iclass_max, sp.itrans_min, (double)PassWeights.weights.getHostPtr()[0],
-                                (double)pdf_offset.getHostPtr()[0], (int)pdf_offset_zeros.getHostPtr()[0],
-                                (double)baseMLO->mymodel.sigma2_offset, (double)XX(op.old_offset), (double)YY(op.old_offset),
-                                (double)baseMLO->sampling.translations_x[sp.itrans_min], (double)baseMLO->sampling.translations_y[sp.itrans_min],
-                                (double)XX(op.prior), (double)YY(op.prior));
                         CRITICAL(ERRSUMWEIGHTZERO);
-                    }
                     std::pair<size_t, XFLOAT> max_pair = AccUtilities::getArgMaxOnDevice<XFLOAT>(PassWeights.weights);
                     op.max_index.fineIdx = PassWeights.ihidden_overs[max_pair.first];
                     op.max_index.coarseIdx = op.max_index.fineIdx;   // one sample per coarse point
@@ -5377,11 +5360,6 @@ baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_B);
 				CTIC(timer,"convertAllSquaredDifferencesToWeightsCoarse");
 				ACC_STAGE(W_COARSE, convertAllSquaredDifferencesToWeights<MlClass>(ipass, op, sp, baseMLO, myInstance, CoarsePassWeights, FinePassClassMasks, Mweight, ptrFactory, ibody));
                 CTOC(timer,"convertAllSquaredDifferencesToWeightsCoarse");
-				if (i95Debug(baseMLO, op))
-					fprintf(stderr, "I95_DEBUG part=%lu pass0 itrans=[%lu,%lu] idir=[%lu,%lu] nr_trans=%lu nr_dir=%lu nr_psi=%lu min_diff2=%.6g sum_w=%.6g sig_w=%.6g nsig=%ld\n",
-					        op.part_id, sp.itrans_min, sp.itrans_max, sp.idir_min, sp.idir_max, (unsigned long)sp.nr_trans, (unsigned long)sp.nr_dir,
-					        (unsigned long)sp.nr_psi, (double)op.min_diff2, (double)op.sum_weight, (double)op.significant_weight,
-					        (long)std::count(op.Mcoarse_significant.data, op.Mcoarse_significant.data + op.Mcoarse_significant.nzyxdim, true));
 			}
 			else
 			{
@@ -5436,19 +5414,6 @@ baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_D);
 
                 CTIC(timer,"getAllSquaredDifferencesFine");
 				ACC_STAGE(D2_FINE, getAllSquaredDifferencesFine<MlClass>(ipass, op, sp, baseMLO, myInstance, FinePassWeights, FinePassClassMasks, FineProjectionData, ptrFactory, ibody));
-#ifdef _CUDA_ENABLED
-				if (getenv("RELION_I95_DEBUG") != NULL)
-				{
-					double md2 = 0; float w0 = 0; size_t nw = FinePassWeights.weights.getSize();
-					DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
-					DEBUG_HANDLE_ERROR(cudaDeviceSynchronize());
-					DEBUG_HANDLE_ERROR(cudaMemcpy(&md2, &(myInstance->devScalars->min_diff2), sizeof(double), cudaMemcpyDeviceToHost));
-					if (nw > 0) DEBUG_HANDLE_ERROR(cudaMemcpy(&w0, ~FinePassWeights.weights, sizeof(float), cudaMemcpyDeviceToHost));
-					static std::atomic<int> nprint(0);
-					if (nprint++ < 40)
-						fprintf(stderr, "I95_FINE part=%lu iclass=[%lu,%lu] nw=%zu fine_diff2_0=%.8g dev_min_diff2=%.8g\n", op.part_id, sp.iclass_min, sp.iclass_max, nw, (double)w0, md2);
-				}
-#endif
 				CTOC(timer,"getAllSquaredDifferencesFine");
 
 				AccPtr<XFLOAT> Mweight = ptrFactory.make<XFLOAT>(); //DUMMY
@@ -5456,10 +5421,6 @@ baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_D);
 				CTIC(timer,"convertAllSquaredDifferencesToWeightsFine");
                 ACC_STAGE(W_FINE, convertAllSquaredDifferencesToWeights<MlClass>(ipass, op, sp, baseMLO, myInstance, FinePassWeights, FinePassClassMasks, Mweight, ptrFactory, ibody));
                 CTOC(timer,"convertAllSquaredDifferencesToWeightsFine");
-				if (i95Debug(baseMLO, op))
-					fprintf(stderr, "I95_DEBUG part=%lu pass1 orient_all=%lu weights=%zu min_diff2=%.6g sum_w=%.6g sig_w=%.6g max_w=%.6g max_fine=%zu\n",
-					        op.part_id, (unsigned long)FineProjectionData.orientationNumAllClasses, (size_t)FinePassWeights.weights.getSize(),
-					        (double)op.min_diff2, (double)op.sum_weight, (double)op.significant_weight, (double)op.max_weight, (size_t)op.max_index.fineIdx);
 
 			}
 

@@ -8,8 +8,8 @@ test_layer: "L3"
 fixture_id: "FIX-RIB-MB6K"
 policy_id: "POL-GATES"
 execution_state: "running"
-quality_verdict: "Two-iteration same-binary off/on: 6000/6000 same classes, unchanged poses and offsets, map rel-RMS 5.8e-7 to 2.3e-6. Full classification gates pending."
-performance_verdict: "Diagnostic only: 2-iteration wall 24.7 -> 19.8 s; candidate rank 2 transform 0.205 s/8 calls. Full matched timing pending."
+quality_verdict: "j8 A1/B1/B2/A2 all PASS native classification gates; both candidates agree 6000/6000 with A1, main-map rel-RMS 1.413e-7/2.913e-7. Thread sweep and shared-path integration pending."
+performance_verdict: "Same-binary interleaved j8 off 247.6/248.7 s vs on 192.2/190.5 s; means 248.15 -> 191.35 s (-22.89%, -56.80 s, 1.297x). Thread sweep/integration pending."
 provenance: "measured"
 source_shas: ["844ae2e7663fca59d60720e5f168a4a3e1316083", "96888b50aa03769318bb68193a192864576e349d"]
 artifact_paths: ["runs/I95/projector_probe.py", "runs/I95/projector-probe/summary.json", "runs/I95/projector-probe/particle-compare.txt", "runs/I95/build-projector.out", "builds/I95proj/source.sha", "builds/I95proj/executables.sha256", "runs/I95/projector_validate.py", "runs/I95/projector-smoke/summary.json", "runs/I95/projector-smoke/off/run.log", "runs/I95/projector-smoke/on/run.log", "runs/I95/projector-smoke/on/regression.txt", "runs/I95/projector-smoke/particles.txt", "runs/I95/projector-smoke/smoke-map-comparison.txt"]
@@ -66,8 +66,12 @@ Completed arms (remaining arms are still running):
 |---|---|---:|---:|---:|---:|---|
 | A1 | off | 8 | 247.6 | 97.43% | 5.607e-3 | PASS |
 | B1 | on | 8 | 192.2 | 97.43% | 5.607e-3 | PASS |
+| B2 | on | 8 | 190.5 | 97.43% | 5.607e-3 | PASS |
+| A2 | off | 8 | 248.7 | 97.43% | 5.607e-3 | PASS |
 
-B1 vs A1: **6000/6000 identical final classes**, identical occupancies and resolutions; main map rel-RMS 1.413e-7, minor maps 4.362e-5/1.461e-4/1.469e-5. Candidate B1's own update wall is 184.4 s (per-iteration table); repetitions and bracket closure remain pending. B1 intermediates removed after scoring.
+The completed j8 bracket gives **248.15 → 191.35 s, −56.80 s (−22.89%), 1.297×**. This is a same-binary code-only comparison, not the earlier semaphore flag probe. Median GPU clocks are 2145 MHz in B1/B2/A2 vs 2160 MHz in A1; AC online throughout, measured cgroup throttling <=0.10 s per arm. Candidate final classes match A1 for all 6,000 particles in both repeats; main-map rel-RMS 1.413e-7/2.913e-7. A2 vs A1 agrees 99.98%, main-map rel-RMS 1.078e-6. Results are well outside repeat spread; thread sweep and integration are still pending.
+
+B1 vs A1: **6000/6000 identical final classes**, identical occupancies and resolutions; main map rel-RMS 1.413e-7, minor maps 4.362e-5/1.461e-4/1.469e-5. Candidate B1's own update wall is 184.4 s (per-iteration table). B1 intermediates removed after scoring.
 
 A1 vs prior GPU G.1: 99.98% class agreement, main-map rel-RMS 8.000e-7. Per-iteration report is `runs/I95/projector-full/A1/iterations.md` (JSON alongside). Non-final intermediates already removed; only A1's final maps/data/model are retained temporarily as inputs to the remaining same-session comparisons.
 

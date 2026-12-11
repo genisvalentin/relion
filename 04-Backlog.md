@@ -36,7 +36,7 @@ For iteration reduction, start with [[D0]] and see [[02-Roadmap#Next research �
   - **Split:** about 75% volume work (projector set-up, reconstruction), 3 s particle loop.
   - **Plan:** Phase 1 runs the volume work through existing GPU code; Phase 2 is a batched particle E-step (not GEMM-shaped: one pose per particle).
   - **[[EXP-I95-GPU1]]:** the stock CUDA pipeline plus three `--skip_align` fixes (`wp/I95` @ `96888b50`, opt-in `RELION_I95_SKIPALIGN_GPU=1`). 240 s vs 502 s CPU vs 747 s native; gates pass.
-  - **Projector fix in validation:** [[EXP-I95-PROJECTOR]], `wp/I95-projector` @ `844ae2e7`: capacity-aware semaphore scope prevents transient-memory CPU FFT fallback. Same-binary two-iteration regression passes (100% class agreement); full interleaved classification and thread sweep running. Not integrated or released.
+  - **Projector fix, j8 bracket PASS:** [[EXP-I95-PROJECTOR]], `wp/I95-projector` @ `844ae2e7`: capacity-aware semaphore scope prevents transient-memory CPU FFT fallback. Same-binary off 247.6/248.7 → on 192.2/190.5 s (**−22.89%**); candidate final classes match the control 100%, native gates pass. Thread sweep and shared-path integration running. Not integrated or released.
 
 ### CPU Bayesian polishing
 

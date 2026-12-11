@@ -21,7 +21,7 @@ artifact_paths: ["runs/I95/projector_probe.py", "runs/I95/projector-probe/summar
 
 **Projector slice accepted on its qualified branch**, `wp/I95-projector` @ `844ae2e7663fca59d60720e5f168a4a3e1316083` (worktree `src/wt/I95`, build `builds/I95proj`). FIX-RIB-CLS same-binary interleaved control/candidate wall **248.15 → 191.35 s (−22.89%, −56.80 s, 1.297×)**. All classification gates and shared-path integration checks pass. No new dependencies.
 
-The change is default-on within this branch with `RELION_I95_PROJECTOR_ADMISSION=0` as opt-out. Classification itself remains opt-in with `RELION_I95_SKIPALIGN_GPU=1 --gpu 0`. **Not merged into the release lineage or tagged.** Latest release v15 (`8fd32445`) includes v14/CPU polishing and release logging absent from this branch's base; integrating this I95 stack with v15 and qualifying that combined tree is a separate release step. No P100 performance claim or full multi-body transfer claim.
+The change is default-on within this branch with `RELION_I95_PROJECTOR_ADMISSION=0` as opt-out. Classification itself remains opt-in with `RELION_I95_SKIPALIGN_GPU=1 --gpu 0`. **Subsequently merged with v15 and released as v16** @ `8f018c20` after archive/default/rollback qualification ([[EXP-I95-V16-RELEASE]]). The source/build numbers in this note remain the exact donor measurements, not measurements of that later release tree. No P100 performance claim or full multi-body transfer claim.
 
 ## Diagnosis and control
 
@@ -87,4 +87,4 @@ Corrected FSC overlay `projector-integration/fsc-overlay.svg` generated with `re
 
 Every arm's maps/data and per-update model/sampling files were deleted after scoring; A1 final outputs were kept only until the last comparison. Final audit across probe/smoke/full/integration: **zero bulky files left to delete**; fixture and historical gate controls untouched. Build recipe removed object/archive intermediates; source branch and verified candidate executable remain. Testbed free space: 498 GiB reported by `df -h` after cleanup.
 
-Projector slice is complete and accepted locally. I95 remains active for the separately proposed particle-batching work and the existing CPU/native minor-class investigation. Integrate with v15 only on a new combined qualified tree; no release created here.
+Projector slice is complete and accepted locally. I95 remains active for the separately proposed particle-batching work and the existing CPU/native minor-class investigation. The later v16 combined tree is qualified and released in [[EXP-I95-V16-RELEASE]]; no donor measurements in this note were relabeled.

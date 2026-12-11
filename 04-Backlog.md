@@ -36,7 +36,7 @@ For iteration reduction, start with [[D0]] and see [[02-Roadmap#Next research �
   - **Split:** about 75% volume work (projector set-up, reconstruction), 3 s particle loop.
   - **Plan:** Phase 1 runs the volume work through existing GPU code; Phase 2 is a batched particle E-step (not GEMM-shaped: one pose per particle).
   - **[[EXP-I95-GPU1]]:** the stock CUDA pipeline plus three `--skip_align` fixes (`wp/I95` @ `96888b50`, opt-in `RELION_I95_SKIPALIGN_GPU=1`). 240 s vs 502 s CPU vs 747 s native; gates pass.
-  - **Projector fix completed/accepted locally:** [[EXP-I95-PROJECTOR]], `wp/I95-projector` @ `844ae2e7`: same-binary off 247.6/248.7 → on 192.2/190.5 s (**−22.89%**), 100% candidate/control final class agreement, native gates PASS. j12/j16 do not beat j8. BG strict FSC and L2-MBSMOKE PASS; small-projector concurrency retained. Not merged/released; combine with v15 before shipping. Next I95 work is the separate batching proposal and CPU/native minor-class diagnosis.
+  - **Projector fix completed/accepted locally:** [[EXP-I95-PROJECTOR]], `wp/I95-projector` @ `844ae2e7`: same-binary off 247.6/248.7 → on 192.2/190.5 s (**−22.89%**), 100% candidate/control final class agreement, native gates PASS. j12/j16 do not beat j8. BG strict FSC and L2-MBSMOKE PASS; small-projector concurrency retained. **Shipped in [[06-Releases#v16 — relion-opt-v16|v16]]** after combining with v15: archive default classification 190.6 s/native gates PASS, normal `--skip_align --gpu` needs no opt-in, rollback tests PASS ([[EXP-I95-V16-RELEASE]]). Remaining I95 scope is the separate unimplemented batching proposal and CPU/native minor-class diagnosis.
 
 ### CPU Bayesian polishing
 

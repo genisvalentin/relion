@@ -15,6 +15,7 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 | Release | Tag | Commit | Date | Headline (test scope as stated) |
 |---|---|---|---|---|
+| v16 | `relion-opt-v16` | `8f018c20d92e7fe0c6af5e0f30de6bcd22a021cc` | 2026-12-11 | v15 + I95 CUDA no-alignment 3D classification/projector admission; installed default classification 190.6 s, native floor gates PASS. Donor 3.90× vs earlier native CPU; no P100 timing claim. |
 | v15 | `relion-opt-v15` | `8fd32445bd98e47bb8c6f15a1062746e25c9034f` | 2026-12-11 | v14 + `opt/int24` CUDA refinement (multi-body, back-projection tables, active-pixel scoring, packed transfers, start-up) and release log lines; FIX-BG-L3 57.2 s from the archive build, strict FSC pass. |
 | v14 | `relion-opt-v14` | `40481766e428415c70441417dc0f252c74285eb7` | 2026-12-10 | CPU polishing: parallel TIFF/recombination and reference FFTs, lower cold RAM and exact resume skip; no tiling or new CUDA refinement claim. |
 | v13 | `relion-opt-v13` | `5119645236dad3e59ba3e5432452261801a40655` | 2026-12-09 | Exact fine-job bitmap reuse and Fourier scoring-window logs; strict masked FSC; no reliable wall gain claimed. |
@@ -37,7 +38,21 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 The next work is tracked in [[02-Roadmap]] and [[04-Backlog]].
 
-**v16 staging (not yet released):** [[EXP-I95-V16-RELEASE]] records qualification. User authorized integrating [[I95]] into v15. Candidate `8f018c20d92e7fe0c6af5e0f30de6bcd22a021cc` on `release/relion-opt-v16` enables qualified CUDA no-alignment classification by default with `--gpu`, retains CPU/projector opt-outs and unsupported-mode guards. Fresh archive build/install and installed-path gates are running under `runs/REL16/stage`; tagging/delivery remain gated on success.
+## v16 — relion-opt-v16
+
+- **Tag:** annotated `relion-opt-v16` peels to `8f018c20d92e7fe0c6af5e0f30de6bcd22a021cc` (`release/relion-opt-v16`, worktree `src/wt/REL16`). Includes both v15 and the qualified I95 stack through `844ae2e7`; preserves v14 CPU polishing and v15 release logging.
+- **Source artifact:** `/workspace/projects/relion-opt-releases/relion-opt-v16.tar.gz`; SHA-256 `94dfb2f65a5cafd719b994706d81e10459f4c8f181bd2698d99c311d4a231880` (adjacent `.sha256`). Exact tested archive copied and verified at delivery path. Local release, not published upstream.
+- **Changes:** [[I95]] CUDA 3D classification without alignment: correct fixed pose/shift indexing and fine-pass posterior normalization, plus capacity-aware projector admission to avoid transient-memory CPU FFT fallback. Existing CUDA scoring/backprojection pipeline, not a new GEMM/batched-particle driver. No new dependencies or sampling/padding/Pascal GEMM policy changes.
+- **Enable:** normal `--skip_align` plus `--gpu` (or GUI GPU acceleration), no `RELION_*` opt-in. Qualified default is single-body non-helical SPA, 2D particles/3D reference. Other backends, no GPU request, `--skip_rotate`, unsupported geometries and helical/multi-body no-alignment retain CPU behavior. Normal `I95_GPU rank=...` markers confirm the supported route.
+- **Opt-outs:** `RELION_I95_SKIPALIGN_GPU=0` restores CPU-only no-alignment execution; `RELION_I95_PROJECTOR_ADMISSION=0` restores previous projector admission. Truly insufficient device capacity still falls back. GPU particle arithmetic is single precision vs host double; classification is floor-qualified, not bitwise CPU identical.
+- **Measured donor improvement:** FIX-RIB-CLS, 6000 particles, 288 px, K4, 25 iterations, LSU mask, n3/j8: I95 192.2/190.5 s (191.35 mean) vs earlier native 749.1/744.8 s (746.95 mean): **3.90×, −74.38% wall**. Vs earlier optimized CPU 502.3/502.6 s: **2.63×, −61.92%**. Those CPU/native ratios span sessions. The projector change alone has a same-session interleaved same-binary gain **−22.89%, 1.297×**. j12/j16 do not beat j8 ([[EXP-I95-PROJECTOR]]).
+- **Archive qualification:** [[EXP-I95-V16-RELEASE]], `runs/REL16/stage-v16.sh`: clean non-Git standard full CMake build/install, CUDA 12.9.1, Release/Haswell, `CUDA_ARCH=60;89`; native images checked in both refinement executables; Pascal-only configure A2 off; installed version `5.1.1-relion-opt-v16`.
+  - Installed **default classification 190.6 s** (integration observation, not a new timing campaign), native agreement 97.43%, main occupancy 0.8518 vs 0.8522, equal 9.65 Å resolution and map rel-RMS 5.607e-3: gates PASS. Prior GPU agreement 99.98%, main-map rel-RMS 6.165e-7.
+  - Installed **BG L3 57.9 s**, strict corrected masked FSC PASS vs pinned baseline and earlier native; 21 Fourier-box records. **L2-MBSMOKE PASS**, zero I49 fallback lines.
+  - Default GPU/rank engagement, zero projector CPU fallback in diagnostic default, old-projector-policy fallback, CPU opt-out, missing `--gpu` and `--skip_rotate` rollback checks PASS.
+  - Full per-iteration reports/gates and build/installed hashes retained; maps and rebuildable build/export trees cleaned.
+- **Limits:** runtime was Ada only; sm_60 cubins/configure are build coverage, not native P100 runtime or cluster speed. Minor-class differences against native predate I95 and remain under investigation. Particle batching was not implemented; multi-body release check is one update, not a fresh full-map transfer.
+
 
 ---
 

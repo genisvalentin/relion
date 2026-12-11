@@ -2,7 +2,7 @@
 
 Imported results are prior records, not new validation. A positive scientific gate is not a wall gain or release approval; a negative run may still close a question. Compare only matching fixture/regime, protocol, and accounting class. An empty metric means not represented as a comparable scalar; see the evidence note and its receipt. Historical incomplete provenance is explicit.
 
-**Latest completed classification result:** [[EXP-I95-PROJECTOR]] fixes transient-memory projector CPU fallback: same-binary full j8 wall −22.89%, all candidate final classes identical to control, native classification gates PASS, BG strict FSC/L2-MBSMOKE PASS. Qualified branch, not released. [[EXP-X10-PROFILE]] (v7 runtime budget, round-trip census, `--j` sweep, microbenchmarks; source of the [[02-Roadmap#Path to 10× — X10 audit (2026-12-04)|10× plan]]; no performance claim).
+**Latest completed classification result:** [[EXP-I95-PROJECTOR]] fixes transient-memory projector CPU fallback: same-binary full j8 wall −22.89%, all candidate final classes identical to control, native classification gates PASS, BG strict FSC/L2-MBSMOKE PASS. Shipped in v16 after archive/default/rollback qualification ([[EXP-I95-V16-RELEASE]]); installed default classification 190.6 s. [[EXP-X10-PROFILE]] (v7 runtime budget, round-trip census, `--j` sweep, microbenchmarks; source of the [[02-Roadmap#Path to 10× — X10 audit (2026-12-04)|10× plan]]; no performance claim).
 
 **Order-7 H5 check:** [[EXP-H5-ORDER7]] measured a real selector gain (C1 43–50%, D2 5–11%) but no attributable full-refinement gain on D2 beta-gal. Matched default-on j8 median 66.4 s, strict FSC pass, 9.05× versus 601.0 s; no change to the 10× ledger or release.
 

@@ -26,7 +26,8 @@ For iteration reduction, start with [[D0]] and see [[02-Roadmap#Next research �
   FIX-BG-L3 57.8 / 57.6 s, **10.42×**; same session −2.4% against `opt/int22`. S5 (power-spectrum skip) was parked: it does not engage on beta-gal.
 
   **S1 crash fix → `opt/int24` @ `80eba324`** ([[EXP-I95-PROBE]]): a deferred `fftw_cleanup()` while the overlap thread holds plans. CPU-path runs segfaulted on `opt/int22`/`opt/int23`. Exact; beta-gal L3 strict PASS.
-- [[I94]] — ready: accelerate the in-run FSC and the solvent-corrected phase randomisation.
+- [[I94]] — closed (parked): accelerate the in-run FSC and the solvent-corrected phase randomisation.
+  - **Slice 1** ([[EXP-I94-S1]]): the followers compute the transforms. Exact (bitwise curves), but saves only 7.1 s per multi-body run (−0.9%).
   - **Multi-body:** the leader still does 9.25 s of FFT/FSC work per three-body update while both followers wait. Estimated 11–12% of an L3-MBRIB run (UNVERIFIED).
   - **Beta-gal:** `compareTwoHalves` costs 1.3 s per run.
   - **Designs:** move the exact transforms to the followers, then optionally cuFFT.
@@ -34,6 +35,8 @@ For iteration reduction, start with [[D0]] and see [[02-Roadmap#Next research �
   - **Probe on FIX-RIB-CLS** (FIX-RIB-MB6K particles with the user's LSU mask, K = 4): native 25 s, `opt/int24` 18.5 s per iteration.
   - **Split:** about 75% volume work (projector set-up, reconstruction), 3 s particle loop.
   - **Plan:** Phase 1 runs the volume work through existing GPU code; Phase 2 is a batched particle E-step (not GEMM-shaped: one pose per particle).
+  - **[[EXP-I95-GPU1]]:** the stock CUDA pipeline plus three `--skip_align` fixes (`wp/I95` @ `96888b50`, opt-in `RELION_I95_SKIPALIGN_GPU=1`). 240 s vs 502 s CPU vs 747 s native; gates pass.
+  - **Next:** the projector-build imbalance between followers (rank 2 94.7 s vs rank 1 18.3 s).
 
 ### CPU Bayesian polishing
 

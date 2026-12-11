@@ -2090,7 +2090,17 @@ void MlOptimiser::initialiseGeneral(int rank)
     else
         blush_args = blush_args + " --gpu -1 ";
 
-    if (do_skip_align || do_skip_rotate)
+    // I95: 3D classification without alignment on the CUDA path (RELION_I95_SKIPALIGN_GPU=1; 0 = stock: accelerators off).
+    // The accelerated pipeline already carries the per-particle orientation/translation plumbing of --skip_align
+    // (sampling.addOneOrientation/addOneTranslation per particle, sp.idir/itrans = particle index, pdf = pdf_class).
+    static const int i95_mode = [] { const char *e = getenv("RELION_I95_SKIPALIGN_GPU"); return (e != NULL && *e) ? atoi(e) : 0; }();
+    if (do_skip_align && !do_skip_rotate && do_gpu && i95_mode >= 1 && mymodel.nr_bodies == 1 && !do_helical_refine)
+    {
+        if (verb > 0)
+            std::cout << " I95: classification without alignment runs on the GPU (RELION_I95_SKIPALIGN_GPU=" << i95_mode
+                      << ") [opt-out: RELION_I95_SKIPALIGN_GPU=0 = stock CPU path]" << std::endl;
+    }
+    else if (do_skip_align || do_skip_rotate)
     {
         do_gpu = false;
         do_sycl = false;

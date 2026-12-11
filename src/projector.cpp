@@ -290,10 +290,22 @@ void Projector::computeFourierTransformMap(
 		if(mem_free > mem_req)
 		{
 			allocator = new CudaCustomAllocator(mem_req, (size_t)16);
-			if (i49_semnarrow_on())
+			// I95: releasing the admission lock with no room for a peer's equal-sized
+			// reservation makes that peer fall back to a slow CPU FFT. Keep the lock
+			// until this build frees its memory instead. Small builds still overlap;
+			// a genuinely oversized build still takes the CPU fallback below.
+			static const bool capacity_admission = [] {
+				const char *e = getenv("RELION_I95_PROJECTOR_ADMISSION");
+				return !(e != NULL && e[0] == '0');
+			}();
+			const bool narrow = i49_semnarrow_on() &&
+				(!capacity_admission || mem_req <= mem_free - mem_req);
+			if (i49t::reg().enabled)
+				i49t::reg().add(narrow ? "P: GPU concurrent admission" : "P: GPU serialized admission", 0.);
+			if (narrow)
 			{
-				// I49-S4: the semaphore makes "check free memory + allocate" atomic across the processes sharing the
-				// device; once this call's memory is reserved, the other followers can check and build concurrently.
+				// The semaphore makes "check free memory + allocate" atomic across processes.
+				// Release early only when another equal reservation can fit.
 				if (semop(semid, &op_unlock[0], 1) < 0)
 					REPORT_ERROR("semop unlock error");
 				sem_held = false;
@@ -301,6 +313,8 @@ void Projector::computeFourierTransformMap(
 		}
 		else
 		{
+			if (i49t::reg().enabled)
+				i49t::reg().add("P: CPU memory fallback", 0.);
 			do_gpu = false; // change local copy of do_gpu variable
 			if (semop(semid, &op_unlock[0], 1) < 0)
 				REPORT_ERROR("semop unlock error");

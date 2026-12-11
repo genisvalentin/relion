@@ -1,0 +1,63 @@
+---
+type: "experiment"
+id: "EXP-I95-PROJECTOR"
+title: "I95 projector admission: avoid transient-memory CPU FFT fallback"
+issues: ["[[I95]]"]
+kind: "comparison"
+test_layer: "L3"
+fixture_id: "FIX-RIB-MB6K"
+policy_id: "POL-GATES"
+execution_state: "running"
+quality_verdict: "Two-iteration same-binary off/on: 6000/6000 same classes, unchanged poses and offsets, map rel-RMS 5.8e-7 to 2.3e-6. Full classification gates pending."
+performance_verdict: "Diagnostic only: 2-iteration wall 24.7 -> 19.8 s; candidate rank 2 transform 0.205 s/8 calls. Full matched timing pending."
+provenance: "measured"
+source_shas: ["844ae2e7663fca59d60720e5f168a4a3e1316083", "96888b50aa03769318bb68193a192864576e349d"]
+artifact_paths: ["runs/I95/projector_probe.py", "runs/I95/projector-probe/summary.json", "runs/I95/projector-probe/particle-compare.txt", "runs/I95/build-projector.out", "builds/I95proj/source.sha", "builds/I95proj/executables.sha256", "runs/I95/projector_validate.py", "runs/I95/projector-smoke/summary.json", "runs/I95/projector-smoke/off/run.log", "runs/I95/projector-smoke/on/run.log", "runs/I95/projector-smoke/on/regression.txt", "runs/I95/projector-smoke/particles.txt", "runs/I95/projector-smoke/smoke-map-comparison.txt"]
+---
+
+# I95 projector admission
+
+## Diagnosis and control
+
+Starting source `wp/I95` @ `96888b50`, build `I95h`. Under `computeFourierTransformMap`'s device semaphore, I49-S4 reserves its allocator then immediately releases the semaphore. With a large padded volume, a second concurrent reservation cannot fit, so the peer switches to the CPU FFT instead of waiting for temporary device storage to be returned.
+
+`runs/I95/projector_probe.py` compared the unchanged binary, FIX-RIB-CLS two iterations, n3/j8, seed 9500, default vs `RELION_I49_SEMNARROW=0`:
+
+| arm | wall s (diagnostic) | rank 1 transform s | rank 2 transform s | rank 2 total projector s |
+|---|---:|---:|---:|---:|
+| default | 24.5 | 0.247 | 4.861 | 7.508 |
+| full-call lock | 20.1 | 0.278 | 0.206 | 3.068 |
+
+Eight projector calls per rank include four real builds and four shape-only receives: without split halves, `PPrefRank` distributes the four classes across followers (`ml_optimiser_mpi.cpp:1167–1180`). The earlier handoff's wording that each follower builds four classes was imprecise.
+
+Classes agree for all 6,000 particles, poses/offsets unchanged; maximum norm-correction difference 2e-6. Probe intermediates deleted after comparison.
+
+## Source change
+
+`wp/I95-projector` @ `844ae2e7663fca59d60720e5f168a4a3e1316083`, worktree `src/wt/I95`, built clean as `builds/I95proj` with the existing Ada Release recipe. Compiler flags match V11-Ada; both executable hashes verified.
+
+In `projector.cpp`, retain the semaphore through the build if a second equal reservation cannot fit in the initially available memory (`mem_req > mem_free - mem_req`). Otherwise keep the existing narrow-lock behavior. This is an admission policy change, not a numerical-kernel change; no dependencies added. True-capacity CPU fallback is unchanged. `RELION_I95_PROJECTOR_ADMISSION=0` restores previous behavior; `RELION_I49_SEMNARROW=0` still forces full-call locking.
+
+Timer diagnostics count concurrent/serialized admissions and actual CPU memory fallbacks. Applies to CUDA projector builds generally; other refinement modes need integration checks before merging.
+
+## RED / GREEN and smoke
+
+`tests/test_i95_projector_admission.py` asserts that both ranks avoid the CPU FFT/gridding cost on the exact two-iteration fixture. RED on old default: rank 2 transform 4.861 s exceeds the generous 1 s limit. Same-binary off also fails as expected; candidate on passes.
+
+Candidate smoke (`projector_validate.py smoke`):
+- off 24.7 s; on 19.8 s (diagnostic, not scored full-run gain);
+- on: four serialized GPU admissions per follower, zero CPU memory fallbacks;
+- on transform: rank 1 0.273 s, rank 2 0.205 s;
+- 6000/6000 class agreement, identical occupancies and estimated resolutions;
+- all-class map rel-RMS: 5.833e-7, 1.806e-6, 6.402e-7, 2.311e-6;
+- unchanged angles/offsets; maximum norm-correction difference 2e-6.
+
+Harness recovery: the first smoke orchestration stopped after both successful runs because it incorrectly expected eight *heavy* admissions per follower rather than four. Corrected the assertion using native `PPrefRank` ownership, generated reports/scored preserved outputs without rerunning, then deleted 1.5 GB of maps/data. This was a harness assertion failure, not an executable failure.
+
+## Full campaign (running)
+
+`projector_validate.py full`: same binary A1(off), B1(on), B2(on), A2(off), n3/j8; candidate j12/j16 afterward. Each arm uses unchanged FIX-RIB-CLS K4, 25 iterations, seed 9500, LSU mask. Timed runs have MSTEP timers off; runmon records AC/clocks/cgroup throttling. Build/benchmark and GPU locks serialize heavy work.
+
+Before cleanup, generate per-iteration Markdown/JSON and compare native NAT.1, prior GPU G.1, and same-session A1. Apply the existing I95 native floor-based gates: class agreement >=97.3%, main occupancy within 0.005, same main resolution, main map rel-RMS <=0.011. Minor classes are reported, not gated. This is classification, so there is no gold-standard half-map FSC overlay. Old CPU/native systematic minor-class differences remain outside this slice.
+
+No full-run performance or quality verdict yet. No integration or release decision.

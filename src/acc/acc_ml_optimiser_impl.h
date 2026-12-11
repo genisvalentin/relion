@@ -3695,7 +3695,15 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
                     // Take them from the weights that storeWeightedSums actually uses, as the CPU path does.
                     op.sum_weight = cumulative_sum.getAccValueAt(cumulative_sum.getSize() - 1);
                     if (op.sum_weight == 0)
+                    {
+                        fprintf(stderr, "I95_ZERO part=%lu weights=%zu iclass=[%lu,%lu] itrans=%lu w0=%g pdf_off=%g pdf_off_zero=%d sigma2_off=%g old_off=(%g,%g) tr=(%g,%g) prior=(%g,%g)\n",
+                                op.part_id, weightSize, sp.iclass_min, sp.iclass_max, sp.itrans_min, (double)PassWeights.weights.getHostPtr()[0],
+                                (double)pdf_offset.getHostPtr()[0], (int)pdf_offset_zeros.getHostPtr()[0],
+                                (double)baseMLO->mymodel.sigma2_offset, (double)XX(op.old_offset), (double)YY(op.old_offset),
+                                (double)baseMLO->sampling.translations_x[sp.itrans_min], (double)baseMLO->sampling.translations_y[sp.itrans_min],
+                                (double)XX(op.prior), (double)YY(op.prior));
                         CRITICAL(ERRSUMWEIGHTZERO);
+                    }
                     std::pair<size_t, XFLOAT> max_pair = AccUtilities::getArgMaxOnDevice<XFLOAT>(PassWeights.weights);
                     op.max_index.fineIdx = PassWeights.ihidden_overs[max_pair.first];
                     op.max_index.coarseIdx = op.max_index.fineIdx;   // one sample per coarse point

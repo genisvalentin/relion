@@ -60,4 +60,15 @@ Harness recovery: the first smoke orchestration stopped after both successful ru
 
 Before cleanup, generate per-iteration Markdown/JSON and compare native NAT.1, prior GPU G.1, and same-session A1. Apply the existing I95 native floor-based gates: class agreement >=97.3%, main occupancy within 0.005, same main resolution, main map rel-RMS <=0.011. Minor classes are reported, not gated. This is classification, so there is no gold-standard half-map FSC overlay. Old CPU/native systematic minor-class differences remain outside this slice.
 
-No full-run performance or quality verdict yet. No integration or release decision.
+Completed arms (remaining arms are still running):
+
+| arm | admission | threads | wall s | vs native agreement | main-class rel-RMS vs native | native gates |
+|---|---|---:|---:|---:|---:|---|
+| A1 | off | 8 | 247.6 | 97.43% | 5.607e-3 | PASS |
+| B1 | on | 8 | 192.2 | 97.43% | 5.607e-3 | PASS |
+
+B1 vs A1: **6000/6000 identical final classes**, identical occupancies and resolutions; main map rel-RMS 1.413e-7, minor maps 4.362e-5/1.461e-4/1.469e-5. Candidate B1's own update wall is 184.4 s (per-iteration table); repetitions and bracket closure remain pending. B1 intermediates removed after scoring.
+
+A1 vs prior GPU G.1: 99.98% class agreement, main-map rel-RMS 8.000e-7. Per-iteration report is `runs/I95/projector-full/A1/iterations.md` (JSON alongside). Non-final intermediates already removed; only A1's final maps/data/model are retained temporarily as inputs to the remaining same-session comparisons.
+
+No full campaign performance or quality verdict yet. No integration or release decision.

@@ -51,6 +51,7 @@
 #include "src/h13_host.h"
 #include <thread>
 #include <memory>
+#include <deque>
 #include <exception>
 #include <chrono>
 
@@ -3685,6 +3686,19 @@ void MlOptimiserMpi::joinTwoHalvesAtLowResolution()
 // FFTW-transform element order, which is the order used here.
 // Slice 2 (modes 1 and 2): the followers' COM translation of the unregularised maps is row-threaded (mode 2 also checks
 // it against selfTranslate) and the per-body barrier/broadcast is deferred (see the function); 3 = slice 1 only.
+// I94: the followers compute the unmasked and masked forward transforms of their half map (from the float values the
+// leader would read back from the written MRC, with the same single-threaded FFTW plans) and send them to the leader,
+// which no longer reads both maps and transforms them itself. Exact: the curves, draws and maps are unchanged.
+// RELION_I94_FSC: unset/1 = on (pipelined I78-S2 path only), 0 = off, 2 = on + the leader also runs the I78 path from
+// the files with the same phases and compares every curve bitwise (abort on any difference).
+static int i94Mode()
+{
+	static const int m = [] { const char *e = getenv("RELION_I94_FSC"); return (e != NULL && *e) ? atoi(e) : 1; }();
+	return m;
+}
+#define I94_TAG_FTU 9401
+#define I94_TAG_FTM 9402
+
 static int i78Mode()
 {
 	static const int m = [] { const char *e = getenv("RELION_I78_FSC"); return (e != NULL && *e) ? atoi(e) : 1; }();
@@ -3920,7 +3934,7 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 	const bool s2 = (i78m == 1 || i78m == 2);
 	const bool pipelined = (s2 && do_split_random_halves && mymodel.ref_dim == 3);
 
-	auto leaderFsc = [&](int ibody)
+	auto leaderFsc = [&](int ibody, MultidimArray<Complex> *i94_ft)
 	{
 		I49_SCOPE("fsc: L per-body FSC (total)");
 		if (mymodel.nr_bodies > 1)
@@ -3994,13 +4008,27 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 			}
 		};
 
-		// I78 path: both halves concurrently; phases == NULL draws them here in the stock order
-		auto halves = [&](I78Curves &c, const RFLOAT *phases)
+		// I78 path: both halves concurrently; phases == NULL draws them here in the stock order (and records them when
+		// record != NULL). I94: with ft != NULL the unmasked/masked transforms come from the followers (moved in).
+		auto halves = [&](I78Curves &c, const RFLOAT *phases, std::vector<RFLOAT> *record, MultidimArray<Complex> *ft)
 		{
 			MultidimArray<RFLOAT> map[2];
 			MultidimArray<Complex> FTu[2], FTm[2], FTr[2];
 			const int nt = std::min(2, h13HostThreads());
-			i49t::Scope *ls = new i49t::Scope("fsc: L read + unmasked/masked FFTs");
+			i49t::Scope *ls = new i49t::Scope(ft != NULL ? "fsc: L I94 transforms from followers" : "fsc: L read + unmasked/masked FFTs");
+			if (ft != NULL)
+			{
+				for (int h = 0; h < 2; h++)
+				{
+					FTu[h].swap(ft[2 * h]);
+					FTm[h].swap(ft[2 * h + 1]);
+					const long n = YSIZE(FTu[h]);
+					map[h].resize(n, n, n);
+					map[h].setXmippOrigin();
+				}
+			}
+			else
+			{
 			#pragma omp parallel for num_threads(nt) schedule(static, 1)
 			for (int h = 0; h < 2; h++)
 			{
@@ -4016,6 +4044,7 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 				m *= Imask();
 				FourierTransformer t2;
 				t2.FourierTransform(m, FTm[h]);
+			}
 			}
 			delete ls; ls = new i49t::Scope("fsc: L getFSC + phase draws");
 			c.xsize = XSIZE(map[0]);
@@ -4034,6 +4063,8 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 					for (size_t q = 0; q < 2 * n; q++)
 						drawn[q] = rnd_unif(0., 2.*PI);
 					phases = drawn.data();
+					if (record != NULL)
+						*record = drawn;
 				}
 				for (int h = 0; h < 2; h++)
 				{
@@ -4075,7 +4106,7 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 			std::vector<RFLOAT> record;
 			stock(c, &record);
 			I78Curves c2;
-			halves(c2, record.empty() ? NULL : record.data());
+			halves(c2, record.empty() ? NULL : record.data(), NULL, NULL);
 			auto same = [](const MultidimArray<RFLOAT> &a, const MultidimArray<RFLOAT> &b)
 			{ return MULTIDIM_SIZE(a) == MULTIDIM_SIZE(b) && (MULTIDIM_SIZE(a) == 0 ||
 			         std::memcmp(MULTIDIM_ARRAY(a), MULTIDIM_ARRAY(b), MULTIDIM_SIZE(a) * sizeof(RFLOAT)) == 0); };
@@ -4085,8 +4116,23 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 				REPORT_ERROR("I78_CHECK: solvent-corrected FSC of the concurrent path differs from the stock code");
 			std::cout << " I78_CHECK ok body=" << ibody + 1 << " randomize_at=" << c.randomize_at << " phases=" << record.size() << std::endl;
 		}
+		else if (i94_ft != NULL && i94Mode() == 2)
+		{
+			std::vector<RFLOAT> record;
+			halves(c, NULL, &record, i94_ft);
+			I78Curves c2;
+			halves(c2, record.empty() ? NULL : record.data(), NULL, NULL);   // the I78 path from the written maps
+			auto same = [](const MultidimArray<RFLOAT> &a, const MultidimArray<RFLOAT> &b)
+			{ return MULTIDIM_SIZE(a) == MULTIDIM_SIZE(b) && (MULTIDIM_SIZE(a) == 0 ||
+			         std::memcmp(MULTIDIM_ARRAY(a), MULTIDIM_ARRAY(b), MULTIDIM_SIZE(a) * sizeof(RFLOAT)) == 0); };
+			const bool rnd = c.randomize_at > 0;
+			if (c2.randomize_at != c.randomize_at || c2.xsize != c.xsize || !same(c.unmasked, c2.unmasked) || !same(c.masked, c2.masked) ||
+			    (rnd && (!same(c.random_masked, c2.random_masked) || !same(c.fsc_true, c2.fsc_true))))
+				REPORT_ERROR("I94_CHECK: FSC curves from the followers' transforms differ from the I78 path");
+			std::cout << " I94_CHECK ok body=" << ibody + 1 << " randomize_at=" << c.randomize_at << " phases=" << record.size() << std::endl;
+		}
 		else
-			halves(c, NULL);
+			halves(c, NULL, NULL, i94_ft);
 
 		if (c.randomize_at > 0)
 		{
@@ -4108,6 +4154,12 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 		for (int idx = mymodel.current_size / 2 + 1; idx < MULTIDIM_SIZE(mymodel.fsc_halves_class[ibody]); idx++)
 			DIRECT_A1D_ELEM(mymodel.fsc_halves_class[ibody], idx) = 0.;
 	};
+
+	// I94: followers send the unmasked/masked transforms of their half map; same predicate on every rank
+	const long i94n = mymodel.ori_size;
+	const bool i94on = pipelined && i94Mode() != 0 && (2. * i94n * i94n * (i94n / 2 + 1)) < 2.0e9;
+	std::deque< MultidimArray<Complex> > i94_send;   // kept alive until the sends complete
+	std::vector<MPI_Request> i94_req;
 
 	std::vector<int> active;
 	std::vector<MPI_Request> notes;
@@ -4166,6 +4218,46 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 				// And write the resulting model to disc
 				Iunreg.write(fn_root+"_unfil.mrc");
 			}
+
+			if (i94on && (node->rank == reconstruct_rank1 || node->rank == reconstruct_rank2))
+			{
+				I49_SCOPE("fsc: F I94 unmasked/masked FFTs + send");
+				if (XSIZE(Iunreg()) != i94n || YSIZE(Iunreg()) != i94n || ZSIZE(Iunreg()) != i94n)
+					REPORT_ERROR("I94: unregularised map is not ori_size^3");
+				// exactly what the leader reads back from the float32 MRC
+				MultidimArray<RFLOAT> mf = Iunreg();
+				FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(mf)
+					DIRECT_MULTIDIM_ELEM(mf, n) = (RFLOAT)(float)DIRECT_MULTIDIM_ELEM(mf, n);
+				Image<RFLOAT> Imask;
+				if (mymodel.nr_bodies > 1)
+					Imask() = mymodel.masks_bodies[ibody];
+				else
+					Imask.read(fn_mask);
+				Imask().setXmippOrigin();
+				i94_send.emplace_back();
+				i94_send.emplace_back();
+				MultidimArray<Complex> &Fu = i94_send[i94_send.size() - 2], &Fm = i94_send.back();
+				#pragma omp parallel for num_threads(std::min(2, h13HostThreads())) schedule(static, 1)
+				for (int k = 0; k < 2; k++)
+				{
+					if (k == 0)
+					{
+						FourierTransformer t1;
+						t1.FourierTransform(mf, Fu);
+					}
+					else
+					{
+						MultidimArray<RFLOAT> m = mf;
+						m *= Imask();
+						FourierTransformer t2;
+						t2.FourierTransform(m, Fm);
+					}
+				}
+				i94_req.emplace_back();
+				MPI_Isend(MULTIDIM_ARRAY(Fu), (int)(2 * MULTIDIM_SIZE(Fu)), MY_MPI_DOUBLE, 0, I94_TAG_FTU, MPI_COMM_WORLD, &i94_req.back());
+				i94_req.emplace_back();
+				MPI_Isend(MULTIDIM_ARRAY(Fm), (int)(2 * MULTIDIM_SIZE(Fm)), MY_MPI_DOUBLE, 0, I94_TAG_FTM, MPI_COMM_WORLD, &i94_req.back());
+			}
 		}
 
 		if (pipelined)
@@ -4192,7 +4284,7 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 		}
 
 		if (node->rank == 0) // Let's do this on the leader (hopefully it has more memory)
-			leaderFsc(ibody);
+			leaderFsc(ibody, NULL);
 
 		// Now the leader sends the fsc curve to everyone else
 		{
@@ -4217,11 +4309,35 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 					node->relion_MPI_Recv(&mymodel.current_size, 1, MPI_INT, reconstruct_rank1, MPITAG_INT, MPI_COMM_WORLD, status);
 					node->relion_MPI_Recv(&token, 1, MPI_INT, reconstruct_rank2, MPITAG_INT, MPI_COMM_WORLD, status);
 				}
-				leaderFsc(ibody);
+				MultidimArray<Complex> ft[4];
+				if (i94on)
+				{
+					I49_SCOPE("fsc: L I94 receive transforms");
+					const int src[2] = {reconstruct_rank1, reconstruct_rank2};
+					for (int h = 0; h < 2; h++)
+						for (int k = 0; k < 2; k++)
+						{
+							MultidimArray<Complex> &F = ft[2 * h + k];
+							F.resize(i94n, i94n, i94n / 2 + 1);
+							MPI_Status st;
+							MPI_Recv(MULTIDIM_ARRAY(F), (int)(2 * MULTIDIM_SIZE(F)), MY_MPI_DOUBLE, src[h],
+							         k == 0 ? I94_TAG_FTU : I94_TAG_FTM, MPI_COMM_WORLD, &st);
+							int got = 0;
+							MPI_Get_count(&st, MY_MPI_DOUBLE, &got);
+							if (got != (int)(2 * MULTIDIM_SIZE(F)))
+								REPORT_ERROR("I94: unexpected transform size from a follower");
+						}
+				}
+				leaderFsc(ibody, i94on ? ft : NULL);
 			}
 		}
 		if (!notes.empty())
 			MPI_Waitall((int)notes.size(), notes.data(), MPI_STATUSES_IGNORE);
+		if (!i94_req.empty())
+		{
+			I49_SCOPE("fsc: F I94 wait for sends");
+			MPI_Waitall((int)i94_req.size(), i94_req.data(), MPI_STATUSES_IGNORE);
+		}
 		for (int ibody : active)
 		{
 			I49_SCOPE("fsc: Bcast (followers wait for the leader)");

@@ -5434,6 +5434,19 @@ baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_D);
 
                 CTIC(timer,"getAllSquaredDifferencesFine");
 				ACC_STAGE(D2_FINE, getAllSquaredDifferencesFine<MlClass>(ipass, op, sp, baseMLO, myInstance, FinePassWeights, FinePassClassMasks, FineProjectionData, ptrFactory, ibody));
+#ifdef _CUDA_ENABLED
+				if (getenv("RELION_I95_DEBUG") != NULL)
+				{
+					double md2 = 0; float w0 = 0; size_t nw = FinePassWeights.weights.getSize();
+					DEBUG_HANDLE_ERROR(cudaStreamSynchronize(cudaStreamPerThread));
+					DEBUG_HANDLE_ERROR(cudaDeviceSynchronize());
+					DEBUG_HANDLE_ERROR(cudaMemcpy(&md2, &(myInstance->devScalars->min_diff2), sizeof(double), cudaMemcpyDeviceToHost));
+					if (nw > 0) DEBUG_HANDLE_ERROR(cudaMemcpy(&w0, ~FinePassWeights.weights, sizeof(float), cudaMemcpyDeviceToHost));
+					static std::atomic<int> nprint(0);
+					if (nprint++ < 40)
+						fprintf(stderr, "I95_FINE part=%lu iclass=[%lu,%lu] nw=%zu fine_diff2_0=%.8g dev_min_diff2=%.8g\n", op.part_id, sp.iclass_min, sp.iclass_max, nw, (double)w0, md2);
+				}
+#endif
 				CTOC(timer,"getAllSquaredDifferencesFine");
 
 				AccPtr<XFLOAT> Mweight = ptrFactory.make<XFLOAT>(); //DUMMY

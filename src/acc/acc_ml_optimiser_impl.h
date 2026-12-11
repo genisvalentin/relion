@@ -2846,7 +2846,9 @@ void getAllSquaredDifferencesFine(
 
     CTIC(accMLO->timer,"collect_data_1");
     // SHWS6July2022: only search for smallest diff2 after all img_id have been summed
-    if(baseMLO->adaptive_oversampling!=0)
+    // I95: also without oversampling for --skip_align - the fine kernel's diff2 can round below the coarse kernel's
+    // minimum, and cuda_kernel_exponentiate_weights_fine zeroes every weight below min_diff2 (seen as zero weight sums)
+    if(baseMLO->adaptive_oversampling!=0 || baseMLO->do_skip_align)
     {
 #ifdef _CUDA_ENABLED
         AccUtilities::minToDevice<XFLOAT>(FinePassWeights.weights, &(accMLO->devScalars->min_c));

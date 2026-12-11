@@ -3688,6 +3688,19 @@ void convertAllSquaredDifferencesToWeights(unsigned exp_ipass,
             else
             {
                 my_significant_weight = sorted.getAccValueAt(0);
+                if (baseMLO->do_skip_align)
+                {
+                    // I95: without oversampling the coarse pass's sum/max belong to its own exponent shift (and are
+                    // never set when a particle has a single hidden state, e.g. the random seed class of iteration 1).
+                    // Take them from the weights that storeWeightedSums actually uses, as the CPU path does.
+                    op.sum_weight = cumulative_sum.getAccValueAt(cumulative_sum.getSize() - 1);
+                    if (op.sum_weight == 0)
+                        CRITICAL(ERRSUMWEIGHTZERO);
+                    std::pair<size_t, XFLOAT> max_pair = AccUtilities::getArgMaxOnDevice<XFLOAT>(PassWeights.weights);
+                    op.max_index.fineIdx = PassWeights.ihidden_overs[max_pair.first];
+                    op.max_index.coarseIdx = op.max_index.fineIdx;   // one sample per coarse point
+                    op.max_weight = max_pair.second;
+                }
             }
         }
         CTOC(accMLO->timer,"sumweight1");

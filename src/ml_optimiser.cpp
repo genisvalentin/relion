@@ -2090,17 +2090,17 @@ void MlOptimiser::initialiseGeneral(int rank)
     else
         blush_args = blush_args + " --gpu -1 ";
 
-    // I95: 3D classification without alignment on the CUDA path (RELION_I95_SKIPALIGN_GPU=1; 0 = stock: accelerators off).
-    // The accelerated pipeline already carries the per-particle orientation/translation plumbing of --skip_align
-    // (sampling.addOneOrientation/addOneTranslation per particle, sp.idir/itrans = particle index, pdf = pdf_class).
-    static const int i95_mode = [] { const char *e = getenv("RELION_I95_SKIPALIGN_GPU"); return (e != NULL && *e) ? atoi(e) : 0; }();
-    if (do_skip_align && !do_skip_rotate && do_gpu && i95_mode >= 1 && mymodel.nr_bodies == 1 && !do_helical_refine)
-    {
-        if (verb > 0)
-            std::cout << " I95: classification without alignment runs on the GPU (RELION_I95_SKIPALIGN_GPU=" << i95_mode
-                      << ") [opt-out: RELION_I95_SKIPALIGN_GPU=0 = stock CPU path]" << std::endl;
-    }
-    else if (do_skip_align || do_skip_rotate)
+    // I95: CUDA --skip_align is on by default when --gpu was requested; =0 keeps the stock CPU path.
+    // Dimensions are validated below, after initial references/body metadata have been read.
+    static const int i95_mode = [] { const char *e = getenv("RELION_I95_SKIPALIGN_GPU"); return (e != NULL && *e) ? atoi(e) : 1; }();
+#ifdef _CUDA_ENABLED
+    const bool i95_cuda = true;
+#else
+    const bool i95_cuda = false;
+#endif
+    const bool i95_requested = i95_cuda && do_skip_align && !do_skip_rotate && do_gpu &&
+                               i95_mode >= 1 && mymodel.nr_bodies == 1 && !do_helical_refine;
+    if (!i95_requested && (do_skip_align || do_skip_rotate))
     {
         do_gpu = false;
         do_sycl = false;
@@ -2234,6 +2234,23 @@ void MlOptimiser::initialiseGeneral(int rank)
     else if (fn_body_masks == "")
     {
         mymodel.nr_bodies = 1;
+    }
+
+    // I95's qualified default covers SPA 2D particles and a single-body 3D reference only.
+    // On fresh jobs these dimensions were unknown at the initial accelerator check.
+    if (i95_requested)
+    {
+        if (mymodel.ref_dim != 3 || mymodel.data_dim != 2 || mydata.is_tomo || mymodel.nr_bodies != 1)
+        {
+            do_gpu = do_sycl = do_cpu = false;
+            if (verb > 0)
+                std::cout << " I95: unsupported no-alignment geometry; retaining the stock CPU path" << std::endl;
+        }
+        else
+        {
+            std::cout << " I95_GPU rank=" << rank << " enabled=1 mode=" << i95_mode
+                      << " ref_dim=3 data_dim=2 [opt-out: RELION_I95_SKIPALIGN_GPU=0]" << std::endl;
+        }
     }
 
     if (mymodel.nr_bodies > 1)

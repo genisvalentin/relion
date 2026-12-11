@@ -4013,16 +4013,17 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 		auto halves = [&](I78Curves &c, const RFLOAT *phases, std::vector<RFLOAT> *record, MultidimArray<Complex> *ft)
 		{
 			MultidimArray<RFLOAT> map[2];
-			MultidimArray<Complex> FTu[2], FTm[2], FTr[2];
+			// I94: with ft != NULL the transforms received from the followers are used in place (no copy)
+			MultidimArray<Complex> FTuS[2], FTmS[2], FTr[2];
+			MultidimArray<Complex> *FTu[2] = {ft != NULL ? &ft[0] : &FTuS[0], ft != NULL ? &ft[2] : &FTuS[1]};
+			MultidimArray<Complex> *FTm[2] = {ft != NULL ? &ft[1] : &FTmS[0], ft != NULL ? &ft[3] : &FTmS[1]};
 			const int nt = std::min(2, h13HostThreads());
 			i49t::Scope *ls = new i49t::Scope(ft != NULL ? "fsc: L I94 transforms from followers" : "fsc: L read + unmasked/masked FFTs");
 			if (ft != NULL)
 			{
 				for (int h = 0; h < 2; h++)
 				{
-					FTu[h].swap(ft[2 * h]);
-					FTm[h].swap(ft[2 * h + 1]);
-					const long n = YSIZE(FTu[h]);
+					const long n = YSIZE(*FTu[h]);
 					map[h].resize(n, n, n);
 					map[h].setXmippOrigin();
 				}
@@ -4038,23 +4039,23 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 				map[h] = I();
 				{
 					FourierTransformer t1;
-					t1.FourierTransform(map[h], FTu[h]);
+					t1.FourierTransform(map[h], (*FTu[h]));
 				}
 				MultidimArray<RFLOAT> m = map[h];
 				m *= Imask();
 				FourierTransformer t2;
-				t2.FourierTransform(m, FTm[h]);
+				t2.FourierTransform(m, (*FTm[h]));
 			}
 			}
 			delete ls; ls = new i49t::Scope("fsc: L getFSC + phase draws");
 			c.xsize = XSIZE(map[0]);
-			getFSC(FTu[0], FTu[1], c.unmasked);
-			getFSC(FTm[0], FTm[1], c.masked);
+			getFSC((*FTu[0]), (*FTu[1]), c.unmasked);
+			getFSC((*FTm[0]), (*FTm[1]), c.masked);
 			c.randomize_at = i78RandomizeAt(c.unmasked);
 			if (c.randomize_at > 0)
 			{
-				const size_t n = i78CountBeyond(FTu[0], c.randomize_at);
-				if (i78CountBeyond(FTu[1], c.randomize_at) != n)
+				const size_t n = i78CountBeyond((*FTu[0]), c.randomize_at);
+				if (i78CountBeyond((*FTu[1]), c.randomize_at) != n)
 					REPORT_ERROR("I78: half maps have different transform shapes");
 				std::vector<RFLOAT> drawn;
 				if (phases == NULL)
@@ -4069,8 +4070,8 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 				for (int h = 0; h < 2; h++)
 				{
 					if (!s2)
-						FTu[h].clear();
-					FTm[h].clear();
+						(*FTu[h]).clear();
+					(*FTm[h]).clear();
 				}
 				delete ls; ls = new i49t::Scope("fsc: L randomize + mask + FFT");
 				#pragma omp parallel for num_threads(nt) schedule(static, 1)
@@ -4080,10 +4081,10 @@ void MlOptimiserMpi::reconstructUnregularisedMapAndCalculateSolventCorrectedFSC(
 					{
 						// slice 2: randomise the unmasked transform of the first FSC (the forward transform of the same map
 						// that randomizePhasesBeyond computes) and inverse-transform it into the map
-						i78RandomizeTransform(FTu[h], c.randomize_at, phases + h * n);
+						i78RandomizeTransform((*FTu[h]), c.randomize_at, phases + h * n);
 						FourierTransformer ti;
-						ti.inverseFourierTransform(FTu[h], map[h]);
-						FTu[h].clear();
+						ti.inverseFourierTransform((*FTu[h]), map[h]);
+						(*FTu[h]).clear();
 					}
 					else
 						i78RandomizePhasesBeyond(map[h], c.randomize_at, phases + h * n, NULL);

@@ -31,7 +31,9 @@ User authorized integrating I95 and creating a new release. Candidate `release/r
 
 `runs/REL16/stage-v16.sh`, shared build/benchmark lock held across the fixed recipe; each run also takes the GPU lock. Preflight resolves classification inputs/control final maps, BG inputs and multibody fixture/restart checksums before building.
 
-Fresh Git archive extraction without `.git`; CUDA 12.9.1 full CMake build and install, Release/Haswell, `CUDA_ARCH=60;89`. Configure matrix and Pascal-default configuration passed: `CUDA_ARCH=60` gives A2_BATCH=OFF, mixed gives A2_BATCH=ON with PASCAL_FP32_GEMM=OFF. Build is running.
+Fresh Git archive extraction without `.git`; CUDA 12.9.1 full CMake build and install, Release/Haswell, `CUDA_ARCH=60;89`, **completed**. Configure matrix and Pascal-default configuration passed: `CUDA_ARCH=60` gives A2_BATCH=OFF, mixed gives A2_BATCH=ON with PASCAL_FP32_GEMM=OFF. Both refinement binaries contain sm_60/sm_89 images and report `5.1.1-relion-opt-v16`. Archive SHA-256: `94dfb2f65a5cafd719b994706d81e10459f4c8f181bd2698d99c311d4a231880`.
+
+Installed-default BG L3 completed in 57.9 s: corrected masked crossings 3.0081/3.4943 Å; strict PASS vs pinned baseline (deltas -0.00059/-0.00080 Å) and earlier native q10/NAT.1 (+0.00729/-0.00684 Å). 21 Fourier-box records and normal release/device/override logs pass. Installed L2-MBSMOKE passes with zero I49 fallback lines. Full classification and rollback checks are still running; build completion alone is not release qualification.
 
 Before tagging, require both refinement binaries' native sm_60/sm_89 images and archive version, ordinary release-log checks, installed default BG L3 strict FSC, L2-MBSMOKE, full installed default FIX-RIB-CLS native floor gates and comparison to earlier GPU control, positive GPU/default/projector engagement, and explicit CPU opt-out/no-GPU/skip-rotate/old-admission rollback checks. Generate per-iteration reports and delete scored maps; clean archive-build intermediates after recording receipts.
 

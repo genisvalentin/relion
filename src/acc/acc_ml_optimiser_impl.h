@@ -1,3 +1,4 @@
+#include <atomic>
 #ifdef _CUDA_ENABLED
 #include "src/acc/cuda/cuda_kernels/diff2_coarse_tiled.cuh"
 #include "src/acc/cuda/cuda_sigfinal.cuh"
@@ -1702,6 +1703,13 @@ inline void getFourierTransformsAndCtfsStaged(long int part_id,
 // particle (MlOptimiser::expectationSomeParticles), and sp.itrans_min / sp.idir_min / sp.ipsi_min are this particle's
 // index into them, while the kernels' arrays are per particle (relative indices from 0). Sampling lookups must add the
 // base; for every other mode the base is 0, so nothing changes there.
+// I95 debug: RELION_I95_DEBUG=N prints the pass results of the first N particles of each rank (stderr)
+inline bool i95Debug(const MlOptimiser *baseMLO, const OptimisationParamters &op)
+{
+	static const long n = [] { const char *e = getenv("RELION_I95_DEBUG"); return (e != NULL && *e) ? atol(e) : 0L; }();
+	static std::atomic<long> calls(0);
+	return n > 0 && calls++ < 2 * n;
+}
 inline long int i95TransBase(const MlOptimiser *baseMLO, const SamplingParameters &sp)
 {
 	return baseMLO->do_skip_align ? (long int)sp.itrans_min : 0L;
@@ -5346,6 +5354,11 @@ baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_B);
 				CTIC(timer,"convertAllSquaredDifferencesToWeightsCoarse");
 				ACC_STAGE(W_COARSE, convertAllSquaredDifferencesToWeights<MlClass>(ipass, op, sp, baseMLO, myInstance, CoarsePassWeights, FinePassClassMasks, Mweight, ptrFactory, ibody));
                 CTOC(timer,"convertAllSquaredDifferencesToWeightsCoarse");
+				if (i95Debug(baseMLO, op))
+					fprintf(stderr, "I95_DEBUG part=%lu pass0 itrans=[%lu,%lu] idir=[%lu,%lu] nr_trans=%lu nr_dir=%lu nr_psi=%lu min_diff2=%.6g sum_w=%.6g sig_w=%.6g nsig=%ld\n",
+					        op.part_id, sp.itrans_min, sp.itrans_max, sp.idir_min, sp.idir_max, (unsigned long)sp.nr_trans, (unsigned long)sp.nr_dir,
+					        (unsigned long)sp.nr_psi, (double)op.min_diff2, (double)op.sum_weight, (double)op.significant_weight,
+					        (long)std::count(op.Mcoarse_significant.data, op.Mcoarse_significant.data + op.Mcoarse_significant.nzyxdim, true));
 			}
 			else
 			{
@@ -5407,6 +5420,10 @@ baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_D);
 				CTIC(timer,"convertAllSquaredDifferencesToWeightsFine");
                 ACC_STAGE(W_FINE, convertAllSquaredDifferencesToWeights<MlClass>(ipass, op, sp, baseMLO, myInstance, FinePassWeights, FinePassClassMasks, Mweight, ptrFactory, ibody));
                 CTOC(timer,"convertAllSquaredDifferencesToWeightsFine");
+				if (i95Debug(baseMLO, op))
+					fprintf(stderr, "I95_DEBUG part=%lu pass1 orient_all=%lu weights=%zu min_diff2=%.6g sum_w=%.6g sig_w=%.6g max_w=%.6g max_fine=%zu\n",
+					        op.part_id, (unsigned long)FineProjectionData.orientationNumAllClasses, (size_t)FinePassWeights.weights.getSize(),
+					        (double)op.min_diff2, (double)op.sum_weight, (double)op.significant_weight, (double)op.max_weight, (size_t)op.max_index.fineIdx);
 
 			}
 

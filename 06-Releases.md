@@ -37,7 +37,7 @@ Only changes actually shipped in the tagged commit belong in an entry. Integrati
 
 The next work is tracked in [[02-Roadmap]] and [[04-Backlog]].
 
-**v16 staging (not yet released):** user authorized integrating [[I95]] into v15. Candidate `8f018c20d92e7fe0c6af5e0f30de6bcd22a021cc` on `release/relion-opt-v16` enables qualified CUDA no-alignment classification by default with `--gpu`, retains CPU/projector opt-outs and unsupported-mode guards. Fresh archive build/install and installed-path gates are running under `runs/REL16/stage`; tagging/delivery remain gated on success.
+**v16 staging (not yet released):** [[EXP-I95-V16-RELEASE]] records qualification. User authorized integrating [[I95]] into v15. Candidate `8f018c20d92e7fe0c6af5e0f30de6bcd22a021cc` on `release/relion-opt-v16` enables qualified CUDA no-alignment classification by default with `--gpu`, retains CPU/projector opt-outs and unsupported-mode guards. Fresh archive build/install and installed-path gates are running under `runs/REL16/stage`; tagging/delivery remain gated on success.
 
 ---
 

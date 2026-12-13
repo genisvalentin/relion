@@ -1,0 +1,71 @@
+name: Work package or research proposal
+description: Define one owned implementation or research deliverable before dispatch.
+title: "[Work package] "
+labels: ["state:backlog", "decision:pending"]
+body:
+  - type: markdown
+    attributes:
+      value: "Read CONTRIBUTING.md. Search open/closed issues first. Filing this form is not a claim or compute authorization."
+  - type: dropdown
+    id: change_kind
+    attributes:
+      label: Change kind
+      options: [Exact optimization, Precision or scientific-policy change, Portability or backend coverage, Documentation or tooling, Research decision]
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Observation and evidence
+      description: Bottleneck/bug/hypothesis with code/log references; distinguish measured facts from predictions.
+    validations:
+      required: true
+  - type: textarea
+    id: ownership
+    attributes:
+      label: Owning deliverable, paths and non-goals
+      description: One work package; existing owning issue/aliases if any, proposed paths/interfaces and conflicts. Do not assign yourself before a claim is accepted.
+    validations:
+      required: true
+  - type: textarea
+    id: design
+    attributes:
+      label: Design, invariants and fallback
+      description: Alternatives, unsupported modes, precision/sampling constraints, regression/resource risks and rollback.
+    validations:
+      required: true
+  - type: textarea
+    id: prerequisites
+    attributes:
+      label: Prerequisites and acceptance edges
+      description: Parent/consumer links separately; what evidence clears each actual prerequisite? State none explicitly if none.
+    validations:
+      required: true
+  - type: textarea
+    id: revision
+    attributes:
+      label: Base, control and proposed branch
+      description: Full immutable SHAs when known; otherwise state the missing identity as a blocker. Candidate SHA is filled after implementation.
+    validations:
+      required: true
+  - type: textarea
+    id: test_plan
+    attributes:
+      label: Fixture, tests, metrics and gates
+      description: Fixture/version/manifest access; test IDs, intended path, quality/parity/fallback coverage, primary timing scope/estimator, acceptance and stop/reopen criteria. A proposed new test is not already qualified.
+    validations:
+      required: true
+  - type: textarea
+    id: resources
+    attributes:
+      label: Execution choice, budget and missing coverage
+      description: Choose your own environment/launcher. Name shared-resource owner, planned cost, partner coverage and data/hardware blockers; ready is not a reservation.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence_home
+    attributes:
+      label: Evidence and next action
+      description: Proposed immutable receipt/summary location, responsible person or requested claim, next decision and handoff plan.
+    validations:
+      required: true

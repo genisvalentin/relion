@@ -1,0 +1,72 @@
+{
+  "policy_id": "collaboration-v1",
+  "issue": 0,
+  "experiment_id": "REPLACE_FROM_REAL_RUN",
+  "fixture_id": "REPLACE_WITH_CATALOG_ID",
+  "fixture_revision": "REPLACE_WITH_IMMUTABLE_BUNDLE_VERSION",
+  "started_utc": "REPLACE_UTC",
+  "ended_utc": "REPLACE_UTC",
+  "source": {
+    "candidate_sha": "REPLACE_FULL_SHA",
+    "base_sha": "REPLACE_FULL_SHA",
+    "control_sha": "REPLACE_FULL_SHA",
+    "clean": false
+  },
+  "binary": {
+    "path": "REPLACE_ACTUAL_BINARY",
+    "sha256": "REPLACE_ACTUAL_HASH",
+    "reported_version": "REPLACE_OBSERVED_VERSION",
+    "build_recipe": "REPLACE_EXACT_BUILD_RECIPE_AND_TOOLCHAIN"
+  },
+  "inputs": [
+    {
+      "logical_id": "REPLACE_INPUT_ID",
+      "bytes": 0,
+      "sha256": "REPLACE_INPUT_HASH"
+    }
+  ],
+  "execution_profile": {
+    "hardware": "REPLACE",
+    "toolchain": "REPLACE",
+    "ranks": 1,
+    "threads": 1,
+    "resources_and_load": "REPLACE_ALLOCATION_BINDING_CLOCKS_LOAD"
+  },
+  "execution": {
+    "state": "not-run",
+    "role": "diagnostic",
+    "cwd": "REPLACE",
+    "argv": [
+      "REPLACE"
+    ],
+    "environment": {},
+    "observed_backend": "not observed",
+    "refinement": {
+      "state": "not-run",
+      "argv": [],
+      "exit_code": null,
+      "reason": "not run"
+    },
+    "postprocess": {
+      "state": "not-run",
+      "argv": [],
+      "exit_code": null,
+      "reason": "not run"
+    },
+    "scorer": {
+      "state": "not-run",
+      "argv": [],
+      "exit_code": null,
+      "reason": "not run"
+    }
+  },
+  "measurements": [],
+  "verdicts": {
+    "arithmetic": "not-run",
+    "science": "not-scored",
+    "performance": "not-scored",
+    "limitations": "TEMPLATE ONLY: deliberately invalid until filled from real execution"
+  },
+  "artifacts": [],
+  "cleanup": "REPLACE_WITH_OWNED_OUTPUT_RETENTION_AND_CLEANUP"
+}

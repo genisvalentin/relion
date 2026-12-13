@@ -1,4 +1,4 @@
-> **RELION optimization fork:** see [optimization/build instructions](README-opt.md), [development history](README-GitHub.md), and [releases](https://github.com/genisvalentin/relion/releases). This is not an upstream RELION release.
+> **RELION optimization fork:** [contributor handbook](CONTRIBUTING.md) · [agent contract](AGENTS.md) · [benchmark fixtures](benchmarks/README.md) · [build instructions](README-opt.md) · [development history](README-GitHub.md) · [releases](https://github.com/genisvalentin/relion/releases). This is not an upstream RELION release.
 
 RELION 5.1.1
 ============

@@ -12,10 +12,25 @@ If RELION is useful in your work, please cite our papers.
 
 Comprehensive documentation of RELION and tutorials are stored [here](https://relion.readthedocs.io/).
 
+## Performance of this fork
+
+The current **v16** release includes the following locally qualified optimizations. GPU-path measurements used an **RTX 2000 Ada Laptop GPU, 8 GB**; execution layouts differ by workload.
+
+| Workload | Reported result | Measurement scope |
+|---|---|---|
+| Beta-galactosidase full refinement | **~10.4×**: 601.0 s → 57.8 / 57.6 s | Optimized n3/j8 vs pinned n3/j4 historical baseline; strict corrected masked FSC gates passed. |
+| Multi-body ribosome refinement | **2.24× observed**: 1,715.2 s → 766.4 s | Single integration run, not a repeated timing claim; per-body quality gates passed. |
+| 3D classification without alignment | **3.90×** vs native CPU: 749.1 / 744.8 s → 192.2 / 190.5 s | 6,000 particles, K4, 25 iterations; CPU baselines are from earlier sessions. |
+| CPU polishing frame recombination | **20.65 s → 12.80 s** | Single-rank/j8, one movie with proxy metadata; stage-level result, not a whole-job speedup. |
+
+These are retained qualification results, not new benchmarks of every release. v16's archive check observed 57.9 s refinement and 190.6 s classification; its multi-body check was a one-update smoke. Classification passed native-repeat gates, not bitwise CPU/GPU equality; minor-class differences remain under investigation. **No universal, P100 or cluster speedup is claimed.** See the [release notes and limitations](docs/development/06-Releases.md).
+
+Implemented strategies include A2 per-particle coarse batching with likelihood rescoring, reduced allocation/transfer overhead, GPU reconstruction and multi-body subtraction, and parallel CPU polishing. Read the [implemented changes and opt-outs](README-opt.md), [successful strategies and lessons learned](docs/development/07-Handoff-10x.md), and [benchmark contracts](benchmarks/README.md). Contributors and agents should start with [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
+
 ## Installation
 
 For the CUDA-optimized distribution and architecture-specific defaults, see
-[RELION CUDA optimization v11](README-opt.md).
+[RELION optimization v16](README-opt.md).
 
 See our [installation instructions](https://relion.readthedocs.io/en/release-5.1/Installation.html).
 

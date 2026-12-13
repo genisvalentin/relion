@@ -8,11 +8,12 @@ Benchmark: beta-galactosidase auto-refine (4501 particles, box 256, D2, job019 f
 ## Headline (code changes only)
 
 Code speedups below exclude flag changes and setup changes; L0–L3 and M0–M8 are defined in [[05-Test-Environment]].
-| run (L3) | code | flags | wall s | speedup | masked FSC 0.143 | masked FSC 0.5 | mean FSC 60–120 |
-|---|---|---|---|---|---|---|---|
-| baseline (2 runs) | `opt/base` | baseline | 601.2 / 603.4 | 1.00× | 3.0087 / 3.0103 | 3.4951 / 3.4938 | 0.49726 / 0.49723 |
-| **code only** | `opt/int2` (`relion-opt-v1`) | baseline | **234.3** | **2.57×** | 3.0099 | 3.4939 | 0.49706 |
-| code + proposed defaults S1 + S2 | `opt/int2` | + S1, S2 | 179.6 | 3.35× (S not yet counted) | 3.0196 | 3.4912 | 0.49978 |
+
+| run (L3)                         | code                         | flags    | wall s        | speedup                   | masked FSC 0.143 | masked FSC 0.5  | mean FSC 60–120   |
+| -------------------------------- | ---------------------------- | -------- | ------------- | ------------------------- | ---------------- | --------------- | ----------------- |
+| baseline (2 runs)                | `opt/base`                   | baseline | 601.2 / 603.4 | 1.00×                     | 3.0087 / 3.0103  | 3.4951 / 3.4938 | 0.49726 / 0.49723 |
+| **code only**                    | `opt/int2` (`relion-opt-v1`) | baseline | **234.3**     | **2.57×**                 | 3.0099           | 3.4939          | 0.49706           |
+| code + proposed defaults S1 + S2 | `opt/int2`                   | + S1, S2 | 179.6         | 3.35× (S not yet counted) | 3.0196           | 3.4912          | 0.49978           |
 
 - **Code only: 2.57× end-to-end, the same resolution as the baseline.**
 - E-step time summed over the run: 504 s → 190 s (2.65×).
@@ -158,13 +159,13 @@ Native MPI grid smoke and continuous frozen 30k diagnostic completed (`5504fac1`
 Each change can be switched back to the original at run time: `RELION_D2C_IMPL=0`, `RELION_BP_IMPL=orig`, `RELION_WAVG_IMPL=orig`, `RELION_H2_OFF=1`, `RELION_ACC_SERIAL=1`.
 
 ## Proposed default-flag changes (track S, not counted yet)
-| code | flags | measured on baseline code | resolution |
-|---|---|---|---|
-| S1 | `--maximum_angular_sampling 0.5 --auto_resol_angles` | 601 → 376 s; drops the three 0.23° iterations (63 s each) | 3.0170 / 3.4862 / 0.49976: pass |
-| S2 | `--maxsig 100` | iteration 2 (broad posteriors after the CC iteration, median 237 significant samples): 16.8 → 5.2 s | pass (combined with S1) |
-| S3 | `--auto_local_healpix_order 3` | −8 % on top of S1 + S2 | mean FSC −0.006: rejected as a default |
-| — | `--maximum_angular_sampling 1.0` | 1.75× | FSC 0.5 +0.04 Å: fails old strict gate; see relaxed screen |
-| — | `--auto_ignore_angles` | 2.1× | premature convergence: fail |
+| code | flags                                                | measured on baseline code                                                                           | resolution                                                 |
+| ---- | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| S1   | `--maximum_angular_sampling 0.5 --auto_resol_angles` | 601 → 376 s; drops the three 0.23° iterations (63 s each)                                           | 3.0170 / 3.4862 / 0.49976: pass                            |
+| S2   | `--maxsig 100`                                       | iteration 2 (broad posteriors after the CC iteration, median 237 significant samples): 16.8 → 5.2 s | pass (combined with S1)                                    |
+| S3   | `--auto_local_healpix_order 3`                       | −8 % on top of S1 + S2                                                                              | mean FSC −0.006: rejected as a default                     |
+| —    | `--maximum_angular_sampling 1.0`                     | 1.75×                                                                                               | FSC 0.5 +0.04 Å: fails old strict gate; see relaxed screen |
+| —    | `--auto_ignore_angles`                               | 2.1×                                                                                                | premature convergence: fail                                |
 
 ## Historical schedule runs screened at the 0.10 Å resolution gate
 

@@ -1,5 +1,15 @@
 # Issues
 
+### GitHub publication — in progress
+
+- Requested: fork original RELION and publish the full local development history, issues and releases, preserving existing commits and authorship.
+- Access verified: normal HTTPS HTTP 200, SSH account `genisvalentin`, API login `genisvalentin`; fork https://github.com/genisvalentin/relion verified with parent `3dem/relion` and push/admin permissions. Issues enabled. Fork Actions disabled during the historical import to avoid launching obsolete workflows.
+- Inventory: 142 live issue notes and 16 local release records. Preserve live and retired audit vault Git histories as separate branches and include their documentation snapshots. Preserve source work-package/integration branches and exact annotated release tags. Leave upstream `master` untouched.
+- New publication-only commits use the verified account identity `Genis Valentin <78228920+genisvalentin@users.noreply.github.com>`; historical authors and SHAs remain unchanged. No source code is modified or newly qualified by this publication.
+- Security preflight: scanned 2,776 development/documentation blobs outside upstream ancestry; no high-confidence credential patterns or >50 MiB blobs found. Git object integrity check passed.
+- Migration caveat: the dirty live E1 frontmatter contains `state: "[[Issues.base]]"`; preserve the source verbatim, use its committed `backlog` state for the GitHub issue, and disclose that mapping. Do not overwrite unrelated working-tree edits.
+- Pending: complete history coverage, publish refs, create/read back issues and releases/assets, record source-to-GitHub mappings and verify totals.
+
 **One live decision per issue and one owning issue per work package.** Use Bases to browse state, priority and prerequisites. If two issues share a deliverable, merge them or assign its package to one owner and link its consumers. Sharing only an experiment creates no implementation dependency.
 
 New issue: use [[Issue-template]]; add a legacy pointer if replacing a historical ID. `tracking` = non-dispatchable portfolio. `ready` = actionable handoff, not permission to allocate compute. `closed` = decision recorded, not necessarily shipped. Assigned agents update their own issue and evidence records; the integrator owns releases.

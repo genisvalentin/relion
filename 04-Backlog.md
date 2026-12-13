@@ -1,5 +1,25 @@
 # Issues
 
+### Collaborative developer contract — completed and verified
+
+- Owning GitHub issue: https://github.com/genisvalentin/relion/issues/143; accountable login/agent: `genisvalentin` / `lead-collaboration-handbook`.
+- Scope: portable contributor/agent instructions, fixture identity/access catalog, ownership/claim/dependency and branch/PR/handoff rules, scientific/evidence/review/integration/release policy, issue/PR templates and lightweight offline checks. No production science code, raw-data publication or compute campaign.
+- Source branch: `docs/143-collaboration-contract`, based on `e541443038cdc61dc600071d8f38edc970194a6c`; isolated checkout `collaboration-handbook/`.
+- Published through https://github.com/genisvalentin/relion/pull/145; source commit `525f8865da8250ff2af6d9dee19bafbe404313fb`, merge `e57e23e952ff41d8d67e07726b9ca345a365cfa5` on `relion-opt`. All 28 changed remote blob IDs match. Offline checks and 16 stdlib regression tests pass on the fetched merged tree; scoped independent review passed after fixes. Legacy threshold JSONs match original bytes/hashes. Production source/build/scientific tests/archived receipts are unchanged. Issue #143 is closed/accept; full decisions and verification in [[09-Collaboration-Contract]].
+- Explicit source-policy conflict: the index uses absolute 0.10 Å crossings, while older POL-GATES/roadmap use a one-sided limit. New collaborative policy states the conservative absolute envelope, keeps old verdicts separate and leaves archived scorers/results unchanged. Integration run budget remains one.
+- Canonical raw bundles/complete public manifests are not in GitHub; separately tracked, blocked/unassigned at https://github.com/genisvalentin/relion/issues/144. Do not invent fixture hashes or treat catalog definitions as distributed inputs.
+
+
+### GitHub publication — completed and verified
+
+- Requested: fork original RELION and publish the full local development history, issues and releases, preserving existing commits and authorship.
+- Access verified: normal HTTPS HTTP 200, SSH account `genisvalentin`, API login `genisvalentin`; fork https://github.com/genisvalentin/relion verified with parent `3dem/relion` and push/admin permissions. Issues enabled. Fork Actions disabled during the historical import to avoid launching obsolete workflows.
+- Inventory: 142 live issue notes and 16 local release records. Preserve live and retired audit vault Git histories as separate branches and include their documentation snapshots. Preserve source work-package/integration branches and exact annotated release tags. Leave upstream `master` untouched.
+- New publication-only commits use the verified account identity `Genis Valentin <78228920+genisvalentin@users.noreply.github.com>`; historical authors and SHAs remain unchanged. No source code is modified or newly qualified by this publication.
+- Security preflight: scanned 2,776 development/documentation blobs outside upstream ancestry; no high-confidence credential patterns or >50 MiB blobs found. Git object integrity check passed.
+- Migration caveat: the dirty live E1 frontmatter contains `state: "[[Issues.base]]"`; preserve the source verbatim, use its committed `backlog` state for the GitHub issue, and disclose that mapping. Do not overwrite unrelated working-tree edits.
+- Completed: all 164 source branches/41 source tags verified at original SHAs (local master explicitly mapped); 25 dangling commits and 2 obsolete tag objects recovered. Imported/read back 142 issues (11 open, 131 closed), 16 releases and 12 release assets; full split-issue content reassembled/hash-verified, assets downloaded/hash-verified. Fresh clone toolkit self-test 19/19 PASS. Source code is unchanged. Full crosswalk, limitations and verification: [[08-GitHub-Publication]] and `github-migration.json`.
+
 **One live decision per issue and one owning issue per work package.** Use Bases to browse state, priority and prerequisites. If two issues share a deliverable, merge them or assign its package to one owner and link its consumers. Sharing only an experiment creates no implementation dependency.
 
 New issue: use [[Issue-template]]; add a legacy pointer if replacing a historical ID. `tracking` = non-dispatchable portfolio. `ready` = actionable handoff, not permission to allocate compute. `closed` = decision recorded, not necessarily shipped. Assigned agents update their own issue and evidence records; the integrator owns releases.

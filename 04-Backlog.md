@@ -1,5 +1,12 @@
 # Issues
 
+### README performance overview — completed and verified
+
+- Owning issue: https://github.com/genisvalentin/relion/issues/146; `genisvalentin` / `lead-readme-performance`. README-only scope, based on `e57e23e952ff41d8d67e07726b9ca345a365cfa5`.
+- Add a brief scoped v16 performance table and links to implemented changes, strategies/lessons, benchmarks, `AGENTS.md` and `CONTRIBUTING.md`; fix the stale v11 build-guide label. Preserve donor versus release-smoke, cross-session classification and stage-only CPU-polishing limits. No new measurements or production code changes.
+- Published in https://github.com/genisvalentin/relion/pull/147: source `78363a6782be77a769e82e4ad8358b40db19e871`, merged `25c32a74a4b35529986cff885dc0e5ab14360795`. Only README.md changed; its remote blob `a62f13493bef4daad0f81437e2d8ea00601ff33a` matches the fetched merged tree. Links/offline checks and 16 tests pass. Independent numeric fact-check plus parent verification corrected a blanket execution-layout claim, disclosed BG n3/j4→n3/j8 accounting, and labeled multi-body 2.24× as a single-run observation, not a repeated timing claim. Issue #146 is closed/accept. No new benchmark or CI-green claim.
+
+
 ### Collaborative developer contract — completed and verified
 
 - Owning GitHub issue: https://github.com/genisvalentin/relion/issues/143; accountable login/agent: `genisvalentin` / `lead-collaboration-handbook`.

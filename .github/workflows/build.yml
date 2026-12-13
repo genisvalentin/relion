@@ -1,6 +1,7 @@
-on: [ pull_request ]
+# Historical upstream matrix; opt in explicitly, not on every collaborative PR.
+on: [ workflow_dispatch ]
 
-name: Build RELION
+name: Build RELION (manual legacy matrix)
 
 jobs:
   build_on_x86_64:

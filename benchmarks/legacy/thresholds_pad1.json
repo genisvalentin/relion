@@ -1,0 +1,105 @@
+{
+ "_doc": "ENV-3 thresholds for --pad 1 fixtures (opt/base 7fcce363, sub1000, j4, 20 CPUs). exact = WPs that must not change results beyond FP reordering: stay within these vs the pad1 baseline repeats (compare against runs/baseline-noise-pad1/<R>/rep1). Approximate WPs report the same metrics.",
+ "regimes": {
+  "G2": {
+   "measured_floor": {
+    "ang_p95_deg": 0.0,
+    "ang_max_deg": 0.0,
+    "frac_gt_1deg": 0.0,
+    "shift_max_A": 0.0,
+    "dpmax_absmax": 3.8000000000038e-05,
+    "dloglik_absmax": 9.60000015766127e-05,
+    "map_fsc_min": 0.9999999846163855
+   },
+   "exact_thresholds": {
+    "ang_p95_deg": 0.05,
+    "frac_gt_1deg": 0.002,
+    "shift_max_A": 0.5,
+    "dpmax_absmax": 0.001,
+    "dloglik_absmax": 0.05,
+    "map_fsc_min": 0.9999
+   },
+   "timing": {
+    "E_median": 1.668,
+    "E_iqr": 0.056499999999999995,
+    "wall_median": 5.145824432373047,
+    "M_median": 0.572
+   }
+  },
+  "G3": {
+   "measured_floor": {
+    "ang_p95_deg": 0.0,
+    "ang_max_deg": 0.0,
+    "frac_gt_1deg": 0.0,
+    "shift_max_A": 0.0,
+    "dpmax_absmax": 0.00012100000000003774,
+    "dloglik_absmax": 0.00048800000149640255,
+    "map_fsc_min": 0.9999999938880048
+   },
+   "exact_thresholds": {
+    "ang_p95_deg": 0.05,
+    "frac_gt_1deg": 0.002,
+    "shift_max_A": 0.5,
+    "dpmax_absmax": 0.001,
+    "dloglik_absmax": 0.05,
+    "map_fsc_min": 0.9999
+   },
+   "timing": {
+    "E_median": 7.764,
+    "E_iqr": 0.05550000000000033,
+    "wall_median": 11.191253900527954,
+    "M_median": 0.577
+   }
+  },
+  "L4": {
+   "measured_floor": {
+    "ang_p95_deg": 0.0,
+    "ang_max_deg": 0.0,
+    "frac_gt_1deg": 0.0,
+    "shift_max_A": 0.0,
+    "dpmax_absmax": 0.00024399999999991095,
+    "dloglik_absmax": 0.0009769999960553832,
+    "map_fsc_min": 0.9999999978061861
+   },
+   "exact_thresholds": {
+    "ang_p95_deg": 0.05,
+    "frac_gt_1deg": 0.002,
+    "shift_max_A": 0.5,
+    "dpmax_absmax": 0.001,
+    "dloglik_absmax": 0.05,
+    "map_fsc_min": 0.9999
+   },
+   "timing": {
+    "E_median": 2.099,
+    "E_iqr": 0.022499999999999964,
+    "wall_median": 5.8879148960113525,
+    "M_median": 0.556
+   }
+  },
+  "L5": {
+   "measured_floor": {
+    "ang_p95_deg": 0.0,
+    "ang_max_deg": 0.0,
+    "frac_gt_1deg": 0.0,
+    "shift_max_A": 0.0,
+    "dpmax_absmax": 0.0004510000000000902,
+    "dloglik_absmax": 0.10000000000582077,
+    "map_fsc_min": 0.999999999245625
+   },
+   "exact_thresholds": {
+    "ang_p95_deg": 0.05,
+    "frac_gt_1deg": 0.002,
+    "shift_max_A": 0.5,
+    "dpmax_absmax": 0.001,
+    "dloglik_absmax": 0.15000000000873115,
+    "map_fsc_min": 0.9999
+   },
+   "timing": {
+    "E_median": 3.414,
+    "E_iqr": 0.11249999999999982,
+    "wall_median": 6.951681852340698,
+    "M_median": 0.617
+   }
+  }
+ }
+}

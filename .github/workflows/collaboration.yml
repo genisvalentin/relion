@@ -1,0 +1,27 @@
+name: Collaboration contract
+on:
+  pull_request:
+    paths:
+      - 'AGENTS.md'
+      - 'CONTRIBUTING.md'
+      - 'SECURITY.md'
+      - 'docs/contributing/**'
+      - 'benchmarks/**'
+      - 'development/collaboration/**'
+      - 'docs/development/tools/relopt/schema.py'
+      - '.github/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7, verified tag
+        with:
+          persist-credentials: false
+      - name: Offline collaboration metadata and regression tests
+        run: |
+          python3 -B development/collaboration/check.py
+          python3 -B -m unittest discover -s development/collaboration/tests -v

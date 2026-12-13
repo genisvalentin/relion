@@ -1,0 +1,258 @@
+{
+  "catalog_version": 1,
+  "policy_id": "collaboration-v1",
+  "fixtures": [
+    {
+      "id": "FIX-BG-L2",
+      "status": "historical-qualified",
+      "fixture_revision": "legacy-unversioned",
+      "source": "beta-gal tutorial processed inputs",
+      "science": {
+        "subset": "sub1000; sub200 only when explicit",
+        "pad": 1,
+        "regimes": [
+          "G2",
+          "G3",
+          "L4",
+          "L5",
+          "RE2"
+        ]
+      },
+      "source_note": "docs/development/Protocols/FIX-BG-L2.md",
+      "recipes": [
+        "development/testbed/fixtures/regimes/G2.sh",
+        "development/testbed/fixtures/regimes/G3.sh",
+        "development/testbed/fixtures/regimes/L4.sh",
+        "development/testbed/fixtures/regimes/L5.sh",
+        "development/testbed/fixtures/regimes/RE2.sh"
+      ],
+      "recipe_portability": "archival-adapt-before-use",
+      "raw_inputs_in_repository": false,
+      "access_state": "requires-authorized-external-bundle",
+      "canonical_manifest_sha256": null,
+      "limitations": "Exact tutorial image/reference/subset/half-label manifests required; wrappers have historical absolute paths."
+    },
+    {
+      "id": "FIX-BG-L3",
+      "status": "historical-qualified",
+      "fixture_revision": "legacy-unversioned",
+      "source": "beta-gal tutorial job019/job020",
+      "science": {
+        "particles": 4501,
+        "box_px": 256,
+        "angpix": 1.244,
+        "symmetry": "D2",
+        "pad": 1,
+        "seed": 1
+      },
+      "source_note": "docs/development/Protocols/FIX-BG-L3.md",
+      "recipes": [
+        "development/testbed/fixtures/L3.sh",
+        "development/testbed/tools/postproc.sh"
+      ],
+      "recipe_portability": "archival-adapt-before-use",
+      "raw_inputs_in_repository": false,
+      "access_state": "requires-authorized-external-bundle",
+      "canonical_manifest_sha256": null,
+      "limitations": "Frozen inputs, job020 mask and baseline independent half pair are external."
+    },
+    {
+      "id": "FIX-RIB-30K",
+      "status": "historical-qualified",
+      "fixture_revision": "legacy-unversioned",
+      "source": "EMPIAR-10028",
+      "science": {
+        "particles": 30000,
+        "angpix": 1.34,
+        "pad": 1,
+        "initial_lowpass_A": 60
+      },
+      "source_note": "docs/development/Protocols/FIX-RIB-30K.md",
+      "recipes": [
+        "development/testbed/fixtures/RIB30K.sh",
+        "development/testbed/tools/postproc_rib30k.sh"
+      ],
+      "recipe_portability": "archival-adapt-before-use",
+      "raw_inputs_in_repository": false,
+      "access_state": "requires-authorized-external-bundle",
+      "canonical_manifest_sha256": null,
+      "limitations": "Frozen subset/half assignments/reference/mask and exact postprocessing plan required."
+    },
+    {
+      "id": "FIX-HA-50K",
+      "status": "historical-qualified",
+      "fixture_revision": "legacy-unversioned",
+      "source": "EMPIAR-10097",
+      "science": {
+        "particles": 50000,
+        "initial_lowpass_A": 30
+      },
+      "source_note": "docs/development/Protocols/FIX-HA-50K.md",
+      "recipes": [
+        "development/testbed/fixtures/HA50K.sh",
+        "development/testbed/tools/postproc_ha50k.sh"
+      ],
+      "recipe_portability": "archival-adapt-before-use",
+      "raw_inputs_in_repository": false,
+      "access_state": "requires-authorized-external-bundle",
+      "canonical_manifest_sha256": null,
+      "limitations": "Full frozen bundle external; expensive transfer requires justification; absent values must come from its manifest."
+    },
+    {
+      "id": "FIX-TRPV5-20K",
+      "status": "historical-qualified",
+      "fixture_revision": "legacy-unversioned",
+      "source": "EMPIAR-10256; EMD-0607",
+      "science": {
+        "particles": 19998,
+        "box_px": 256,
+        "angpix": 1.059,
+        "symmetry": "C1",
+        "adopted_solvent_mask": true
+      },
+      "source_note": "docs/development/Protocols/FIX-TRPV5-20K.md",
+      "recipes": [
+        "development/testbed/fixtures/TRPV5-20K.sh",
+        "development/testbed/tools/postproc_trpv5.sh"
+      ],
+      "recipe_portability": "archival-adapt-before-use",
+      "raw_inputs_in_repository": false,
+      "access_state": "requires-authorized-external-bundle",
+      "canonical_manifest_sha256": null,
+      "limitations": "Frozen subset, masks/references and exact deposited half labels external. Re-running the subset builder is not the same fixture."
+    },
+    {
+      "id": "FIX-TRPV5-50K",
+      "status": "historical-qualified",
+      "fixture_revision": "legacy-unversioned",
+      "source": "EMPIAR-10256; EMD-0607",
+      "science": {
+        "particles": 49988,
+        "box_px": 256,
+        "angpix": 1.059,
+        "symmetry": "C1",
+        "pad": 1,
+        "seed": 1
+      },
+      "source_note": "docs/development/Protocols/FIX-TRPV5-50K.md",
+      "recipes": [
+        "development/testbed/fixtures/TRPV5-50K.sh",
+        "development/testbed/tools/postproc_trpv5.sh"
+      ],
+      "recipe_portability": "archival-adapt-before-use",
+      "raw_inputs_in_repository": false,
+      "access_state": "requires-authorized-external-bundle",
+      "canonical_manifest_sha256": null,
+      "limitations": "Frozen curated STAR/stack and corrupt-image exclusion; separate pinned checkpoints needed for replay."
+    },
+    {
+      "id": "FIX-RIB-MB6K",
+      "status": "historical-qualified",
+      "fixture_revision": "v3",
+      "source": "6k ribosome subset and user-supplied body masks",
+      "science": {
+        "particles": 6000,
+        "box_px": 288,
+        "angpix": 1.675,
+        "bodies": 3,
+        "half_counts": [
+          3000,
+          3000
+        ],
+        "body_relative_indexes": [
+          2,
+          1,
+          2
+        ],
+        "prior_rotation_deg": 10,
+        "prior_translation_A": 2.7
+      },
+      "source_note": "docs/development/Protocols/FIX-RIB-MB6K.md",
+      "recipes": [
+        "development/testbed/runs/I62/replay288.py",
+        "development/testbed/runs/I66/l3.py"
+      ],
+      "recipe_portability": "archival-adapt-before-use",
+      "raw_inputs_in_repository": false,
+      "access_state": "requires-authorized-external-bundle",
+      "canonical_manifest_sha256": null,
+      "limitations": "v3 masks, original halves, complete consensus restart dependencies and independent body-map controls external; v1 restart lost and v2 not interchangeable."
+    },
+    {
+      "id": "FIX-RIB-CLS",
+      "status": "historical-qualified",
+      "fixture_revision": "derived-I95-v16",
+      "source": "FIX-RIB-MB6K particles, fixed poses, user LSU mask",
+      "science": {
+        "particles": 6000,
+        "box_px": 288,
+        "angpix": 1.675,
+        "classes": 4,
+        "iterations": 25,
+        "seed": 9500,
+        "pad": 2,
+        "skip_align": true
+      },
+      "source_note": "docs/development/Issues/I95.md",
+      "recipes": [
+        "development/testbed/fixtures/RIBCLS.sh",
+        "development/testbed/runs/I95/cls_floor.py",
+        "development/testbed/runs/I95/projector_validate.py"
+      ],
+      "recipe_portability": "archival-adapt-before-use",
+      "raw_inputs_in_repository": false,
+      "access_state": "requires-authorized-external-bundle",
+      "canonical_manifest_sha256": null,
+      "limitations": "Derived fixture access and native-repeat floor/label-permutation identity required; not a refinement FSC-only gate."
+    },
+    {
+      "id": "FIX-POL-CPU-922371",
+      "status": "historical-qualified",
+      "fixture_revision": "proxy-movie-fixture",
+      "source": "Privately supplied movie 922371",
+      "science": {
+        "frames": 40,
+        "original_shape_px": [
+          8192,
+          8192
+        ],
+        "cropped_shape_px": [
+          4096,
+          4096
+        ],
+        "cropped_angpix": 0.799,
+        "proxy_tracks": 47,
+        "defects_repaired": 346
+      },
+      "source_note": "docs/development/Protocols/FIX-POL-CPU-922371.md",
+      "recipes": [],
+      "recipe_portability": "archival-adapt-before-use",
+      "raw_inputs_in_repository": false,
+      "access_state": "requires-authorized-external-bundle",
+      "canonical_manifest_sha256": null,
+      "limitations": "Movie/proxy metadata, reference maps and receipt are external; acquisition/CPU campaign helpers are not all in this checkout. No original particle-input STAR/gain; not production FSC."
+    },
+    {
+      "id": "FIX-PFCRT-17K",
+      "status": "candidate-not-qualified",
+      "fixture_revision": "candidate-corrected-axis",
+      "source": "EMPIAR-10330; EMD-20806",
+      "science": {
+        "particles": 16905,
+        "box_px": 300,
+        "angpix": 1.035,
+        "symmetry": "C1"
+      },
+      "source_note": "docs/development/Protocols/FIX-PFCRT-17K.md",
+      "recipes": [
+        "development/testbed/fixtures/PFCRT17K.sh",
+        "development/testbed/tools/postproc_pfcrt17k.sh"
+      ],
+      "recipe_portability": "archival-adapt-before-use",
+      "raw_inputs_in_repository": false,
+      "access_state": "requires-authorized-external-bundle",
+      "canonical_manifest_sha256": null,
+      "limitations": "Acquisition passed but from-scratch recipe did not reach intended high-resolution broad-posterior regime; do not use as accepted H6 coverage."
+    }
+  ]
+}

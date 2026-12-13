@@ -1,0 +1,32 @@
+name: Fixture access or new test contract
+description: Request canonical inputs or propose a versioned fixture/test without inventing provenance.
+title: "[Fixture] "
+labels: ["state:backlog", "decision:pending", "kind:fixture"]
+body:
+  - type: input
+    id: fixture
+    attributes:
+      label: Fixture ID/version or proposed new ID
+    validations:
+      required: true
+  - type: textarea
+    id: need
+    attributes:
+      label: Missing access or coverage
+      description: Existing owning issue, intended regime and why available cheaper tests cannot answer it. Do not attach raw/private data.
+    validations:
+      required: true
+  - type: textarea
+    id: provenance
+    attributes:
+      label: Source, licensing and immutable manifest
+      description: Authorized source/access route; logical file IDs, sizes, real digests, particle/order/half/mask/restart provenance or an explicit unavailable list. No invented hashes.
+    validations:
+      required: true
+  - type: textarea
+    id: qualification
+    attributes:
+      label: Registration and validation plan
+      description: Reusable recipe/scorer, expected outputs/engagement, native repeat floor, scientific gates, cost, retained inputs and cleanup. Separate a candidate from a qualified test.
+    validations:
+      required: true

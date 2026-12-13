@@ -1,0 +1,161 @@
+{
+ "_doc": "ENV-3 thresholds. \"exact\" = for work packages that must not change results beyond floating-point reordering; floors measured from 3 baseline repeats (opt/base 7fcce363, sub1000, j4). Approximation WPs define their own looser criteria in their spec but must report these metrics.",
+ "regimes": {
+  "G2": {
+   "measured_floor": {
+    "ang_p95_deg": 0.0,
+    "ang_max_deg": 0.0,
+    "shift_max_A": 0.0,
+    "dpmax_absmax": 3.700000000000925e-05,
+    "dloglik_absmax": 9.299999874201603e-05,
+    "map_fsc_min": 0.9999999816068157
+   },
+   "exact_thresholds": {
+    "ang_p95_deg": 0.05,
+    "frac_gt_1deg": 0.002,
+    "shift_max_A": 0.5,
+    "dpmax_absmax": 0.001,
+    "dloglik_absmax": 0.05,
+    "map_fsc_min": 0.9999
+   },
+   "timing": {
+    "wall_median": 8.71180510520935,
+    "wall_iqr": 0.14458537101745605,
+    "E_median": 2.183,
+    "E_iqr": 0.034499999999999975,
+    "E_values": [
+     2.154,
+     2.183,
+     2.223
+    ],
+    "M_median": 2.856,
+    "stages_wall_median": {
+     "getFourierTransformsAndCtfs": 1.543,
+     "getAllSquaredDifferencesCoarse": 0.574,
+     "convertToWeights(coarse)": 1.039,
+     "getAllSquaredDifferencesFine": 0.4,
+     "convertToWeights(fine)": 0.629,
+     "storeWeightedSums": 0.653,
+     "accDoExpectationOneParticle(total)": 5.142
+    }
+   }
+  },
+  "G3": {
+   "measured_floor": {
+    "ang_p95_deg": 0.0,
+    "ang_max_deg": 0.0,
+    "shift_max_A": 0.0,
+    "dpmax_absmax": 0.00012100000000003774,
+    "dloglik_absmax": 0.000398000000132015,
+    "map_fsc_min": 0.9999999920683923
+   },
+   "exact_thresholds": {
+    "ang_p95_deg": 0.05,
+    "frac_gt_1deg": 0.002,
+    "shift_max_A": 0.5,
+    "dpmax_absmax": 0.001,
+    "dloglik_absmax": 0.05,
+    "map_fsc_min": 0.9999
+   },
+   "timing": {
+    "wall_median": 18.96559429168701,
+    "wall_iqr": 0.350966215133667,
+    "E_median": 12.441,
+    "E_iqr": 0.07000000000000028,
+    "E_values": [
+     12.418,
+     12.558,
+     12.441
+    ],
+    "M_median": 2.937,
+    "stages_wall_median": {
+     "getFourierTransformsAndCtfs": 8.631,
+     "getAllSquaredDifferencesCoarse": 17.581,
+     "convertToWeights(coarse)": 7.73,
+     "getAllSquaredDifferencesFine": 2.794,
+     "convertToWeights(fine)": 3.082,
+     "storeWeightedSums": 3.373,
+     "accDoExpectationOneParticle(total)": 45.204
+    }
+   }
+  },
+  "L4": {
+   "measured_floor": {
+    "ang_p95_deg": 0.0,
+    "ang_max_deg": 0.0,
+    "shift_max_A": 0.0,
+    "dpmax_absmax": 0.00019999999999997797,
+    "dloglik_absmax": 0.0009769999960553832,
+    "map_fsc_min": 0.9999999975182091
+   },
+   "exact_thresholds": {
+    "ang_p95_deg": 0.05,
+    "frac_gt_1deg": 0.002,
+    "shift_max_A": 0.5,
+    "dpmax_absmax": 0.001,
+    "dloglik_absmax": 0.05,
+    "map_fsc_min": 0.9999
+   },
+   "timing": {
+    "wall_median": 9.602020263671875,
+    "wall_iqr": 0.20188868045806885,
+    "E_median": 2.823,
+    "E_iqr": 0.029999999999999805,
+    "E_values": [
+     2.779,
+     2.823,
+     2.839
+    ],
+    "M_median": 2.971,
+    "stages_wall_median": {
+     "getFourierTransformsAndCtfs": 2.49,
+     "getAllSquaredDifferencesCoarse": 0.918,
+     "convertToWeights(coarse)": 0.636,
+     "getAllSquaredDifferencesFine": 0.449,
+     "convertToWeights(fine)": 0.495,
+     "storeWeightedSums": 1.131,
+     "accDoExpectationOneParticle(total)": 6.306
+    }
+   }
+  },
+  "L5": {
+   "measured_floor": {
+    "ang_p95_deg": 0.0,
+    "ang_max_deg": 0.0,
+    "shift_max_A": 0.0,
+    "dpmax_absmax": 0.00036800000000003497,
+    "dloglik_absmax": 0.0,
+    "map_fsc_min": 0.9999999990657927
+   },
+   "exact_thresholds": {
+    "ang_p95_deg": 0.05,
+    "frac_gt_1deg": 0.002,
+    "shift_max_A": 0.5,
+    "dpmax_absmax": 0.001,
+    "dloglik_absmax": 0.05,
+    "map_fsc_min": 0.9999
+   },
+   "timing": {
+    "wall_median": 11.29624629020691,
+    "wall_iqr": 0.17992234230041504,
+    "E_median": 4.385,
+    "E_iqr": 0.006999999999999673,
+    "E_values": [
+     4.38,
+     4.385,
+     4.394
+    ],
+    "M_median": 3.273,
+    "stages_wall_median": {
+     "getFourierTransformsAndCtfs": 5.284,
+     "getAllSquaredDifferencesCoarse": 1.485,
+     "convertToWeights(coarse)": 0.563,
+     "getAllSquaredDifferencesFine": 0.639,
+     "convertToWeights(fine)": 0.478,
+     "storeWeightedSums": 1.942,
+     "accDoExpectationOneParticle(total)": 10.552
+    }
+   }
+  }
+ }
+}

@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Versioned scientific fixture catalog",
+  "type": "object",
+  "required": [
+    "catalog_version",
+    "policy_id",
+    "fixtures"
+  ],
+  "properties": {
+    "catalog_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "policy_id": {
+      "const": "collaboration-v1"
+    },
+    "fixtures": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "fixture_revision",
+          "source",
+          "science",
+          "source_note",
+          "recipes",
+          "recipe_portability",
+          "raw_inputs_in_repository",
+          "access_state",
+          "canonical_manifest_sha256",
+          "limitations"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^FIX-[A-Z0-9-]+$"
+          },
+          "status": {
+            "enum": [
+              "historical-qualified",
+              "qualified",
+              "candidate-not-qualified",
+              "retired"
+            ]
+          },
+          "fixture_revision": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "source": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "science": {
+            "type": "object"
+          },
+          "source_note": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "recipes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          },
+          "recipe_portability": {
+            "enum": [
+              "archival-adapt-before-use",
+              "portable-qualified"
+            ]
+          },
+          "raw_inputs_in_repository": {
+            "type": "boolean",
+            "const": false
+          },
+          "access_state": {
+            "enum": [
+              "requires-authorized-external-bundle",
+              "public-bundle-available"
+            ]
+          },
+          "canonical_manifest_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "limitations": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

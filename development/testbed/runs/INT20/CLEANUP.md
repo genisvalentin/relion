@@ -1,0 +1,1 @@
+2026-12-10_03:06:58 deleted builds/INT18, builds/I72g, builds/I91 (60 MB each, superseded by builds/INT20 @ 51eaff78; INT19 kept as the rollback candidate) and removed worktrees src/wt/{I72g,I91,I61,INT18} (clean; branches wp/I72-gpu, wp/I91-projmem, wp/I61-jobs, opt/int18 kept)

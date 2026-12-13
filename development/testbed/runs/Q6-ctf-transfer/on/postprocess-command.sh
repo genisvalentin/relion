@@ -1,0 +1,1 @@
+/opt/relion-opt-tools/relion-fixed/bin/relion_postprocess --mask /opt/relion-opt-tools/testbed/datasets/EMPIAR-10028/30k/mask.mrc --i /opt/relion-opt-tools/testbed/runs/Q6-ctf-transfer/on/run_half1_class001_unfil.mrc --o /opt/relion-opt-tools/testbed/runs/Q6-ctf-transfer/on/pp/postprocess --angpix 1.34 --auto_bfac --autob_lowres 10

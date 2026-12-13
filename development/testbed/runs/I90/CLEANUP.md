@@ -1,0 +1,2 @@
+s0b-r5 deleted 2026-12-10_00:35:15 after r6 queued: 288s90/288s91 out of GPU memory in the final iteration (log s0b-r5-oom-run.log), 232s91/208s91 completed (s0b-r5-summary.json); rerun in r6 with RELION_D2C_TEX2=0
+2026-12-10_00:57:58 deleted s0-r1 and s0b-r6 (subtracted stacks, prepared inputs, refinement maps; 986M) after I90 closed; kept summaries s0-r1-summary.json, s0b-r6-summary.json and refinement logs in logs/

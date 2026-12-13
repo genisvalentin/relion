@@ -1,0 +1,1 @@
+2026-12-10_02:32:37 deleted runs/I91/mem288-r1 (subtracted 288 px stack, prepared inputs, refinement STARs; 222 MB) after I91 acceptance; kept mem288-r1-summary.json, mem288-r1-gpumem.csv, logs/mem288-r1-ref-288s90-run.log

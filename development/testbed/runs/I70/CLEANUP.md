@@ -1,0 +1,2 @@
+2026-12-10_02:22:13 deleted builds/I60MB (v11 + I60 @ 7f8f873a, rebuildable with runs/I70/build.sh) after mb-r1 passed; mb-r1 outputs swept by clean_runs (check.json, posecmp_U1.txt, logs kept)
+2026-12-10_03:17:22 duplicate queue.sh run (02:30-02:39) rebuilt builds/I60MB and overwrote mb-r1/check.json and posecmp_U1.txt with failures on swept outputs; moved them to dup-0230/ (NOTE.md), deleted builds/I60MB again, added an existing-directory guard to queue.sh

@@ -1,0 +1,318 @@
+diff --git a/src/acc/acc_ml_optimiser_impl.h b/src/acc/acc_ml_optimiser_impl.h
+index 7851139f..9f637d29 100644
+--- a/src/acc/acc_ml_optimiser_impl.h
++++ b/src/acc/acc_ml_optimiser_impl.h
+@@ -1,5 +1,8 @@
+ #ifdef _CUDA_ENABLED
+ #include "src/acc/cuda/cuda_kernels/diff2_coarse_tiled.cuh"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
+ #endif
+ #include "src/acc/acc_stage_timer.h"
+ static omp_lock_t global_mutex;
+@@ -1453,6 +1456,44 @@ void getAllSquaredDifferencesCoarse(
+ 
+ // ----------------------------------------------------------------------------
+ // -------------------- getAllSquaredDifferencesFine --------------------------
++
++// Own this in the particle/body scope; both stages only borrow it. The
++// allocator retires it on the per-thread stream, after the existing class joins.
++struct FineTranslationPhases
++{
++	AccPtr<XFLOAT> values;
++	size_t filled = 0;
++	unsigned long itrans_max = 0;
++	int full_size = 0;
++	RFLOAT pixel_size = 0;
++	bool ready = false;
++	bool reuse = false;
++	bool check = false;
++
++	explicit FineTranslationPhases(AccPtrFactory &factory) : values(factory.make<XFLOAT>()) {}
++};
++
++#ifdef _CUDA_ENABLED
++// Only the verified single-image SPA geometry. Helical store phases can see
++// NEW Euler metadata, and tomo phases depend on old offsets and the tilt image.
++// Sampling's translations, offset_step and perturbation are fixed within the
++// E-step; getTranslationsInPixel only reads them. Neither stage uses the
++// Fourier window size to scale phases: both use the optics group's full size.
++static bool canShareFineTranslationPhases(const MlOptimiser *baseMLO,
++		const OptimisationParamters &op, const SamplingParameters &sp, bool shiftsIs3D)
++{
++	return sp.nr_images == 1 && !op.is_tomo && !baseMLO->mydata.is_3D &&
++		!baseMLO->do_helical_refine && !shiftsIs3D && !baseMLO->sampling.is_3d_trans &&
++		baseMLO->mymodel.data_dim == 2 && baseMLO->mymodel.ref_dim == 3 &&
++		baseMLO->mymodel.nr_bodies == 1 && baseMLO->mymodel.nr_classes == 1 &&
++		!baseMLO->do_skip_align && !baseMLO->do_skip_rotate &&
++		!baseMLO->do_skip_maximization && !baseMLO->do_only_sample_tilt &&
++		!baseMLO->do_always_cc && !(baseMLO->iter == 1 && baseMLO->do_firstiter_cc) &&
++		baseMLO->adaptive_oversampling == 1 && sp.current_oversampling == 1 &&
++		sp.itrans_min == 0 && sp.itrans_max + 1 == sp.nr_trans && sp.nr_trans > 0 &&
++		sp.nr_oversampled_trans == 4;
++}
++#endif
+ // ----------------------------------------------------------------------------
+ template <class MlClass>
+ void getAllSquaredDifferencesFine(
+@@ -1465,7 +1506,7 @@ void getAllSquaredDifferencesFine(
+ 	std::vector< IndexedDataArrayMask > &FPCMasks,
+ 	ProjectionParams &FineProjectionData,
+ 	AccPtrFactory ptrFactory,
+-	int ibody)
++	int ibody, FineTranslationPhases *shared_translations)
+ {
+ #ifdef TIMING
+ 	if (op.part_id == baseMLO->exp_my_first_part_id)
+@@ -1512,7 +1553,9 @@ void getAllSquaredDifferencesFine(
+ 	size_t img_im_offset = 1*(size_t)image_size;
+ 
+ 	AccPtr<XFLOAT> Fimg_     = ptrFactory.make<XFLOAT>((size_t)image_size*2);
+-	AccPtr<XFLOAT> trans_xyz = ptrFactory.make<XFLOAT>((size_t)translation_num*3);
++	AccPtr<XFLOAT> local_trans_xyz = ptrFactory.make<XFLOAT>();
++	AccPtr<XFLOAT> &trans_xyz = shared_translations ? shared_translations->values : local_trans_xyz;
++	trans_xyz.setSize((size_t)translation_num*3);
+ 	AccPtr<XFLOAT> corr_img = ptrFactory.make<XFLOAT>((size_t)image_size);
+ 
+ #ifdef _SYCL_ENABLED
+@@ -1630,6 +1673,13 @@ void getAllSquaredDifferencesFine(
+ #endif
+ 
+ 		trans_xyz.cpToDevice();
++		if (shared_translations)
++		{
++			shared_translations->filled = j;
++			shared_translations->itrans_max = sp.itrans_max;
++			shared_translations->full_size = baseMLO->image_full_size[optics_group];
++			shared_translations->pixel_size = my_pixel_size;
++		}
+ 
+ 		Fimg_.cpToDevice();
+ 		corr_img.cpToDevice();
+@@ -1918,6 +1968,8 @@ void getAllSquaredDifferencesFine(
+         op.min_diff2 = (RFLOAT) AccUtilities::getMinOnDevice<XFLOAT>(FinePassWeights.weights);
+ #endif
+     }
++    if (shared_translations)
++        shared_translations->ready = newDataSize > 0 && shared_translations->filled == translation_num;
+     CTOC(accMLO->timer,"collect_data_1");
+     //std::cerr << "  fine pass minweight  =  " << op.min_diff2 << std::endl;
+ 
+@@ -2605,7 +2657,7 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
+ 						ProjectionParams &ProjectionData,
+ 						std::vector<IndexedDataArrayMask > &FPCMasks,
+ 						AccPtrFactory ptrFactory,
+-						int ibody, AccPtrBundle &bundleSWS)
++						int ibody, AccPtrBundle &bundleSWS, FineTranslationPhases *shared_translations)
+ {
+ #ifdef TIMING
+ 	if (op.part_id == baseMLO->exp_my_first_part_id)
+@@ -2995,11 +3047,32 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
+ 		size_t trans_y_offset = 1*(size_t)translation_num;
+ 		size_t trans_z_offset = 2*(size_t)translation_num;
+ 
+-		AccPtr<XFLOAT> trans_xyz = ptrFactory.make<XFLOAT>((size_t)translation_num*3);
++		const size_t phase_count = (size_t)translation_num * 3;
++		bool have_fine = false;
++#ifdef _CUDA_ENABLED
++		// Recheck the live inputs after Store's metadata writes. For this geometry
++		// neither the new angles/offsets nor the current image window enter the ramp.
++		have_fine = shared_translations && shared_translations->ready &&
++			canShareFineTranslationPhases(baseMLO, op, sp, accMLO->shiftsIs3D) &&
++			shared_translations->itrans_max == sp.itrans_max &&
++			shared_translations->full_size == baseMLO->image_full_size[optics_group] &&
++			shared_translations->pixel_size == my_pixel_size &&
++			shared_translations->values.getDevicePtr() && shared_translations->values.getSize() == phase_count;
++#endif
++		bool use_fine = have_fine && shared_translations->reuse;
++		const bool check_fine = have_fine && shared_translations->check;
++		AccPtr<XFLOAT> store_trans_xyz = ptrFactory.make<XFLOAT>(phase_count);
+ #ifdef _SYCL_ENABLED
+-		trans_xyz.setStreamAccType(devAcc);
++		store_trans_xyz.setStreamAccType(devAcc);
+ #endif
+-		trans_xyz.allAlloc();
++		unsigned store_device_allocations = 0;
++		if (!use_fine)
++		{
++			store_trans_xyz.allAlloc();
++			++store_device_allocations;
++		}
++		else if (check_fine)
++			store_trans_xyz.hostAlloc();  // independent Store reference, no device allocation
+ 
+         for (unsigned long img_id = 0; img_id < sp.nr_images; img_id++)
+ 		{
+@@ -3008,56 +3081,84 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
+ 			                     TRANSLATIONS
+ 			======================================================*/
+ 
+-			int j = 0;
+-			for (long int itrans = 0; itrans < (sp.itrans_max - sp.itrans_min + 1); itrans++)
++			if (!use_fine || check_fine)
+ 			{
+-				//TODO Called multiple time to generate same list, reuse the same list
+-				baseMLO->sampling.getTranslationsInPixel(itrans, baseMLO->adaptive_oversampling, my_pixel_size,
+-						oversampled_translations_x, oversampled_translations_y, oversampled_translations_z,
+-						(baseMLO->do_helical_refine) && (! baseMLO->ignore_helical_symmetry));
+-
+-				for (long int iover_trans = 0; iover_trans < oversampled_translations_x.size(); iover_trans++)
++				int j = 0;
++				for (long int itrans = 0; itrans < (sp.itrans_max - sp.itrans_min + 1); itrans++)
+ 				{
+-					RFLOAT xshift(0.), yshift(0.), zshift(0.);
+-
+-					xshift = oversampled_translations_x[iover_trans];
+-					yshift = oversampled_translations_y[iover_trans];
+-					if (accMLO->shiftsIs3D)
+-						zshift = oversampled_translations_z[iover_trans];
+-
+-                    if (op.is_tomo)
+-                    {
+-                        // op.old_offset was not yet applied for subtomos!
+-                        // For helices: op.old_offset is in HELICAL COORDS, not CART_COORDS!
+-                        xshift += XX(op.old_offset);
+-                        yshift += YY(op.old_offset);
+-                        zshift += ZZ(op.old_offset);
+-                    }
++					//TODO Called multiple time to generate same list, reuse the same list
++					baseMLO->sampling.getTranslationsInPixel(itrans, baseMLO->adaptive_oversampling, my_pixel_size,
++							oversampled_translations_x, oversampled_translations_y, oversampled_translations_z,
++							(baseMLO->do_helical_refine) && (! baseMLO->ignore_helical_symmetry));
+ 
+-					if ( (baseMLO->do_helical_refine) && (! baseMLO->ignore_helical_symmetry) )
++					for (long int iover_trans = 0; iover_trans < oversampled_translations_x.size(); iover_trans++)
+ 					{
+-						RFLOAT rot_deg = DIRECT_A2D_ELEM(baseMLO->exp_metadata, op.metadata_offset, METADATA_ROT);
+-						RFLOAT tilt_deg = DIRECT_A2D_ELEM(baseMLO->exp_metadata, op.metadata_offset, METADATA_TILT);
+-						RFLOAT psi_deg = DIRECT_A2D_ELEM(baseMLO->exp_metadata, op.metadata_offset, METADATA_PSI);
+-						transformCartesianAndHelicalCoords(xshift, yshift, zshift, xshift, yshift, zshift, rot_deg, tilt_deg, psi_deg,
+-                                                           (accMLO->shiftsIs3D) ? (3) : (2), HELICAL_TO_CART_COORDS);
++						RFLOAT xshift(0.), yshift(0.), zshift(0.);
++
++						xshift = oversampled_translations_x[iover_trans];
++						yshift = oversampled_translations_y[iover_trans];
++						if (accMLO->shiftsIs3D)
++							zshift = oversampled_translations_z[iover_trans];
++
++	                    if (op.is_tomo)
++	                    {
++	                        // op.old_offset was not yet applied for subtomos!
++	                        // For helices: op.old_offset is in HELICAL COORDS, not CART_COORDS!
++	                        xshift += XX(op.old_offset);
++	                        yshift += YY(op.old_offset);
++	                        zshift += ZZ(op.old_offset);
++	                    }
++
++						if ( (baseMLO->do_helical_refine) && (! baseMLO->ignore_helical_symmetry) )
++						{
++							RFLOAT rot_deg = DIRECT_A2D_ELEM(baseMLO->exp_metadata, op.metadata_offset, METADATA_ROT);
++							RFLOAT tilt_deg = DIRECT_A2D_ELEM(baseMLO->exp_metadata, op.metadata_offset, METADATA_TILT);
++							RFLOAT psi_deg = DIRECT_A2D_ELEM(baseMLO->exp_metadata, op.metadata_offset, METADATA_PSI);
++							transformCartesianAndHelicalCoords(xshift, yshift, zshift, xshift, yshift, zshift, rot_deg, tilt_deg, psi_deg,
++	                                                           (accMLO->shiftsIs3D) ? (3) : (2), HELICAL_TO_CART_COORDS);
++						}
++
++	                    if (op.is_tomo)
++	                    {
++	                        baseMLO->mydata.getTranslationInTiltSeries(op.part_id, img_id,
++	                                                                   xshift, yshift, zshift,
++	                                                                   xshift, yshift, zshift);
++	                    }
++
++	                    store_trans_xyz[trans_x_offset+j] = -2 * PI * xshift / (double)baseMLO->image_full_size[optics_group];
++						store_trans_xyz[trans_y_offset+j] = -2 * PI * yshift / (double)baseMLO->image_full_size[optics_group];
++						store_trans_xyz[trans_z_offset+j] = -2 * PI * zshift / (double)baseMLO->image_full_size[optics_group];
++						j ++;
+ 					}
++				}
+ 
+-                    if (op.is_tomo)
+-                    {
+-                        baseMLO->mydata.getTranslationInTiltSeries(op.part_id, img_id,
+-                                                                   xshift, yshift, zshift,
+-                                                                   xshift, yshift, zshift);
+-                    }
+-
+-                    trans_xyz[trans_x_offset+j] = -2 * PI * xshift / (double)baseMLO->image_full_size[optics_group];
+-					trans_xyz[trans_y_offset+j] = -2 * PI * yshift / (double)baseMLO->image_full_size[optics_group];
+-					trans_xyz[trans_z_offset+j] = -2 * PI * zshift / (double)baseMLO->image_full_size[optics_group];
+-					j ++;
++				bool same = true;
++#ifdef _CUDA_ENABLED
++				if (check_fine)
++				{
++					same = (size_t)j == translation_num && std::memcmp(store_trans_xyz.getHostPtr(),
++						shared_translations->values.getHostPtr(), phase_count * sizeof(XFLOAT)) == 0;
++					if (!same && use_fine)
++					{
++						use_fine = false;
++						store_trans_xyz.deviceAlloc();
++						++store_device_allocations;
++					}
+ 				}
++#endif
++				unsigned store_uploads = 0;
++				if (!use_fine)
++				{
++					store_trans_xyz.cpToDevice();
++					++store_uploads;
++				}
++#ifdef _CUDA_ENABLED
++				if (check_fine)
++					std::fprintf(stderr, "Q5_TRANSLATION part=%lu body=%d values=%zu bits=%s store_device_alloc=%u store_upload=%u\n",
++						op.part_id, ibody, phase_count, same ? "same" : "different", store_device_allocations, store_uploads);
++#endif
+ 			}
+-
+-			trans_xyz.cpToDevice();
++			AccPtr<XFLOAT> &trans_xyz = use_fine ? shared_translations->values : store_trans_xyz;
+ 
+ 
+ 			/*======================================================
+@@ -3840,6 +3941,16 @@ baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_A);
+ 		// -- This is a iframe-indexed vector, each entry of which is parameters used in the projection-operations *after* the
+ 		//    coarse pass, declared here to keep scope to storeWS
+ 		ProjectionParams FineProjectionData( baseMLO->mymodel.nr_classes);
++		FineTranslationPhases *shared_translations = nullptr;
++#ifdef _CUDA_ENABLED
++		FineTranslationPhases fine_translations(ptrFactory);
++		// "check-off" retains the producer for a bit comparison but still
++		// allocates and uploads the independently rebuilt Store phases.
++		static const char *const translation_mode = std::getenv("RELION_Q5_TRANSLATION_REUSE");
++		static const bool check_on = translation_mode && std::strcmp(translation_mode, "check") == 0;
++		static const bool reuse = check_on || (translation_mode && std::strcmp(translation_mode, "1") == 0);
++		static const bool check = check_on || (translation_mode && std::strcmp(translation_mode, "check-off") == 0);
++#endif
+ 
+         // See commented out print statements in convertAllSquaredDifferences....
+         //if (baseMLO->adaptive_oversampling == 0 && baseMLO->do_firstiter_cc)
+@@ -3946,8 +4057,17 @@ baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_D);
+ 				//bundleD2.setSize(2*(FineProjectionData.orientationNumAllClasses*sp.nr_trans*sp.nr_oversampled_trans)*sizeof(unsigned long));
+ 				//bundleD2.allAlloc();
+ 
++#ifdef _CUDA_ENABLED
++				if ((reuse || check) && canShareFineTranslationPhases(baseMLO, op, sp, myInstance->shiftsIs3D) &&
++					fine_translations.values.getAccType() == accCUDA && fine_translations.values.getStream() == cudaStreamPerThread)
++				{
++					fine_translations.reuse = reuse;
++					fine_translations.check = check;
++					shared_translations = &fine_translations;
++				}
++#endif
+                 CTIC(timer,"getAllSquaredDifferencesFine");
+-				ACC_STAGE(D2_FINE, getAllSquaredDifferencesFine<MlClass>(ipass, op, sp, baseMLO, myInstance, FinePassWeights, FinePassClassMasks, FineProjectionData, ptrFactory, ibody));
++				ACC_STAGE(D2_FINE, getAllSquaredDifferencesFine<MlClass>(ipass, op, sp, baseMLO, myInstance, FinePassWeights, FinePassClassMasks, FineProjectionData, ptrFactory, ibody, shared_translations));
+ 				CTOC(timer,"getAllSquaredDifferencesFine");
+ 
+ 				AccPtr<XFLOAT> Mweight = ptrFactory.make<XFLOAT>(); //DUMMY
+@@ -3989,7 +4109,7 @@ if (thread_id == 0)
+ baseMLO->timer.toc(baseMLO->TIMING_ESP_DIFF2_E);
+ #endif
+ 		CTIC(timer,"storeWeightedSums");
+-		ACC_STAGE(STORE_WSUMS, storeWeightedSums<MlClass>(op, sp, baseMLO, myInstance, FinePassWeights, FineProjectionData, FinePassClassMasks, ptrFactory, ibody, bundleSWS));
++		ACC_STAGE(STORE_WSUMS, storeWeightedSums<MlClass>(op, sp, baseMLO, myInstance, FinePassWeights, FineProjectionData, FinePassClassMasks, ptrFactory, ibody, bundleSWS, shared_translations));
+ 		CTOC(timer,"storeWeightedSums");
+ 
+         FinePassWeights.dual_free_all();

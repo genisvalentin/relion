@@ -1,0 +1,2 @@
+2026-12-10_09:09:48 deleted maps (queue) and the kept it002/it003 data STARs of runs/I92/bg-r1 and bg-r2 after recording (pose comparisons in queue-bg1.out); kept summary.json, run.log, pp/postprocess.star; builds/V13-Ada kept as the same-session control for I92 steps 2-3
+2026-12-10_09:09:58 deleted per-iteration STARs/bild files and final data/optimiser/sampling STARs of bg-r1, bg-r2 (per-iteration walls recorded in each summary.json); kept run.log, summary.json, run_model.star, pp/postprocess.star

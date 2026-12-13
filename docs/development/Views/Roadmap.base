@@ -1,0 +1,47 @@
+filters:
+  and:
+    - file.inFolder("Issues")
+    - file.ext == "md"
+    - note.type == "issue"
+views:
+  - type: table
+    name: Milestones
+    filters: note.state != "closed"
+    groupBy:
+      property: milestone
+      direction: ASC
+    order:
+      - file.name
+      - title
+      - state
+      - decision
+      - priority
+      - milestone
+      - blocked_by
+      - owner
+    columnSize:
+      note.title: 542
+  - type: table
+    name: Now
+    filters: note.milestone == "now" and note.state != "closed"
+    order:
+      - file.name
+      - title
+      - state
+      - decision
+      - priority
+      - milestone
+      - blocked_by
+      - owner
+  - type: table
+    name: Next
+    filters: note.milestone == "next" and note.state != "closed"
+    order:
+      - file.name
+      - title
+      - state
+      - decision
+      - priority
+      - milestone
+      - blocked_by
+      - owner

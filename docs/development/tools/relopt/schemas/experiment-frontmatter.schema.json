@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Experiment note frontmatter",
+  "description": "Properties read by Views/Experiments.base and tools/check_vault.py. Flat scalars and lists only.",
+  "type": "object",
+  "required": [
+    "type",
+    "id",
+    "title",
+    "issues",
+    "kind",
+    "quality_verdict",
+    "performance_verdict",
+    "provenance"
+  ],
+  "properties": {
+    "type": {
+      "const": "experiment"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^EXP-[A-Z0-9-]+$"
+    },
+    "title": {
+      "type": "string"
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^\\[\\[[^\\]]+\\]\\]$"
+      }
+    },
+    "kind": {
+      "enum": [
+        "comparison",
+        "diagnostic",
+        "parity",
+        "qualification",
+        "profile"
+      ]
+    },
+    "test_layer": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "fixture_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^FIX-[A-Z0-9-]+$"
+    },
+    "policy_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "execution_state": {
+      "enum": [
+        "planned",
+        "running",
+        "complete",
+        "aborted"
+      ],
+      "description": "new records only; imported historical records omit it"
+    },
+    "quality_verdict": {
+      "type": "string"
+    },
+    "performance_verdict": {
+      "type": "string"
+    },
+    "provenance": {
+      "type": "string"
+    },
+    "paired_n": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "wall_delta_pct": {
+      "type": "number"
+    },
+    "source_shas": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{40}$"
+      }
+    },
+    "harness_shas": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "artifact_paths": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

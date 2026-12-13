@@ -1,0 +1,79 @@
+filters:
+  and:
+    - file.inFolder("Experiments")
+    - file.ext == "md"
+    - note.type == "experiment"
+views:
+  - type: table
+    name: All evidence
+    order:
+      - file.name
+      - title
+      - issues
+      - test_layer
+      - fixture_id
+      - execution_state
+      - quality_verdict
+      - performance_verdict
+      - paired_n
+      - wall_delta_pct
+      - provenance
+  - type: table
+    name: L3 comparisons by fixture
+    filters: note.test_layer == "L3" and note.kind == "comparison"
+    groupBy:
+      property: fixture_id
+      direction: ASC
+    order:
+      - file.name
+      - title
+      - issues
+      - test_layer
+      - fixture_id
+      - quality_verdict
+      - performance_verdict
+      - paired_n
+      - wall_delta_pct
+      - provenance
+  - type: table
+    name: Diagnostics and parity
+    filters: note.kind == "diagnostic" or note.kind == "parity"
+    order:
+      - file.name
+      - title
+      - issues
+      - test_layer
+      - fixture_id
+      - quality_verdict
+      - performance_verdict
+      - paired_n
+      - wall_delta_pct
+      - provenance
+  - type: table
+    name: Reported quality failures
+    filters: note.quality_verdict == "reported-fail"
+    order:
+      - file.name
+      - title
+      - issues
+      - test_layer
+      - fixture_id
+      - quality_verdict
+      - performance_verdict
+      - paired_n
+      - wall_delta_pct
+      - provenance
+  - type: table
+    name: Legacy incomplete
+    filters: note.provenance == "legacy-incomplete"
+    order:
+      - file.name
+      - title
+      - issues
+      - test_layer
+      - fixture_id
+      - quality_verdict
+      - performance_verdict
+      - paired_n
+      - wall_delta_pct
+      - provenance

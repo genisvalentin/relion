@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "relopt paired comparison",
+  "description": "Alternating control/candidate pairs on one fixture (POL-GATES performance claim needs n >= 3). Produced by `relopt compare`.",
+  "type": "object",
+  "required": ["fixture", "control", "candidate", "pairs", "wall", "quality"],
+  "properties": {
+    "fixture": {"type": "string"},
+    "control": {"type": "string"},
+    "candidate": {"type": "string"},
+    "pinned_reference": {"type": ["string", "null"]},
+    "pairs": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["index", "first", "control", "candidate"],
+      "properties": {"index": {"type": "integer", "minimum": 1}, "first": {"type": ["string", "null"]},
+                     "control": {"$ref": "#/$defs/arm"}, "candidate": {"$ref": "#/$defs/arm"},
+                     "fsc_vs_control": {"$ref": "#/$defs/gate"}, "fsc_vs_pinned": {"type": ["object", "null"]},
+                     "iteration_matched": {"type": ["object", "null"]}}}},
+    "wall": {"type": "object", "required": ["n", "delta_pct", "median_pct"], "properties": {
+      "n": {"type": "integer"}, "delta_pct": {"type": "array", "items": {"type": "number"}},
+      "median_pct": {"type": ["number", "null"]}, "min_pct": {"type": ["number", "null"]}, "max_pct": {"type": ["number", "null"]},
+      "all_same_sign": {"type": "boolean"}, "order_balanced": {"type": "boolean"}}},
+    "quality": {"type": "object", "required": ["all_pass_010"], "properties": {
+      "all_pass_010": {"type": "boolean"}, "all_pass_strict": {"type": "boolean"},
+      "max_abs_delta_0143": {"type": "number"}, "max_abs_delta_05": {"type": "number"}}},
+    "schedules_identical": {"type": ["boolean", "null"]}
+  },
+  "$defs": {
+    "arm": {"type": "object", "required": ["run_dir", "wall"], "properties": {
+      "run_dir": {"type": "string"}, "wall": {"type": "number", "minimum": 0},
+      "n_expectations": {"type": ["integer", "null"]}, "expectation_seconds_total": {"type": ["number", "null"]},
+      "masked_0143": {"type": ["number", "null"]}, "masked_05": {"type": ["number", "null"]}}},
+    "gate": {"type": ["object", "null"], "required": ["pass_010", "pass_strict", "delta_0143", "delta_05"], "properties": {
+      "pass_010": {"type": "boolean"}, "pass_strict": {"type": "boolean"}, "grid_match": {"type": "boolean"},
+      "delta_0143": {"type": "number"}, "delta_05": {"type": "number"}, "delta_mean_fsc": {"type": "number"}}}
+  }
+}

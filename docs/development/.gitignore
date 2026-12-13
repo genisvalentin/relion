@@ -1,0 +1,4 @@
+*.pyc
+.obsidian/workspace-mobile.json
+.obsidian/workspace.json
+__pycache__/

@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "relopt nsys summary",
+  "description": "Per-rank CUDA attribution from an nsys sqlite export. Produced by `relopt nsys`.",
+  "type": "object",
+  "required": ["file"],
+  "properties": {
+    "file": {"type": "string"},
+    "trace": {"type": ["string", "null"], "description": "nsys -t value; osrt inflates API durations"},
+    "span_s": {"type": "number", "minimum": 0},
+    "kernel_launches": {"type": "integer", "minimum": 0},
+    "kernel_sum_s": {"type": "number", "minimum": 0},
+    "gpu_busy_kernels_s": {"type": "number", "minimum": 0},
+    "gpu_busy_kernels_fraction": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+    "top_kernels": {"type": "array", "items": {"type": "object", "required": ["name", "seconds", "count"]}},
+    "memcpy": {"type": "array", "items": {"type": "object", "required": ["copy", "src", "dst", "count", "GB"]}},
+    "api": {"type": "array", "items": {"type": "object", "required": ["name", "seconds", "count"]}},
+    "memcpy_api_by_kind": {"type": "array"}
+  }
+}

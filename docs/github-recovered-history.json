@@ -1,0 +1,169 @@
+{
+  "source": [
+    {
+      "kind": "commit",
+      "sha": "a162605fdc12dae7b81e7430f46d90b0ec67f947",
+      "ref": "refs/heads/development-history/recovered/source/a162605fdc12",
+      "description": "On wp/H7-s10: fd2"
+    },
+    {
+      "kind": "commit",
+      "sha": "588c40dbc8da9f7d2d80cc8c2166a003bff9f01e",
+      "ref": "refs/heads/development-history/recovered/source/588c40dbc8da",
+      "description": "Release v11 with CMake CUDA profiles and non-GEMM Pascal scoring"
+    },
+    {
+      "kind": "commit",
+      "sha": "e89f90da45c7d15cd420d02a34c5aeba9c09c186",
+      "ref": "refs/heads/development-history/recovered/source/e89f90da45c7",
+      "description": "H11-S1: the leader polls for job requests with MPI_Test + 100 us sleeps instead of a busy-polling blocking MPI_Recv, freeing one CPU of the container quota for the followers' worker threads (about 5 job requests per follower and iteration on BG L3). RELION_H11_LEADER_SLEEP=0 restores the blocking receive"
+    },
+    {
+      "kind": "commit",
+      "sha": "e6ae6a17932e79ada40515151d51d79a102d406e",
+      "ref": "refs/heads/development-history/recovered/source/e6ae6a17932e",
+      "description": "Revert \"I93 V1: row-packed transfers for the GPU symmetrise (H2D to each row's last nonzero, D2H to max(that, the rmax2 sphere)) and the GPU reconstruct H2D (the sphere the chain reads); device side zero-filled; RELION_I93_VOLPACK=0 opt-out, =2 bitwise check against the stock path\""
+    },
+    {
+      "kind": "commit",
+      "sha": "87c8ca0d2aa70883c26938551bcd7bf8da1125f7",
+      "ref": "refs/heads/development-history/recovered/source/87c8ca0d2aa7",
+      "description": "Revert \"I93 S5: skip the reference power-spectrum atomics when setFourierTransformMaps discards the spectrum (every iteration except tau2 updates); data-only kernel with the same statements (bitwise data array), RELION_I93_PSSKIP=0|1|2\""
+    },
+    {
+      "kind": "tag",
+      "sha": "7ad1aa61a49755aa4354c28c1856391fed276f55",
+      "ref": "refs/tags/development-history/recovered/source/7ad1aa61a497",
+      "description": "tag relion-opt-v3\nTagger: architect <architect@localhost>\n\nrelion-opt v3: Q5b slice 1 fused significance finalisation (default on, RELION_SIGFINAL=0 disables); Q6 CTF cache still opt-in. Beta-gal L3 -3.34% vs v2 (3 cross-binary pairs, strict FSC pass, EXP-Q5B-S1). Build receipt runs/Q5b/build (src identical). Pre-compiler-fix baseline (nvcc host -O0, generic x86-64).\nQ5b slice 1: L2 same-binary parity runner + scorer (exact_thresholds)"
+    },
+    {
+      "kind": "tag",
+      "sha": "c7f96ca79197527d9e8e792697580a0f62c2c6a4",
+      "ref": "refs/tags/development-history/recovered/source/c7f96ca79197",
+      "description": "tag relion-opt-v4\nTagger: architect <architect@localhost>\n\nrelion-opt v4: v3 + build fixes I54 (nvcc host -O3, -21.4% L3) and I55 (x86-64-v3 host tuning, default on, -1.8%), Q5b slice 2 (default on), Q6 CTF cache default on (RELION_CTF_CACHE=0 disables). Combined defaults -5.4% vs the -O3 head, bitwise-equivalent at L2 (EXP-DEF1). Beta-gal L3 ~166 s vs ~223 s for v3. Base for A3-SINGLE. Build receipt runs/DEF1/build.\nI55: RELION_NATIVE_ARCH on by default at x86-64-v3 (fp-contract off); -DRELION_NATIVE_ARCH=OFF for older CPUs"
+    },
+    {
+      "kind": "commit",
+      "sha": "f0071f0c4df27b295429b0139cc25ab1a2ca64bb",
+      "ref": "refs/heads/development-history/recovered/source/f0071f0c4df2",
+      "description": "Revert \"I93 V1 parked: revert the row-packed symmetrise/reconstruct transfers (bitwise checks clean, 51% of the bytes moved, but the targeted buckets gained only 0.10-0.16 s per rank and the L3 ABBA means were 59.65 vs 59.6 s)\""
+    },
+    {
+      "kind": "commit",
+      "sha": "3208bb478c39ed9d5f74cfaa54982d19995c7bf2",
+      "ref": "refs/heads/development-history/recovered/source/3208bb478c39",
+      "description": "Update Relion Wiki link"
+    },
+    {
+      "kind": "commit",
+      "sha": "5d2abb25650ffd2fa7f9329f6b63f5c77931f5ce",
+      "ref": "refs/heads/development-history/recovered/source/5d2abb25650f",
+      "description": "v15: version suffix, release log lines (RELION-OPT build/MPI/host CPU/environment overrides on the leader, RELION-OPT device per follower GPU with selected paths), README-opt v15 section. Logging only, no computation change"
+    },
+    {
+      "kind": "commit",
+      "sha": "2f31e3b4bcb278c3085e28b258b1250907e59fe5",
+      "ref": "refs/heads/development-history/recovered/source/2f31e3b4bcb2",
+      "description": "index on wp/H7-s10: 52845764 H7-S10: kind-keyed Minvsigma2 cache (wsum DC term); S10b: mode 1 skips the transform downloads and host-built arrays (lazy host fill), A2 coarse driver uses the device path"
+    },
+    {
+      "kind": "commit",
+      "sha": "3b311bfdae373ff77de1baa03e704ce7c943fcae",
+      "ref": "refs/heads/development-history/recovered/source/3b311bfdae37",
+      "description": "Recent oneAPI does not accept \"-mkl\" flag"
+    },
+    {
+      "kind": "commit",
+      "sha": "de45ff0c902dc01b54a07c51fdb0f8322239cdce",
+      "ref": "refs/heads/development-history/recovered/source/de45ff0c902d",
+      "description": "Revert \"add semicolon in /src/acc/acc_ml_optimiser_impl.h for PROFILE build\""
+    },
+    {
+      "kind": "commit",
+      "sha": "664883c32aa8cda6ca70ed45d5353136e8834a46",
+      "ref": "refs/heads/development-history/recovered/source/664883c32aa8",
+      "description": "Fix MAX_PACK_SIZE value"
+    },
+    {
+      "kind": "commit",
+      "sha": "e04c8d385a3f546d5f6cac88a6b772bcc9a64265",
+      "ref": "refs/heads/development-history/recovered/source/e04c8d385a3f",
+      "description": "H11-S1: the leader polls for job requests with MPI_Test + 100 us sleeps instead of a busy-polling blocking MPI_Recv, freeing one CPU of the container quota for the followers' worker threads (about 5 job requests per follower and iteration on BG L3). RELION_H11_LEADER_SLEEP=0 restores the blocking receive"
+    },
+    {
+      "kind": "commit",
+      "sha": "245201b83eff773b91190b25fb59728f5920d462",
+      "ref": "refs/heads/development-history/recovered/source/245201b83eff",
+      "description": "Added CTF calculator"
+    },
+    {
+      "kind": "commit",
+      "sha": "23897fbb21aedf07f81611999def8e449a5ef847",
+      "ref": "refs/heads/development-history/recovered/source/23897fbb21ae",
+      "description": "Merge pull request #502 from bbarad/patch-1"
+    },
+    {
+      "kind": "commit",
+      "sha": "0b907b579541039b8040d1b898e74ca4c6a95032",
+      "ref": "refs/heads/development-history/recovered/source/0b907b579541",
+      "description": "H7-S8 diagnostic: RELION_H7_GPUPAD_US=N enqueues an all-SM spin kernel of ~N us after every local-search particle (default off); measures the wall cost per microsecond of exclusive GPU time"
+    },
+    {
+      "kind": "commit",
+      "sha": "d993ed98c8b0a3f55895018e744c4325364fb068",
+      "ref": "refs/heads/development-history/recovered/source/d993ed98c8b0",
+      "description": "index on wp/BB: 30a19070 BB4: pixel-tiled fine diff2 for 3D refs / 2D data with deterministic partial sum (RELION_BB4_FINE_TILED=0 = original)"
+    },
+    {
+      "kind": "commit",
+      "sha": "97947382b51fe184cea07f4ef7e0bb5075a50c6f",
+      "ref": "refs/heads/development-history/recovered/source/97947382b51f",
+      "description": "index on wp/BB: 30a19070 BB4: pixel-tiled fine diff2 for 3D refs / 2D data with deterministic partial sum (RELION_BB4_FINE_TILED=0 = original)"
+    },
+    {
+      "kind": "commit",
+      "sha": "819a09da2cf9124d63d87e371dabe3a381dbbb30",
+      "ref": "refs/heads/development-history/recovered/source/819a09da2cf9",
+      "description": "I56 WIP (unbuilt, untested): opt-in RELION_PREP_PRIORITY=1 runs getFourierTransformsAndCtfs on a per-thread high-priority stream (transformer1 + ptrFactory + powerClass + noise kernels), fenced at entry/exit; parked to assess D-series"
+    },
+    {
+      "kind": "commit",
+      "sha": "969f4584100ddf4c3a0751284cfffc7c08a2d288",
+      "ref": "refs/heads/development-history/recovered/source/969f4584100d",
+      "description": "WIP on wp/BB: 30a19070 BB4: pixel-tiled fine diff2 for 3D refs / 2D data with deterministic partial sum (RELION_BB4_FINE_TILED=0 = original)"
+    },
+    {
+      "kind": "commit",
+      "sha": "2fa9eb5a3e5f8a2f28b9eee1ee3794c36806188d",
+      "ref": "refs/heads/development-history/recovered/source/2fa9eb5a3e5f",
+      "description": "Revert \"I93 P2 kernel (not dispatched yet): BP8 TAB = 4 hybrid column - the call's K most-used translations in shared memory, the other pairs from the I86 table (warp-uniform branch on the pair code); cuda_kernel_bp8_topk builds the slot map\""
+    },
+    {
+      "kind": "commit",
+      "sha": "77d95d44f8031ff4362a4befb7a788c1128e9af9",
+      "ref": "refs/heads/development-history/recovered/source/77d95d44f803",
+      "description": "WIP on wp/BB: 30a19070 BB4: pixel-tiled fine diff2 for 3D refs / 2D data with deterministic partial sum (RELION_BB4_FINE_TILED=0 = original)"
+    }
+  ],
+  "live": [
+    {
+      "kind": "commit",
+      "sha": "5000e7c6a25f22faa69dd8d24bb2c77bf513547a",
+      "ref": "refs/heads/development-history/recovered/live/5000e7c6a25f",
+      "description": "I49 S4 accepted: semaphore narrowing, bitwise symmetry-seam precompute, recycled writer images; opt/int6 @ ea7a05a8 (BG L3 -2.9% ABBA, strict FSC pass); E-step split outside the particle loop; S2 writer wording (MRC time label)"
+    },
+    {
+      "kind": "commit",
+      "sha": "6bc66b1384ca87fbf08841fdd0465a485623e2e1",
+      "ref": "refs/heads/development-history/recovered/live/6bc66b1384ca",
+      "description": "D4 jumpers: add the global-only arms GO/GOF and native-trunk3 (64 runs), per-stage GO/GOF pose-noise tables, refreshed figures"
+    },
+    {
+      "kind": "commit",
+      "sha": "3ed805bcaf6a3d9d267e6389f68fca93c7f6d23b",
+      "ref": "refs/heads/development-history/recovered/live/3ed805bcaf6a",
+      "description": "A2: independent review -> keep opt-in, fix-up slice 1b delegated; new I57 production multiclass scratch misalignment"
+    }
+  ],
+  "audit": []
+}

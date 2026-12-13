@@ -1,0 +1,6 @@
+{
+  "clone_commit": "ff31e4e2bd5d16a0d71b52a2e6ad8efc4282e450",
+  "toolkit_selftest": "19/19 checks passed",
+  "fresh_clone_dry_run_verified": true,
+  "vault_checker": "FAIL: inherited E1 invalid state; source preserved"
+}

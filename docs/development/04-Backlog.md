@@ -1,6 +1,6 @@
 # Issues
 
-### GitHub publication — in progress
+### GitHub publication — completed and verified
 
 - Requested: fork original RELION and publish the full local development history, issues and releases, preserving existing commits and authorship.
 - Access verified: normal HTTPS HTTP 200, SSH account `genisvalentin`, API login `genisvalentin`; fork https://github.com/genisvalentin/relion verified with parent `3dem/relion` and push/admin permissions. Issues enabled. Fork Actions disabled during the historical import to avoid launching obsolete workflows.
@@ -8,7 +8,7 @@
 - New publication-only commits use the verified account identity `Genis Valentin <78228920+genisvalentin@users.noreply.github.com>`; historical authors and SHAs remain unchanged. No source code is modified or newly qualified by this publication.
 - Security preflight: scanned 2,776 development/documentation blobs outside upstream ancestry; no high-confidence credential patterns or >50 MiB blobs found. Git object integrity check passed.
 - Migration caveat: the dirty live E1 frontmatter contains `state: "[[Issues.base]]"`; preserve the source verbatim, use its committed `backlog` state for the GitHub issue, and disclose that mapping. Do not overwrite unrelated working-tree edits.
-- Pending: complete history coverage, publish refs, create/read back issues and releases/assets, record source-to-GitHub mappings and verify totals.
+- Completed: all 164 source branches/41 source tags verified at original SHAs (local master explicitly mapped); 25 dangling commits and 2 obsolete tag objects recovered. Imported/read back 142 issues (11 open, 131 closed), 16 releases and 12 release assets; full split-issue content reassembled/hash-verified, assets downloaded/hash-verified. Fresh clone toolkit self-test 19/19 PASS. Source code is unchanged. Full crosswalk, limitations and verification: [[08-GitHub-Publication]] and `github-migration.json`.
 
 **One live decision per issue and one owning issue per work package.** Use Bases to browse state, priority and prerequisites. If two issues share a deliverable, merge them or assign its package to one owner and link its consumers. Sharing only an experiment creates no implementation dependency.
 

@@ -1,0 +1,22 @@
+{
+  "local_published_branches": 193,
+  "local_published_tags": 43,
+  "remote_total_branches": 212,
+  "remote_total_tags": 43,
+  "source_branches": 164,
+  "source_tags": 41,
+  "recovered": {
+    "commit": 25,
+    "tag": 2
+  },
+  "all_source_refs_exact": true,
+  "all_staging_refs_exact": true,
+  "upstream_master_unchanged": "c8a33f568bc47a00408db3f4e602514fde839007",
+  "release_source_tree_entries_unchanged": 1548,
+  "documentation_exceptions": [
+    "README.md: fork navigation banner"
+  ],
+  "publication_commit": "ff31e4e2bd5d16a0d71b52a2e6ad8efc4282e450",
+  "source_commits": 7912,
+  "publication_commits": 8470
+}

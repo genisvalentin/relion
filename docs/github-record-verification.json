@@ -1,0 +1,12 @@
+{
+  "issues": 142,
+  "issue_states": {
+    "closed": 131,
+    "open": 11
+  },
+  "continuation_comments": 1,
+  "full_issue_content_reassembled_and_hash_verified": true,
+  "releases": 16,
+  "assets": 12,
+  "latest_release": "relion-opt-v16"
+}

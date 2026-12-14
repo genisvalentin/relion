@@ -128,6 +128,7 @@ public:
 	std::shared_ptr<void> s10minv;
 	// H14-S2: resolution-shell maps per optics group and image size for this E-step (h14::ShellMapCache)
 	std::shared_ptr<void> h14shells;
+	std::shared_ptr<void> i72Masks; // device mask cache, released before the bundle is destroyed
 
    //Class streams ( for concurrent scheduling of class-specific kernels)
 	std::vector< cudaStream_t > classStreams;

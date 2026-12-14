@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
+#include <memory>
 #include <vector>
 
 namespace i72g
@@ -276,18 +277,38 @@ struct MaskTab
 	double radius = -1., width = -1., sum_rc = 0.;
 	int *idx = NULL;
 	double *rc = NULL, *part = NULL;
+	void *storage = NULL; // one aligned device allocation for all three arrays
+	void clear() {
+		if (storage) cudaFree(storage);
+		storage = NULL; idx = NULL; rc = part = NULL; N = n = 0;
+	}
+};
+// Owned by a concrete optimiser worker, not by the lifetime or device of an
+// OpenMP thread. All uses complete at the G2 output readback before eviction.
+struct MaskBank {
+	MaskTab t[4]; unsigned next = 0; int device;
+	explicit MaskBank(int dev) : device(dev) {}
+	MaskBank(const MaskBank &) = delete;
+	~MaskBank() {
+		int prev = -1;
+		if (cudaGetDevice(&prev) != cudaSuccess) return;
+		if (device != prev && cudaSetDevice(device) != cudaSuccess) return;
+		for (auto &q : t) q.clear();
+		if (device != prev) cudaSetDevice(prev);
+	}
 };
 static const int MASK_NB = 64;   // blocks of the partial reduction (fixed: the summation order must not vary)
-inline MaskTab *maskTab(int N, double radius, double width)
+inline MaskTab *maskTab(std::shared_ptr<void> &owner, int device, int N, double radius, double width)
 {
-	thread_local MaskTab t[4];
-	thread_local int next = 0;
-	for (MaskTab &q : t)
+	if (!owner) owner = std::make_shared<MaskBank>(device);
+	MaskBank &bank = *static_cast<MaskBank *>(owner.get());
+	if (bank.device != device) return NULL;
+	for (MaskTab &q : bank.t)
 		if (q.N == N && q.radius == radius && q.width == width)
 			return &q;
-	MaskTab &q = t[next];
-	next = (next + 1) % 4;
-	if (q.idx) { cudaFree(q.idx); cudaFree(q.rc); cudaFree(q.part); q.idx = NULL; q.rc = q.part = NULL; }
+	MaskTab &q = bank.t[bank.next];
+	bank.next = (bank.next + 1) % 4;
+	q.clear(); // invalidate the old key even if the next allocation/upload fails
 	std::vector<int> idx;
 	std::vector<double> rc;
 	double sum = 0.;
@@ -310,11 +331,17 @@ inline MaskTab *maskTab(int N, double radius, double width)
 	q.sum_rc = sum;
 	if (q.n > 0)
 	{
-		if (cudaMalloc(&q.idx, q.n * sizeof(int)) != cudaSuccess || cudaMalloc(&q.rc, q.n * sizeof(double)) != cudaSuccess ||
-		    cudaMalloc(&q.part, MASK_NB * sizeof(double)) != cudaSuccess)
-			return NULL;
-		cudaMemcpy(q.idx, idx.data(), q.n * sizeof(int), cudaMemcpyHostToDevice);
-		cudaMemcpy(q.rc, rc.data(), q.n * sizeof(double), cudaMemcpyHostToDevice);
+		const size_t nr = idx.size();
+		const size_t off = (nr * sizeof(int) + alignof(double) - 1) & ~(size_t(alignof(double)) - 1);
+		cudaError_t e = cudaMalloc(&q.storage, off + (nr + MASK_NB) * sizeof(double));
+		if (e == cudaErrorMemoryAllocation) { cudaGetLastError(); return NULL; }
+		if (e != cudaSuccess) { std::fprintf(stderr, "I72 mask allocation: %s\n", cudaGetErrorString(e)); std::abort(); }
+		q.idx = static_cast<int *>(q.storage);
+		q.rc = reinterpret_cast<double *>(static_cast<char *>(q.storage) + off);
+		q.part = q.rc + nr;
+		e = cudaMemcpy(q.idx, idx.data(), nr * sizeof(int), cudaMemcpyHostToDevice);
+		if (e == cudaSuccess) e = cudaMemcpy(q.rc, rc.data(), nr * sizeof(double), cudaMemcpyHostToDevice);
+		if (e != cudaSuccess) { std::fprintf(stderr, "I72 mask upload: %s\n", cudaGetErrorString(e)); std::abort(); }
 	}
 	q.N = N; q.radius = radius; q.width = width;
 	return &q;

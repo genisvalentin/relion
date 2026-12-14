@@ -1485,7 +1485,7 @@ void getFourierTransformsAndCtfs(long int part_id,
 					RFLOAT i72_radius = my_mask_radius;
 					if (i72_radius < 0)
 						i72_radius = (RFLOAT)Yf / 2.;
-					i72g::MaskTab *mt = (dev_ok && fp != NULL) ? i72g::maskTab(Yf, i72_radius, (RFLOAT)baseMLO->width_mask_edge) : NULL;
+					i72g::MaskTab *mt = (dev_ok && fp != NULL) ? i72g::maskTab(accMLO->i72Masks, accMLO->device_id, Yf, i72_radius, (RFLOAT)baseMLO->width_mask_edge) : NULL;
 					if (dev_ok && fp != NULL && mt != NULL)
 					{
 						MultidimArray<Complex> chk_img, chk_nomask;

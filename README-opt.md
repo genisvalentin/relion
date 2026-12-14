@@ -1,6 +1,18 @@
-# RELION optimization v16
+# RELION optimization v17
 
-v16 = v15 + I95: CUDA 3D classification without alignment and capacity-aware projector admission. All v15 CUDA refinement and CPU polishing changes are retained. Every change is on by default where it applies, and each has a runtime opt-out (environment variable, `=0`). Sampling and padding settings are unchanged; the new GPU classification route uses the existing CUDA precision and scoring pipeline, as qualified below. Pascal keeps the v11 profile: the non-GEMM scorer unless configured with `-DPASCAL_FP32_GEMM=ON`.
+v17 = v16 + I72 mask-geometry ownership fix and inline BP8 backprojection enabled by default on Pascal. All v16 CUDA refinement, CUDA 3D classification and CPU polishing changes are retained. Every change is on by default where it applies, and each has a runtime opt-out (environment variable, `=0`). Sampling and padding settings are unchanged. Pascal keeps the v11 profile: the non-GEMM scorer unless configured with `-DPASCAL_FP32_GEMM=ON`.
+
+## New in v17: Pascal backprojection and the multi-body mask cache
+
+**Inline BP8 on Pascal.** The v16 dispatch admitted the BP8 backprojector only through the Volta warp-matching gate, so Pascal always took the scalar tiled kernel. v17 selects the same inline BP8 kernel on compute 6.x single-precision devices: the kernel merges nearby fine orientations into register-held voxel cells and scatters them at once, which shortens the wide local and body passes. `RELION_PASCAL_BP8=0` restores the v16 scalar kernel; `RELION_BP8=0` still disables BP8 everywhere. Volta warp matching (BB7) still requires compute 7.x, the shifted-image table variants still stay off on Pascal, and translation sets wider than `BP8_CAP_PAIRS` (512) still fall back to BB7 or the scalar path, unchanged from v16. The kernel is the same one already shipped and qualified on Ada; only the dispatch predicate changed. Each process prints `PASCAL_BP8 inline engaged` once when it takes the path.
+
+Measured on the P100 cluster: iteration-2 expectation of a 537k-particle 3D refinement (564 px, 34/172 sampling) fell from 14.35 to 14.02 min (2.3%, one matched pair) and a production local-search iteration reported approximately 1 h to 25 min. That local-search figure is a user timing with an unchecked boundary. Neither is a resolution result: the masked-FSC gate has not been run on P100 for this default, so it is a performance default with a documented opt-out, not a quality claim.
+
+**Multi-body mask geometry.** The other-body soft-mask geometry cache was a header-level `thread_local` keyed to OpenMP threads, with one `cudaMalloc` per array and no owner. On any job that recycles worker threads it leaked device memory per worker visit (28,565,248 bytes in 96 allocations in a worker-lifetime repro under Compute Sanitizer) and could consume the free-memory margin that refinement needs. The cache is now owned by its optimiser worker, allocated as one aligned block per slot, invalidated before reallocation, and returns "no cache" instead of aborting when the mask block cannot be allocated, in which case the host subtraction path runs. Reproduced leak: gone (0 bytes, 0 errors). Arithmetic, cache keys and eviction order are unchanged.
+
+## Inherited CUDA changes from v16
+
+See the v16 section for I95 CUDA 3D classification without alignment and capacity-aware projector admission, and the inherited tables from v15.
 
 ## New in v16: 3D classification without alignment
 
@@ -38,7 +50,7 @@ These are local measurements, not P100 or cluster timings.
 ## What the refinement log shows (v16)
 
 At the start of `relion_refine_mpi` the leader prints:
-- `RELION version: 5.1.1-relion-opt-v16` (plus `-commit-xxxxxx` when built from Git);
+- `RELION version: 5.1.1-relion-opt-v17` (plus `-commit-xxxxxx` when built from Git);
 - `RELION-OPT build:` compiler, build type, host `-march`, CUDA toolkit, `CUDA_ARCH` targets, profile, whether the A2 batched scorer is compiled in and whether `PASCAL_FP32_GEMM` is on;
 - `RELION-OPT MPI:` the MPI library version and rank count; `RELION-OPT host CPU:` the CPU model and online CPUs;
 - `RELION-OPT environment:` either "no overrides" or one `RELION-OPT environment override:` line per set `RELION_*`/`CUDA_*` variable (site paths such as `RELION_SCRATCH_DIR` are not listed).
@@ -63,15 +75,15 @@ Use a C++17 compiler with OpenMP support and the cluster's MPI, FFTW, TIFF and P
 ```sh
 cmake -S . -B build-polish -DCMAKE_BUILD_TYPE=Release \
   -DCUDA=OFF -DGUI=OFF -DFETCH_WEIGHTS=OFF \
-  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v16-polish"
+  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v17-polish"
 cmake --build build-polish --parallel 8
 cmake --install build-polish
-"$HOME/opt/relion-opt-v16-polish/bin/relion_motion_refine" --version
+"$HOME/opt/relion-opt-v17-polish/bin/relion_motion_refine" --version
 ```
 
 For a quicker compile of only the polishing executables, use `cmake --build build-polish --parallel 8 --target motion_refine motion_refine_mpi`, then run them directly from `build-polish/bin/`. Do not run `cmake --install` after that targeted build; RELION's install manifest expects all enabled executables. If the compiler does not recognize the default `x86-64-v3` spelling, use your working v13 host-architecture setting or configure `-DRELION_NATIVE_ARCH=OFF` for portability.
 
-If you also need CUDA refinement, build the full suite with the separate CUDA recipe below. Confirm that CMake logs `Threaded FFTW for polishing:` if you want parallel cold reference FFTs. The archive build reports `5.1.1-relion-opt-v16` without a Git SHA; retain the archive checksum with your build.
+If you also need CUDA refinement, build the full suite with the separate CUDA recipe below. Confirm that CMake logs `Threaded FFTW for polishing:` if you want parallel cold reference FFTs. The archive build reports `5.1.1-relion-opt-v17` without a Git SHA; retain the archive checksum with your build.
 
 ### MPI layout and continuation on 64 GB / 2 × 20-core nodes
 
@@ -99,7 +111,7 @@ For a Pascal P100 (`sm_60`), with the CUDA 12 toolkit in `/usr/local/cuda-12.9`:
 cmake -S . -B build-p100 \
   -DCUDAToolkit_ROOT=/usr/local/cuda-12.9 -DCUDA_ARCH=60 \
   -DRELION_NATIVE_ARCH_VALUE=haswell \
-  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v16" -DFETCH_WEIGHTS=OFF
+  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v17" -DFETCH_WEIGHTS=OFF
 cmake --build build-p100 --parallel 8
 cmake --install build-p100
 ```

@@ -54,7 +54,8 @@ void ReferenceMap::read(IOParser& parser, int argc, char* argv[])
 	paddingFactor = textToFloat(parser.getOption("--pad", "Padding factor", "2"));
 }
 
-void ReferenceMap::load(int verb, bool debug, bool buildProjectors)
+void ReferenceMap::load(int verb, bool debug, bool buildProjectors,
+                        Complex* const* externalProjectors)
 {
 	if (reconFn0 == "" || reconFn1 == "")
 	{
@@ -145,6 +146,37 @@ void ReferenceMap::load(int verb, bool debug, bool buildProjectors)
 		for (int i = 0; i < 2; ++i)
 		{
 			projectors[i] = Projector(s, TRILINEAR, paddingFactor, 10, 2);
+			if (externalProjectors != NULL && externalProjectors[i] != NULL)
+			{
+				// I100: install the caller-owned shared buffer as this
+				// projector's data array. The geometry below is exactly what
+				// Projector::computeFourierTransformMap's initialiseData(s)
+				// computes, so resize() returns early and the FFT fills the
+				// shared buffer directly, with no second projector allocation.
+				int padoridim = ROUND(paddingFactor * s);
+				padoridim += padoridim % 2;
+				const float pf = (float) padoridim / (float) s;
+				const int pad_size = 2 * (ROUND(pf * (s/2)) + 1) + 1;
+				const long int elements = (long int) pad_size * pad_size * (pad_size/2 + 1);
+
+				MultidimArray<Complex> view;
+				view.data = externalProjectors[i];
+				view.destroyData = false;
+				view.mmapOn = false;
+				view.mFd = 0;
+				view.ndim = 1;
+				view.zdim = pad_size;
+				view.ydim = pad_size;
+				view.xdim = pad_size/2 + 1;
+				view.yxdim = view.ydim * view.xdim;
+				view.zyxdim = view.zdim * view.yxdim;
+				view.nzyxdim = view.zyxdim;
+				view.nzyxdimAlloc = view.nzyxdim;
+				view.setXmippOrigin();
+				view.xinit = 0;
+				projectors[i].data.alias(view);
+				projectors[i].data.nzyxdimAlloc = elements;
+			}
 			projectors[i].computeFourierTransformMap(maps[i].data, powSpec[i].data, s);
 			// Do not retain half 1's real-space voxels during the larger
 			// second FFT peak (half 1's Fourier projector remains live).

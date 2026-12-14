@@ -1105,11 +1105,24 @@ void runBackProjectKernel(
 						const bool bb7 = relion_cuda::allowsVoltaPaths(cudaComputeMajor) && bb7_requested;
 						// BP8: orientation-looped kernel with a shared-memory voxel accumulator (RELION_BP8=0 = BB7/K2 kernel)
 						static const bool bp8 = !(std::getenv("RELION_BP8") != nullptr && std::getenv("RELION_BP8")[0] == '0');
+						// v17: Pascal runs inline BP8 by default; RELION_PASCAL_BP8=0 restores the scalar tiled kernel.
+						static const bool pascal_bp8_requested = [] {
+							const char *e = std::getenv("RELION_PASCAL_BP8");
+							return !(e != nullptr && e[0] == '0' && e[1] == '\0');
+						}();
+						const bool pascal_bp8 = relion_cuda::allowsPascalBp8(cudaComputeMajor, pascal_bp8_requested,
+								sizeof(XFLOAT) == sizeof(float)) && translation_num > 0;
 						static_assert(i86tab::kBp8MaxT == BP8_CAP_PAIRS, "i86tab::kBp8MaxT must equal BP8_CAP_PAIRS");
 						// I88: BP8 stages a round's significant pairs in BP8_CAP_PAIRS shared slots; with more translations than
 						// that, one orientation alone can exceed them (out-of-bounds shared stores). Such calls take BB7.
-						if (bp8 && bb7 && translation_num <= BP8_CAP_PAIRS)
+						if (bp8 && (bb7 || pascal_bp8) && translation_num <= BP8_CAP_PAIRS)
 						{
+							if (pascal_bp8)
+							{
+								static std::atomic<bool> announced(false);
+								if (!announced.load(std::memory_order_relaxed) && !announced.exchange(true, std::memory_order_relaxed))
+									std::fprintf(stderr, "PASCAL_BP8 inline engaged\n");
+							}
 							// Testbed capture of one call's inputs (RELION_BP8_DUMP=<file>, RELION_BP8_DUMP_AT=<call index>)
 							static const char *dumpf = std::getenv("RELION_BP8_DUMP");
 							if (dumpf)
@@ -1181,7 +1194,7 @@ void runBackProjectKernel(
 							const i86tab::Ctx &tc = i86tab::ctx();
 							const bool tc_same = tc.T == translation_num && tc.np == (unsigned long)imgX*imgY &&
 									tc.src_bp == d_img_real && tc.trans_x == trans_x;
-							if (tc.bp_col && tc_same)
+							if (!pascal_bp8 && tc.bp_col && tc_same)
 							{
 								// I86 slice 6: per-thread translated column in dynamic shared memory (BP.cuh TAB = 3); in check
 								// mode it is compared bitwise with the bp table (tc.bp and tc.chk set)
@@ -1220,7 +1233,7 @@ void runBackProjectKernel(
 								else                   { if (pack) I86_BP8_COL_LAUNCH(false, true); else I86_BP8_COL_LAUNCH(false, false); }
 #undef I86_BP8_COL_LAUNCH
 							}
-							else if (tc.bp != nullptr && tc_same)
+							else if (!pascal_bp8 && tc.bp != nullptr && tc_same)
 							{
 #define I86_BP8_TAB_LAUNCH(PREM, TABMODE, CHK) \
 								cuda_kernel_backproject3D_bp8<PREM, TABMODE><<<nblk,BP8_THREADS,0,optStream>>>( \

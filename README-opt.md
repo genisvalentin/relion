@@ -1,6 +1,14 @@
-# RELION optimization v18
+# RELION optimization v19
 
-v18 = v17 + I99: `Transforming references ...` now runs on one MPI rank per job in CTF refinement and Bayesian polishing, with the Fourier projectors broadcast to the other ranks. All v17 CUDA refinement, CUDA 3D classification and CPU polishing changes are retained. Every change is on by default where it applies, and each has a runtime opt-out (environment variable, `=0`). Sampling and padding settings are unchanged. Pascal keeps the v11 profile: the non-GEMM scorer unless configured with `-DPASCAL_FP32_GEMM=ON`.
+v19 = v18 + I100: the two Fourier projectors are now held once per node (file-backed `mmap`, shared read-only by every rank on that node) instead of one copy per MPI rank. All v18 leader-only transform, CUDA refinement, CUDA 3D classification and CPU polishing changes are retained. Every change is on by default where it applies, and each has a runtime opt-out (environment variable, `=0`). Sampling and padding settings are unchanged. Pascal keeps the v11 profile: the non-GEMM scorer unless configured with `-DPASCAL_FP32_GEMM=ON`.
+
+## New in v19: one read-only projector copy per node
+
+**Per-node read-only sharing.** v18 removed the duplicate `Transforming references ...` FFTs by building the projectors on rank 0 and broadcasting them, but every rank still kept its own 2 × `pad_size × pad_size × (pad_size/2+1)` copy. On a 600 px pad-2 double-precision box that is 25.96 GiB per rank, so 5 ranks on a 64 GB node (or even 2 ranks plus the per-micrograph particle stacks) exceeded the memory limit. v19 has rank 0 build the two Fourier volumes **directly into a cache file** next to the postprocess STAR; every rank then maps that file read-only. All ranks on a node share one physical page-cache copy, and the file is unlinked once every rank has mapped it. No `/dev/shm`, MPI-3 shared-window or new dependency is required; file/mmap failure falls back to the v18 broadcast. `RELION_I100_NODE_SHARE=0` restores v18's per-rank copies; `RELION_I99_REF_BCAST=0` still restores the v17 per-rank transform.
+
+Engagement: the leader prints ` + Reference projectors built on rank 0 and shared read-only by N ranks.` (v18 printed ` + Reference projectors built on rank 0 and broadcast to N ranks.`). `tests/i100_ref_share_mode.cpp` pins the default and `=0` modes.
+
+Qualified on a synthetic 400³ double pad-2 fixture (1–4 ranks on one 24 GiB cgroup) and on the small 256³ beta-gal CTF refine and polishing cold/resume fixtures. v18 control at 4 ranks was OOM-killed (exit 137, whole-node process RSS 23.924 GiB); v19 completed with a flat 12.142 GiB node peak. Exact `particles_ctf_refine.star`, `tracks.star`, three FCC maps and polished-stack parity hold against the v18 `=0` control and the v18 release binaries ([[EXP-I100-NODE-SHARE]]). No masked-FSC, production 1600³ or P100 timing claim, no wall-time or 10× credit: this is a memory/robustness fix. The cache file needs ~2 × projector volume of free space on the postprocess STAR's filesystem during startup.
 
 ## New in v18: one reference transform per MPI job
 
@@ -60,7 +68,7 @@ These are local measurements, not P100 or cluster timings.
 ## What the refinement log shows (v16)
 
 At the start of `relion_refine_mpi` the leader prints:
-- `RELION version: 5.1.1-relion-opt-v18` (plus `-commit-xxxxxx` when built from Git);
+- `RELION version: 5.1.1-relion-opt-v19` (plus `-commit-xxxxxx` when built from Git);
 - `RELION-OPT build:` compiler, build type, host `-march`, CUDA toolkit, `CUDA_ARCH` targets, profile, whether the A2 batched scorer is compiled in and whether `PASCAL_FP32_GEMM` is on;
 - `RELION-OPT MPI:` the MPI library version and rank count; `RELION-OPT host CPU:` the CPU model and online CPUs;
 - `RELION-OPT environment:` either "no overrides" or one `RELION-OPT environment override:` line per set `RELION_*`/`CUDA_*` variable (site paths such as `RELION_SCRATCH_DIR` are not listed).
@@ -85,15 +93,15 @@ Use a C++17 compiler with OpenMP support and the cluster's MPI, FFTW, TIFF and P
 ```sh
 cmake -S . -B build-polish -DCMAKE_BUILD_TYPE=Release \
   -DCUDA=OFF -DGUI=OFF -DFETCH_WEIGHTS=OFF \
-  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v18-polish"
+  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v19-polish"
 cmake --build build-polish --parallel 8
 cmake --install build-polish
-"$HOME/opt/relion-opt-v18-polish/bin/relion_motion_refine" --version
+"$HOME/opt/relion-opt-v19-polish/bin/relion_motion_refine" --version
 ```
 
 For a quicker compile of only the polishing executables, use `cmake --build build-polish --parallel 8 --target motion_refine motion_refine_mpi`, then run them directly from `build-polish/bin/`. Do not run `cmake --install` after that targeted build; RELION's install manifest expects all enabled executables. If the compiler does not recognize the default `x86-64-v3` spelling, use your working v13 host-architecture setting or configure `-DRELION_NATIVE_ARCH=OFF` for portability.
 
-If you also need CUDA refinement, build the full suite with the separate CUDA recipe below. Confirm that CMake logs `Threaded FFTW for polishing:` if you want parallel cold reference FFTs. The archive build reports `5.1.1-relion-opt-v18` without a Git SHA; retain the archive checksum with your build.
+If you also need CUDA refinement, build the full suite with the separate CUDA recipe below. Confirm that CMake logs `Threaded FFTW for polishing:` if you want parallel cold reference FFTs. The archive build reports `5.1.1-relion-opt-v19` without a Git SHA; retain the archive checksum with your build.
 
 ### MPI layout and continuation on 64 GB / 2 × 20-core nodes
 
@@ -121,7 +129,7 @@ For a Pascal P100 (`sm_60`), with the CUDA 12 toolkit in `/usr/local/cuda-12.9`:
 cmake -S . -B build-p100 \
   -DCUDAToolkit_ROOT=/usr/local/cuda-12.9 -DCUDA_ARCH=60 \
   -DRELION_NATIVE_ARCH_VALUE=haswell \
-  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v18" -DFETCH_WEIGHTS=OFF
+  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v19" -DFETCH_WEIGHTS=OFF
 cmake --build build-p100 --parallel 8
 cmake --install build-p100
 ```

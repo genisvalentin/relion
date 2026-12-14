@@ -12,8 +12,8 @@
 
 #include <src/mpi.h>
 #include <src/jaz/single_particle/reference_map.h>
+#include <src/jaz/single_particle/i99_ref_bcast_policy.h>
 
-#include <cstdlib>
 #include <iostream>
 
 // "Transforming references ..." builds two padded Fourier projectors from the
@@ -26,12 +26,6 @@
 // no map voxels) so that nothing else in the calling programs changes.
 // RELION_I99_REF_BCAST=0 restores the previous per-rank transform as a
 // same-binary control and a safety fallback.
-inline bool i99_reference_broadcast_on()
-{
-	const char *e = getenv("RELION_I99_REF_BCAST");
-	return !(e != NULL && e[0] == '0');
-}
-
 inline void loadAndDistributeReference(
 		ReferenceMap& reference, MpiNode* node,
 		int verb, bool debug, bool buildProjectors)

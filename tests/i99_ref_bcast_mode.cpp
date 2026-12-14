@@ -1,4 +1,4 @@
-#include "src/jaz/single_particle/reference_map_mpi.h"
+#include "src/jaz/single_particle/i99_ref_bcast_policy.h"
 
 #include <cstdio>
 #include <cstdlib>

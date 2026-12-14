@@ -51,6 +51,9 @@ class MotionRefiner
 		
 		// Initialise some general stuff after reading
 		void init();
+
+		// I99: MPI builds override this to transform references on one rank only.
+		virtual void loadReference(int verb, bool debug, bool buildProjectors);
 		
 		void run();
 		

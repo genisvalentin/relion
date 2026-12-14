@@ -19,6 +19,7 @@
  ***************************************************************************/
 
 #include "motion_refiner_mpi.h"
+#include <src/jaz/single_particle/reference_map_mpi.h>
 
 void MotionRefinerMpi::read(int argc, char **argv)
 {
@@ -45,6 +46,11 @@ void MotionRefinerMpi::read(int argc, char **argv)
 	
 	// Print out MPI info
 	printMpiNodesMachineNames(*node);
+}
+
+void MotionRefinerMpi::loadReference(int verb, bool debug, bool buildProjectors)
+{
+	loadAndDistributeReference(reference, node, verb, debug, buildProjectors);
 }
 
 void MotionRefinerMpi::runWithFccUpdate()

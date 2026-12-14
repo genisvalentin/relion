@@ -373,7 +373,7 @@ void MotionRefiner::init()
 	{
 		const ScopedReferenceFFTThreads fftThreads(needsProjectors ? reference_threads : 1,
 		                                           needsProjectors ? verb : 0);
-		reference.load(verb, debug, needsProjectors);
+		loadReference(verb, debug, needsProjectors);
 	}
 	micrographHandler.validatePixelSize(reference.angpix);
 
@@ -396,6 +396,11 @@ void MotionRefiner::init()
 			verb, nr_omp_threads, debug, outPath,
 			fc, chosenMdts, &motionEstimator, &reference, &obsModel);
 	}
+}
+
+void MotionRefiner::loadReference(int verb, bool debug, bool buildProjectors)
+{
+	reference.load(verb, debug, buildProjectors);
 }
 
 void MotionRefiner::run()

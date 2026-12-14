@@ -1,6 +1,14 @@
-# RELION optimization v17
+# RELION optimization v18
 
-v17 = v16 + I72 device-tail and mask-geometry ownership fix, and inline BP8 backprojection enabled by default on Pascal. All v16 CUDA refinement, CUDA 3D classification and CPU polishing changes are retained. Every change is on by default where it applies, and each has a runtime opt-out (environment variable, `=0`). Sampling and padding settings are unchanged. Pascal keeps the v11 profile: the non-GEMM scorer unless configured with `-DPASCAL_FP32_GEMM=ON`.
+v18 = v17 + I99: `Transforming references ...` now runs on one MPI rank per job in CTF refinement and Bayesian polishing, with the Fourier projectors broadcast to the other ranks. All v17 CUDA refinement, CUDA 3D classification and CPU polishing changes are retained. Every change is on by default where it applies, and each has a runtime opt-out (environment variable, `=0`). Sampling and padding settings are unchanged. Pascal keeps the v11 profile: the non-GEMM scorer unless configured with `-DPASCAL_FP32_GEMM=ON`.
+
+## New in v18: one reference transform per MPI job
+
+**Leader-only reference transform + broadcast.** `ReferenceMap::load` used to build both padded Fourier projectors from the half maps on every MPI rank. The real-space maps, mask, FFT scratch and FFTW plans were therefore duplicated `N` times on a node, and simultaneous transform peaks got multi-rank jobs killed. In `relion_ctf_refine_mpi` and `relion_motion_refine_mpi` only the leader now performs the transform; the resulting Fourier volumes are broadcast (chunked through `MpiNode::relion_MPI_Bcast`) to the followers. The followers still read their own reference headers and FSC weights, so projector precision, padding, geometry, FSC weights and all prediction arithmetic are unchanged. `RELION_I99_REF_BCAST=0` restores the old per-rank transform; the serial programs are unchanged, and a recombination-only polishing resume still skips transforms entirely.
+
+Engagement: the leader prints ` + Reference projectors built on rank 0 and broadcast to N ranks.`; ` + Transforming references ...` appears once instead of once per rank. The mode is pinned by `tests/i99_ref_bcast_mode.cpp`.
+
+Qualified on two small-fixture CPU/MPI campaigns (double precision, pad 2): the 256³ beta-gal CTF refine fixture at 1–4 ranks and the 256³ polishing cold/resume fixtures at 1–4 ranks, with exact `particles_ctf_refine.star`, `tracks.star`, three FCC maps and polished-stack parity across all arms, including the `=0` same-binary control. On the CTF fixture the whole-node peak during the transform phase fell 6.398 → 4.139 GiB at 2 ranks and 9.597 → 6.207 GiB at 3 ranks (−35.3%); per-rank peak high-water was 3.199 GiB on the leader (transform scratch) versus 2.456 GiB on each follower (projectors only). This is a **memory/robustness fix**, not a speedup: broadcasting costs a small amount of startup time at many ranks on one node, and each rank still holds its own copy of the two projectors for prediction. No production 1600³ or P100 measurement, no masked-FSC/quality claim and no 10× ledger credit.
 
 ## New in v17: Pascal backprojection and the multi-body device tail
 
@@ -52,7 +60,7 @@ These are local measurements, not P100 or cluster timings.
 ## What the refinement log shows (v16)
 
 At the start of `relion_refine_mpi` the leader prints:
-- `RELION version: 5.1.1-relion-opt-v17` (plus `-commit-xxxxxx` when built from Git);
+- `RELION version: 5.1.1-relion-opt-v18` (plus `-commit-xxxxxx` when built from Git);
 - `RELION-OPT build:` compiler, build type, host `-march`, CUDA toolkit, `CUDA_ARCH` targets, profile, whether the A2 batched scorer is compiled in and whether `PASCAL_FP32_GEMM` is on;
 - `RELION-OPT MPI:` the MPI library version and rank count; `RELION-OPT host CPU:` the CPU model and online CPUs;
 - `RELION-OPT environment:` either "no overrides" or one `RELION-OPT environment override:` line per set `RELION_*`/`CUDA_*` variable (site paths such as `RELION_SCRATCH_DIR` are not listed).
@@ -77,15 +85,15 @@ Use a C++17 compiler with OpenMP support and the cluster's MPI, FFTW, TIFF and P
 ```sh
 cmake -S . -B build-polish -DCMAKE_BUILD_TYPE=Release \
   -DCUDA=OFF -DGUI=OFF -DFETCH_WEIGHTS=OFF \
-  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v17-polish"
+  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v18-polish"
 cmake --build build-polish --parallel 8
 cmake --install build-polish
-"$HOME/opt/relion-opt-v17-polish/bin/relion_motion_refine" --version
+"$HOME/opt/relion-opt-v18-polish/bin/relion_motion_refine" --version
 ```
 
 For a quicker compile of only the polishing executables, use `cmake --build build-polish --parallel 8 --target motion_refine motion_refine_mpi`, then run them directly from `build-polish/bin/`. Do not run `cmake --install` after that targeted build; RELION's install manifest expects all enabled executables. If the compiler does not recognize the default `x86-64-v3` spelling, use your working v13 host-architecture setting or configure `-DRELION_NATIVE_ARCH=OFF` for portability.
 
-If you also need CUDA refinement, build the full suite with the separate CUDA recipe below. Confirm that CMake logs `Threaded FFTW for polishing:` if you want parallel cold reference FFTs. The archive build reports `5.1.1-relion-opt-v17` without a Git SHA; retain the archive checksum with your build.
+If you also need CUDA refinement, build the full suite with the separate CUDA recipe below. Confirm that CMake logs `Threaded FFTW for polishing:` if you want parallel cold reference FFTs. The archive build reports `5.1.1-relion-opt-v18` without a Git SHA; retain the archive checksum with your build.
 
 ### MPI layout and continuation on 64 GB / 2 × 20-core nodes
 
@@ -113,7 +121,7 @@ For a Pascal P100 (`sm_60`), with the CUDA 12 toolkit in `/usr/local/cuda-12.9`:
 cmake -S . -B build-p100 \
   -DCUDAToolkit_ROOT=/usr/local/cuda-12.9 -DCUDA_ARCH=60 \
   -DRELION_NATIVE_ARCH_VALUE=haswell \
-  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v17" -DFETCH_WEIGHTS=OFF
+  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v18" -DFETCH_WEIGHTS=OFF
 cmake --build build-p100 --parallel 8
 cmake --install build-p100
 ```

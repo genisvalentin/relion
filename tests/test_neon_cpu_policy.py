@@ -12,6 +12,15 @@ class NeonCpuPolicy(unittest.TestCase):
         self.assertIn('"--mg_workers", "Concurrent micrograph worker pools per rank (0 = auto, 1 = off)", "1"', source)
         self.assertIn('"--cc_crop_radius", "Half-width [px] of cropped correlation maps around initial tracks (0 = full)", "0"', source)
 
+    def test_tiff_session_uses_caller_session_in_parallel_region(self):
+        # thread_local resolves per OpenMP thread; workers must use the caller's
+        # session pointer, or non-master strips are silently left undecoded.
+        source = (ROOT / 'src/jaz/single_particle/movie_loader.cpp').read_text()
+        body = source.split('MovieLoader::readStreamingTiffFrame', 1)[1]
+        region = body.split('#pragma omp parallel for', 1)[1]
+        self.assertIn('TiffSession* const s = &owned;', body)
+        self.assertNotIn('owned', region)
+
 
 if __name__ == '__main__':
     unittest.main()

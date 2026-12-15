@@ -5,25 +5,23 @@
 #include <cstdlib>
 #include <memory>
 #include <vector>
-#include <omp.h>
 
 namespace {
 using Tiff = std::unique_ptr<TIFF, decltype(&TIFFClose)>;
 
-// Each outer micrograph worker owns its own TIFF handles and decoder scratch.
-// Do not share libtiff handles between threads: its codec/file cursor is mutable.
+// Each outer micrograph worker owns its own TIFF handle and decoder scratch.
+// Do not share libtiff handles between micrograph workers.
 struct TiffSession
 {
     std::string name;
-    int threads = 0;
     long width = 0, height = 0;
     uint32_t rows = 0, strips = 0;
     uint64_t stripBytes = 0;
     std::vector<toff_t> directories;
-    std::vector<Tiff> handles;
+    Tiff handle{nullptr, TIFFClose};
     std::vector<unsigned char> scratch;
 
-    bool open(const std::string& movie, int requested)
+    bool open(const std::string& movie)
     {
         Tiff first(TIFFOpen(movie.c_str(), "r"), TIFFClose);
         if (!first) return false;
@@ -65,22 +63,17 @@ struct TiffSession
             directories.push_back(TIFFCurrentDirOffset(first.get()));
         } while (TIFFReadDirectory(first.get()));
         if (directories.empty()) return false;
-        threads = std::min<uint32_t>(std::min(std::max(requested, 1), 16), strips);
-        handles.reserve(threads);
-        handles.push_back(std::move(first));
-        for (int i = 1; i < threads; ++i) {
-            Tiff handle(TIFFOpen(movie.c_str(), "r"), TIFFClose);
-            if (!handle) return false;
-            handles.push_back(std::move(handle));
-        }
-        scratch.resize(threads * stripBytes);
+        // Multi-handle strip-parallel decoding changed pixels on this fixture.
+        // Preserve a bounded, single-handle streaming reader until qualified.
+        handle = std::move(first);
+        scratch.resize(stripBytes);
         name = movie;
         return true;
     }
 };
 } // namespace
 
-bool MovieLoader::readParallelTiffFrame(const std::string& name, int frame, int num_threads,
+bool MovieLoader::readStreamingTiffFrame(const std::string& name, int frame, int /*num_threads*/,
                                        long width, long height, Image<float>& destination,
                                        long* totalFrames)
 {
@@ -92,13 +85,13 @@ bool MovieLoader::readParallelTiffFrame(const std::string& name, int frame, int 
     // Only one active movie per outer worker; switching micrographs closes all
     // old handles. The decoder never retains corrected movie frames.
     static thread_local TiffSession session;
-    if (session.name != name || session.threads == 0) {
+    if (session.name != name || !session.handle) {
         session = TiffSession();
-        if (!session.open(name, num_threads)) {
+        if (!session.open(name)) {
             session = TiffSession();
             return false;
         }
-        std::cerr << " + POL-M09: one-open TIFF session: " << name << std::endl;
+        std::cerr << " + POL-M09: one-open serial TIFF session: " << name << std::endl;
     }
     if (width && (session.width != width || session.height != height)) return false;
     if (frame < 0 || static_cast<size_t>(frame) >= session.directories.size()) return false;
@@ -106,18 +99,15 @@ bool MovieLoader::readParallelTiffFrame(const std::string& name, int frame, int 
 
     destination().resizeNoCp(1, 1, session.height, session.width);
     float* const pixels = MULTIDIM_ARRAY(destination());
+    // Position the decoder before reading the next frame.
+    TIFF* const handle = session.handle.get();
+    if (TIFFCurrentDirOffset(handle) != session.directories[frame] &&
+        !TIFFSetSubDirectory(handle, session.directories[frame])) {
+        REPORT_ERROR_STR("Failed to seek TIFF " << name << " frame " << frame + 1);
+    }
     int failed = 0;
-    #pragma omp parallel for num_threads(session.threads) schedule(static) reduction(|:failed)
     for (uint32_t strip = 0; strip < session.strips; ++strip) {
-        const int thread = omp_get_thread_num();
-        TIFF* handle = session.handles[thread].get();
-        // Each thread visits a different strip but stays within its IFD.
-        if (TIFFCurrentDirOffset(handle) != session.directories[frame] &&
-            !TIFFSetSubDirectory(handle, session.directories[frame])) {
-            failed = 1;
-            continue;
-        }
-        auto* const buf = session.scratch.data() + thread * session.stripBytes;
+        auto* const buf = session.scratch.data();
         const long y0 = static_cast<long>(strip) * session.rows;
         const long count = std::min<long>(session.height - y0, session.rows);
         const tmsize_t bytes = count * session.width;

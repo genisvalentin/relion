@@ -9,7 +9,8 @@
 class MovieLoader
 {
 	static bool readParallelTiffFrame(const std::string& name, int frame, int num_threads,
-	                                  long width, long height, Image<float>& destination);
+	                                  long width, long height, Image<float>& destination,
+	                                  long* totalFrames = nullptr);
 
 	public:
 
@@ -56,7 +57,19 @@ BufferedImage<T> MovieLoader::readDense(
 	CompressedMRCReader reader;
 
 	Image<float> mgStack;
-	if (isCompressedMRC)
+	Image<float> firstFrame;
+	long tiffFrameCount = 0;
+	// NEON CPU transfer: a single-frame streaming caller can reuse one set of
+	// TIFF decoder handles for the whole movie. Unsupported TIFFs and other
+	// formats retain the original Image/CompressedMRCReader path.
+	const bool streamingTiff = numFrames == 1 && !isCompressedMRC &&
+		readParallelTiffFrame(movieFn, frame0, num_threads, 0, 0, firstFrame, &tiffFrameCount);
+	if (streamingTiff)
+	{
+		mgStack().copyShape(firstFrame());
+		mgStack.data.ndim = tiffFrameCount;
+	}
+	else if (isCompressedMRC)
 	{
 		reader.read(movieFn, num_threads);
 		// mgStack = bz2reader.Ihead() causes SEGV, because the array is not allocated.
@@ -107,6 +120,8 @@ BufferedImage<T> MovieLoader::readDense(
 
 		if (isCompressedMRC)
 			reader.readFrameInto(muGraphFrame_xmipp, frame0 + f);
+		else if (streamingTiff)
+			muGraphFrame_xmipp = std::move(firstFrame);
 		else if (fc != 1 || num_threads <= 1 || !readParallelTiffFrame(
 				movieFn, frame0 + f, num_threads, w0, h0, muGraphFrame_xmipp))
 			muGraphFrame_xmipp.read(movieFn, true, frame0 + f, false, true);

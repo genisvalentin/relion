@@ -19,7 +19,7 @@ file(GLOB REL_GUI_SRC "${CMAKE_SOURCE_DIR}/src/manualpicker.cpp" "${CMAKE_SOURCE
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/")
 include(GetGitRevisionDescription)
 get_git_head_revision(GIT_REFSPEC GIT_SHA1_FULL)
-set(RELION_VERSION_SUFFIX "-relion-opt-v19")
+set(RELION_VERSION_SUFFIX "-relion-opt-v20-cpu-neon-preview")
 # relion-opt v15: build identity printed at the start of every MPI refinement log ("RELION-OPT build:")
 set(_relion_bi "compiler=${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION} build_type=${CMAKE_BUILD_TYPE}")
 if (RELION_NATIVE_ARCH)

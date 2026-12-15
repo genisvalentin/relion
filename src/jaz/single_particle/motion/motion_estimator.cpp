@@ -46,7 +46,7 @@ using namespace gravis;
 
 MotionEstimator::MotionEstimator()
 	:   paramsRead(false), ready(false),
-	    mg_workers(0), cc_crop_radius(64), local_mpi_ranks(1)
+	    mg_workers(1), cc_crop_radius(0), local_mpi_ranks(1)
 {
 }
 
@@ -89,8 +89,8 @@ void MotionEstimator::read(IOParser& parser, int argc, char *argv[])
 	maxEDs = textToInteger(parser.getOption("--max_ed", "Maximum number of eigendeformations", "-1"));
 
 	cutoffOut = parser.checkOption("--out_cut", "Do not consider frequencies beyond the 0.143-FSC threshold for alignment");
-	mg_workers = textToInteger(parser.getOption("--mg_workers", "Concurrent micrograph worker pools per rank (0 = auto, 1 = off)", "0"));
-	cc_crop_radius = textToInteger(parser.getOption("--cc_crop_radius", "Half-width [px] of cropped correlation maps around initial tracks (0 = full)", "64"));
+	mg_workers = textToInteger(parser.getOption("--mg_workers", "Concurrent micrograph worker pools per rank (0 = auto, 1 = off)", "1"));
+	cc_crop_radius = textToInteger(parser.getOption("--cc_crop_radius", "Half-width [px] of cropped correlation maps around initial tracks (0 = full)", "0"));
 
 	paramsRead = true;
 }

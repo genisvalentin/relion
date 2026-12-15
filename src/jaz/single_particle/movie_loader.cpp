@@ -7,92 +7,133 @@
 #include <vector>
 #include <omp.h>
 
-// Limit this fast path to ordinary unsigned-byte, stripped LZW movies. The
-// general Image reader remains responsible for other formats, including packed
-// 4-bit super-resolution TIFFs and calls that request an entire movie stack.
-bool MovieLoader::readParallelTiffFrame(const std::string& name, int frame, int num_threads,
-                                      long width, long height, Image<float>& destination)
+namespace {
+using Tiff = std::unique_ptr<TIFF, decltype(&TIFFClose)>;
+
+// Each outer micrograph worker owns its own TIFF handles and decoder scratch.
+// Do not share libtiff handles between threads: its codec/file cursor is mutable.
+struct TiffSession
 {
-	if (std::getenv("RELION_POLISH_SERIAL_TIFF")) return false;
-	const FileName ext = FileName(name).getFileFormat();
-	if ((ext != "tif" && ext != "tiff") || name.find_first_of("@:%") != std::string::npos)
-		return false;
+    std::string name;
+    int threads = 0;
+    long width = 0, height = 0;
+    uint32_t rows = 0, strips = 0;
+    uint64_t stripBytes = 0;
+    std::vector<toff_t> directories;
+    std::vector<Tiff> handles;
+    std::vector<unsigned char> scratch;
 
-	using Tiff = std::unique_ptr<TIFF, decltype(&TIFFClose)>;
-	Tiff first(TIFFOpen(name.c_str(), "r"), TIFFClose);
-	if (!first) return false;
-	const auto compatible = [width, height](TIFF* tiff)
-	{
-		uint32_t w = 0, h = 0;
-		uint16_t bits = 0, sample = 0, samples = 0;
-		TIFFGetField(tiff, TIFFTAG_IMAGEWIDTH, &w);
-		TIFFGetField(tiff, TIFFTAG_IMAGELENGTH, &h);
-		TIFFGetFieldDefaulted(tiff, TIFFTAG_BITSPERSAMPLE, &bits);
-		TIFFGetFieldDefaulted(tiff, TIFFTAG_SAMPLEFORMAT, &sample);
-		TIFFGetFieldDefaulted(tiff, TIFFTAG_SAMPLESPERPIXEL, &samples);
-		return w > 0 && h > 0 && w == width && h == height && bits == 8 &&
-		       sample == SAMPLEFORMAT_UINT && samples == 1 && !TIFFIsTiled(tiff);
-	};
-	if (!compatible(first.get()) || !TIFFSetDirectory(first.get(), frame) || !compatible(first.get()))
-		return false;
+    bool open(const std::string& movie, int requested)
+    {
+        Tiff first(TIFFOpen(movie.c_str(), "r"), TIFFClose);
+        if (!first) return false;
+        uint32_t w = 0, h = 0;
+        uint16_t bits = 0, sample = 0, samples = 0, compression = 0;
+        TIFFGetField(first.get(), TIFFTAG_IMAGEWIDTH, &w);
+        TIFFGetField(first.get(), TIFFTAG_IMAGELENGTH, &h);
+        TIFFGetFieldDefaulted(first.get(), TIFFTAG_BITSPERSAMPLE, &bits);
+        TIFFGetFieldDefaulted(first.get(), TIFFTAG_SAMPLEFORMAT, &sample);
+        TIFFGetFieldDefaulted(first.get(), TIFFTAG_SAMPLESPERPIXEL, &samples);
+        TIFFGetFieldDefaulted(first.get(), TIFFTAG_COMPRESSION, &compression);
+        TIFFGetFieldDefaulted(first.get(), TIFFTAG_ROWSPERSTRIP, &rows);
+        if (!w || !h || bits != 8 || sample != SAMPLEFORMAT_UINT ||
+            samples != 1 || TIFFIsTiled(first.get()) ||
+            compression != COMPRESSION_LZW || !rows) return false;
+        width = w;
+        height = h;
+        strips = TIFFNumberOfStrips(first.get());
+        stripBytes = static_cast<uint64_t>(width) * std::min<long>(height, rows);
+        if (strips < 2 || strips != 1 + (height - 1) / rows ||
+            stripBytes > (1u << 20) ||
+            TIFFStripSize(first.get()) != static_cast<tmsize_t>(stripBytes)) return false;
 
-	uint16_t compression = 0;
-	uint32_t rows = 0;
-	TIFFGetFieldDefaulted(first.get(), TIFFTAG_COMPRESSION, &compression);
-	TIFFGetFieldDefaulted(first.get(), TIFFTAG_ROWSPERSTRIP, &rows);
-	if (compression != COMPRESSION_LZW || !rows) return false;
-	const uint32_t strips = TIFFNumberOfStrips(first.get());
-	const tmsize_t stripSize = TIFFStripSize(first.get());
-	const auto stripBytes = static_cast<uint64_t>(width) * std::min<long>(height, rows);
-	if (strips < 2 || strips != 1 + (height - 1) / rows || stripBytes > (1u << 20) ||
-	    stripSize != static_cast<tmsize_t>(stripBytes))
-		return false;
+        // Index the IFD chain once rather than rescan it for each frame.
+        // Reject mixed frame layouts; the general Image path handles those.
+        do {
+            uint32_t fw = 0, fh = 0, fr = 0;
+            uint16_t fb = 0, fs = 0, fsp = 0, fc = 0;
+            TIFFGetField(first.get(), TIFFTAG_IMAGEWIDTH, &fw);
+            TIFFGetField(first.get(), TIFFTAG_IMAGELENGTH, &fh);
+            TIFFGetFieldDefaulted(first.get(), TIFFTAG_ROWSPERSTRIP, &fr);
+            TIFFGetFieldDefaulted(first.get(), TIFFTAG_BITSPERSAMPLE, &fb);
+            TIFFGetFieldDefaulted(first.get(), TIFFTAG_SAMPLEFORMAT, &fs);
+            TIFFGetFieldDefaulted(first.get(), TIFFTAG_SAMPLESPERPIXEL, &fsp);
+            TIFFGetFieldDefaulted(first.get(), TIFFTAG_COMPRESSION, &fc);
+            if (fw != w || fh != h || fr != rows || fb != bits || fs != sample ||
+                fsp != samples || fc != compression || TIFFIsTiled(first.get()) ||
+                TIFFNumberOfStrips(first.get()) != strips) return false;
+            directories.push_back(TIFFCurrentDirOffset(first.get()));
+        } while (TIFFReadDirectory(first.get()));
+        if (directories.empty()) return false;
+        threads = std::min<uint32_t>(std::min(std::max(requested, 1), 16), strips);
+        handles.reserve(threads);
+        handles.push_back(std::move(first));
+        for (int i = 1; i < threads; ++i) {
+            Tiff handle(TIFFOpen(movie.c_str(), "r"), TIFFClose);
+            if (!handle) return false;
+            handles.push_back(std::move(handle));
+        }
+        scratch.resize(threads * stripBytes);
+        name = movie;
+        return true;
+    }
+};
+} // namespace
 
-	// Do not share a TIFF handle (libtiff's codec and file cursor are mutable).
-	// One handle and at most 1 MiB of decode scratch per worker, up to 16
-	// workers. Jump to the chosen IFD once per handle, not through earlier pages.
-	const int threads = std::min<uint32_t>(std::min(num_threads, 16), strips);
-	const auto directory = TIFFCurrentDirOffset(first.get());
-	std::vector<Tiff> handles;
-	handles.reserve(threads);
-	handles.push_back(std::move(first));
-	for (int i = 1; i < threads; ++i)
-	{
-		Tiff handle(TIFFOpen(name.c_str(), "r"), TIFFClose);
-		if (!handle || (TIFFCurrentDirOffset(handle.get()) != directory &&
-		                !TIFFSetSubDirectory(handle.get(), directory)))
-			return false;
-		handles.push_back(std::move(handle));
-	}
-	std::vector<unsigned char> scratch(threads * stripBytes);
-	destination().resizeNoCp(1, 1, height, width);
-	float* const pixels = MULTIDIM_ARRAY(destination());
-	int failed = 0;
-	#pragma omp parallel for num_threads(threads) schedule(static) reduction(|:failed)
-	for (uint32_t strip = 0; strip < strips; ++strip)
-	{
-		const int thread = omp_get_thread_num();
-		auto* const buf = scratch.data() + thread * stripBytes;
-		const long y0 = static_cast<long>(strip) * rows;
-		const long count = std::min<long>(height - y0, rows);
-		const tmsize_t bytes = count * width;
-		if (TIFFReadEncodedStrip(handles[thread].get(), strip, buf, bytes) != bytes)
-		{
-			failed = 1;
-			continue;
-		}
-		for (long y = 0; y < count; ++y)
-		{
-			// Match Image::readTIFF's Y reversal without making a second pass
-			// over the frame. Workers own disjoint output rows.
-			const auto* src = buf + width * y;
-			auto* dst = pixels + (height - 1 - y0 - y) * width;
-			for (long x = 0; x < width; ++x) dst[x] = src[x];
-		}
-	}
-	if (failed)
-	{
-		REPORT_ERROR_STR("Failed to decode TIFF " << name << " frame " << frame + 1);
-	}
-	return true;
+bool MovieLoader::readParallelTiffFrame(const std::string& name, int frame, int num_threads,
+                                       long width, long height, Image<float>& destination,
+                                       long* totalFrames)
+{
+    if (std::getenv("RELION_POLISH_SERIAL_TIFF")) return false;
+    const FileName ext = FileName(name).getFileFormat();
+    if ((ext != "tif" && ext != "tiff") || name.find_first_of("@:%") != std::string::npos)
+        return false;
+
+    // Only one active movie per outer worker; switching micrographs closes all
+    // old handles. The decoder never retains corrected movie frames.
+    static thread_local TiffSession session;
+    if (session.name != name || session.threads == 0) {
+        session = TiffSession();
+        if (!session.open(name, num_threads)) {
+            session = TiffSession();
+            return false;
+        }
+        std::cerr << " + POL-M09: one-open TIFF session: " << name << std::endl;
+    }
+    if (width && (session.width != width || session.height != height)) return false;
+    if (frame < 0 || static_cast<size_t>(frame) >= session.directories.size()) return false;
+    if (totalFrames) *totalFrames = session.directories.size();
+
+    destination().resizeNoCp(1, 1, session.height, session.width);
+    float* const pixels = MULTIDIM_ARRAY(destination());
+    int failed = 0;
+    #pragma omp parallel for num_threads(session.threads) schedule(static) reduction(|:failed)
+    for (uint32_t strip = 0; strip < session.strips; ++strip) {
+        const int thread = omp_get_thread_num();
+        TIFF* handle = session.handles[thread].get();
+        // Each thread visits a different strip but stays within its IFD.
+        if (TIFFCurrentDirOffset(handle) != session.directories[frame] &&
+            !TIFFSetSubDirectory(handle, session.directories[frame])) {
+            failed = 1;
+            continue;
+        }
+        auto* const buf = session.scratch.data() + thread * session.stripBytes;
+        const long y0 = static_cast<long>(strip) * session.rows;
+        const long count = std::min<long>(session.height - y0, session.rows);
+        const tmsize_t bytes = count * session.width;
+        if (TIFFReadEncodedStrip(handle, strip, buf, bytes) != bytes) {
+            failed = 1;
+            continue;
+        }
+        for (long y = 0; y < count; ++y) {
+            // Preserve Image::readTIFF's Y reversal and original float conversion.
+            const auto* src = buf + session.width * y;
+            auto* dst = pixels + (session.height - 1 - y0 - y) * session.width;
+            for (long x = 0; x < session.width; ++x) dst[x] = src[x];
+        }
+    }
+    if (failed) {
+        REPORT_ERROR_STR("Failed to decode TIFF " << name << " frame " << frame + 1);
+    }
+    return true;
 }

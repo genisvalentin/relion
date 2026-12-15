@@ -39,6 +39,7 @@ void MotionRefinerMpi::read(int argc, char **argv)
 			MPI_Comm_free(&shm_comm);
 		}
 		motionEstimator.setLocalMpiRanks(local_ranks);
+		scratchOpts.localRanks = local_ranks;
 	}
 	
 	// Don't put any output to screen for mpi followers!

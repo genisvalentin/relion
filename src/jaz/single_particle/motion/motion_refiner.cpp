@@ -134,6 +134,7 @@ void MotionRefiner::read(int argc, char **argv)
 	scratchOpts.ahead = textToInteger(parser.getOption("--scratch_ahead", "Number of movies staged ahead of the one in use", "2"));
 	scratchOpts.keepGb = textToDouble(parser.getOption("--scratch_keep_gb", "Staged movies kept on scratch for frame recombination [GiB] (-1: as much as space allows)", "-1"));
 	scratchOpts.reserveGb = textToDouble(parser.getOption("--scratch_reserve_gb", "Free scratch space left unused [GiB]", "10"));
+	scratchOpts.maxGb = textToDouble(parser.getOption("--scratch_max_gb", "Scratch space this rank may use [GiB] (-1: equal share of the free space per rank on the node)", "-1"));
 	
 	parser.addSection("Expert options");
 	
@@ -386,7 +387,9 @@ void MotionRefiner::init()
 		{
 			std::cout << " + POL-M09: staging movies in " << scratchOpts.dir << " ("
 			          << scratchOpts.ahead << " ahead, keep " << scratchOpts.keepGb
-			          << " GiB, reserve " << scratchOpts.reserveGb << " GiB)" << std::endl;
+			          << " GiB, reserve " << scratchOpts.reserveGb << " GiB, up to "
+			          << micrographHandler.stager->capacityBytes() / double(1ull << 30)
+			          << " GiB per rank)" << std::endl;
 		}
 		scheduleFirstScratchPass();
 	}

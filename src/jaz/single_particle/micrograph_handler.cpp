@@ -24,6 +24,8 @@
 #include <src/jaz/single_particle/spa_extraction.h>
 #include <src/jaz/single_particle/scratch_stager.h>
 
+#include <chrono>
+
 
 using namespace gravis;
 
@@ -472,6 +474,8 @@ std::vector<std::vector<Image<Complex>>> MicrographHandler::loadMovie(
 		}
 	}
 	
+	const auto tRead0 = std::chrono::steady_clock::now();
+
 	BufferedImage<float> muGraph;
 	
 	RawImage<RFLOAT> gainRef_new(lastGainRef);
@@ -518,11 +522,17 @@ std::vector<std::vector<Image<Complex>>> MicrographHandler::loadMovie(
 			nr_omp_threads);
 	}
 	
+	const auto tRead1 = std::chrono::steady_clock::now();
+
 	std::vector<std::vector<Image<Complex>>> movie = SpaExtraction::extractMovieStackFS(
 			mdt, muGraph, s,
 			angpix, coords_angpix, movie_angpix, data_angpix,
 			offsets_in, offsets_out, 
 			nr_omp_threads);
+
+	const auto tRead2 = std::chrono::steady_clock::now();
+	timeRead += std::chrono::duration<double>(tRead1 - tRead0).count();
+	timeExtract += std::chrono::duration<double>(tRead2 - tRead1).count();
 	
 	const int pc = movie.size();
 

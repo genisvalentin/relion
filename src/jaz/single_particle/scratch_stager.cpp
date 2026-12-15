@@ -29,16 +29,36 @@ std::string baseName(const std::string& path)
 	const size_t slash = path.find_last_of('/');
 	return slash == std::string::npos ? path : path.substr(slash + 1);
 }
+
+uint64_t gib(double g)
+{
+	return g <= 0.0 ? 0 : static_cast<uint64_t>(g * double(1ull << 30));
+}
 }
 
 ScratchMovieStager::ScratchMovieStager(const Options& opts, const std::string& tag)
 	: opt(opts), stopping(false)
 {
 	opt.ahead = std::max(1, opt.ahead);
+	opt.localRanks = std::max(1, opt.localRanks);
 	root = opt.dir;
 	while (root.size() > 1 && root.back() == '/') root.pop_back();
 	root += "/relion_polish_" + tag;
 	ZIO::makeDir(root);
+
+	reserveBytes = gib(std::max(0.0, opt.reserveGb));
+	if (opt.maxGb >= 0.0)
+	{
+		capBytes = gib(opt.maxGb);
+	}
+	else
+	{
+		// Equal share of the free space for every rank on the node, so that no
+		// rank's kept copies can starve another rank's prefetch.
+		const uint64_t free = freeBytes();
+		capBytes = free > reserveBytes ? (free - reserveBytes) / opt.localRanks : 0;
+	}
+
 	worker = std::thread(&ScratchMovieStager::workerLoop, this);
 }
 
@@ -88,6 +108,14 @@ uint64_t ScratchMovieStager::freeBytes() const
 	return static_cast<uint64_t>(sv.f_bavail) * sv.f_frsize;
 }
 
+uint64_t ScratchMovieStager::roomBytes() const
+{
+	const uint64_t free = freeBytes();
+	const uint64_t global = free > reserveBytes ? free - reserveBytes : 0;
+	const uint64_t own = capBytes > diskBytes ? capBytes - diskBytes : 0;
+	return std::min(global, own);
+}
+
 void ScratchMovieStager::setSchedule(const std::vector<std::string>& metaFns, bool retainForNextPass)
 {
 	std::lock_guard<std::mutex> lock(mu);
@@ -101,6 +129,7 @@ void ScratchMovieStager::setSchedule(const std::vector<std::string>& metaFns, bo
 		e.metaFn = schedule[i];
 		if (e.pos < 0) e.pos = i;
 		if (e.state == Failed || e.state == Released) e.state = Pending;
+		e.deferredEpoch = -1;
 	}
 
 	for (auto it = entries.begin(); it != entries.end(); )
@@ -116,6 +145,7 @@ void ScratchMovieStager::setSchedule(const std::vector<std::string>& metaFns, bo
 
 	highest = -1;
 	retainPass = retainForNextPass;
+	spaceEpoch++;
 	cvWork.notify_all();
 }
 
@@ -177,13 +207,16 @@ void ScratchMovieStager::release(const std::string& metaFn)
 	Entry& e = it->second;
 	if (--e.leases > 0) return;
 
-	const uint64_t keep = opt.keepGb < 0 ? UINT64_MAX : (uint64_t)(opt.keepGb * (1ull << 30));
+	// Keep the copy for the next pass. There is no space test here: a kept copy
+	// is evicted as soon as prefetching needs its room (makeRoom).
+	const uint64_t keep = opt.keepGb < 0 ? UINT64_MAX : gib(opt.keepGb);
 	if (retainPass && e.state == Ready && (e.retained || retainedBytes + e.bytes <= keep))
 	{
 		if (!e.retained)
 		{
 			e.retained = true;
 			retainedBytes += e.bytes;
+			nKept++;
 		}
 	}
 	else
@@ -195,14 +228,93 @@ void ScratchMovieStager::release(const std::string& metaFn)
 
 void ScratchMovieStager::dropLocked(Entry& e)
 {
-	if (e.state == Ready && !e.local.empty()) ::unlink(e.local.c_str());
+	if (e.state == Ready && !e.local.empty())
+	{
+		::unlink(e.local.c_str());
+		diskBytes -= std::min(diskBytes, e.bytes);
+		spaceEpoch++;
+	}
 	if (e.retained)
 	{
-		retainedBytes -= e.bytes;
+		retainedBytes -= std::min(retainedBytes, e.bytes);
 		e.retained = false;
 	}
 	// A copy dropped before its turn in this pass is staged again later.
 	if (e.state == Ready) e.state = (e.pos > highest) ? Pending : Released;
+}
+
+ScratchMovieStager::Entry* ScratchMovieStager::nextToStage()
+{
+	// A reader waiting for a movie goes first.
+	Entry* wanted = nullptr;
+	for (auto& kv : entries)
+	{
+		Entry& e = kv.second;
+		if (e.state == Pending && e.pos >= 0 && e.waiters > 0 && (!wanted || e.pos < wanted->pos))
+		{
+			wanted = &e;
+		}
+	}
+	if (wanted) return wanted;
+
+	// Otherwise the first of the next 'ahead' movies that are not on scratch yet.
+	// Copies kept from the previous pass do not use up the look-ahead.
+	int missing = 0;
+	for (long i = highest + 1; i < (long)schedule.size(); i++)
+	{
+		auto it = entries.find(schedule[i]);
+		if (it == entries.end() || it->second.pos != i) continue;
+		Entry& e = it->second;
+		if (e.state != Pending && e.state != Copying) continue;
+		if (++missing > opt.ahead) break;
+		if (e.state == Pending)
+		{
+			// deferred for lack of space: retry only after space was freed
+			return e.deferredEpoch == spaceEpoch ? nullptr : &e;
+		}
+	}
+	return nullptr;
+}
+
+bool ScratchMovieStager::makeRoom(Entry& e)
+{
+	if (roomBytes() >= e.bytes) return true;
+
+	// In the pass that uses the kept copies, wait rather than evict while copies
+	// needed before this movie are still on scratch: they are deleted after use,
+	// which frees the room without losing a kept copy. A waiting reader cannot wait.
+	if (!retainPass && e.waiters == 0)
+	{
+		for (auto& kv : entries)
+		{
+			const Entry& r = kv.second;
+			if (&r != &e && r.state == Ready && r.pos >= 0 && r.pos < e.pos) return false;
+		}
+	}
+
+	// Evict kept copies until the new one fits: the one needed latest first,
+	// and in the pass that uses them only those needed after this movie.
+	while (roomBytes() < e.bytes)
+	{
+		Entry* victim = nullptr;
+		long victimRank = -1;
+		for (auto& kv : entries)
+		{
+			Entry& r = kv.second;
+			if (!r.retained || r.leases > 0 || r.state != Ready || &r == &e) continue;
+			if (!retainPass && r.pos >= 0 && r.pos <= e.pos) continue;
+			const long rank = r.pos < 0 ? LONG_MAX : r.pos;
+			if (rank > victimRank)
+			{
+				victim = &r;
+				victimRank = rank;
+			}
+		}
+		if (!victim) return false;
+		dropLocked(*victim);
+		nEvicted++;
+	}
+	return true;
 }
 
 bool ScratchMovieStager::copyFile(Entry& e, std::string& error)
@@ -296,23 +408,7 @@ void ScratchMovieStager::workerLoop()
 
 	while (!stopping.load())
 	{
-		// Waited-for entries first, then the look-ahead window, in schedule order.
-		Entry* next = nullptr;
-		bool nextWanted = false;
-		for (auto& kv : entries)
-		{
-			Entry& e = kv.second;
-			if (e.state != Pending || e.pos < 0) continue;
-			const bool wanted = e.waiters > 0;
-			const bool inWindow = e.pos > highest && e.pos <= highest + opt.ahead;
-			if (!wanted && !inWindow) continue;
-			if (!next || (wanted && !nextWanted) || (wanted == nextWanted && e.pos < next->pos))
-			{
-				next = &e;
-				nextWanted = wanted;
-			}
-		}
-
+		Entry* next = nextToStage();
 		if (!next)
 		{
 			cvWork.wait(lock);
@@ -346,34 +442,24 @@ void ScratchMovieStager::workerLoop()
 				e.local = root + "/" + prefix + baseName(source);
 			}
 
-			// Prefetch beats retention: evict retained copies that are needed
-			// latest (highest schedule position) until the copy fits.
-			const uint64_t reserve = (uint64_t)(std::max(0.0, opt.reserveGb) * (1ull << 30));
-			while (freeBytes() < e.bytes + reserve)
+			if (!makeRoom(e))
 			{
-				Entry* victim = nullptr;
-				long victimRank = -1;
-				for (auto& kv : entries)
+				// Wait for space if copies of ours will be freed as the readers move
+				// on, unless a reader is already waiting for this movie (it then
+				// reads the original instead of stalling).
+				if (e.waiters == 0 && diskBytes > 0 && !stopping.load())
 				{
-					Entry& r = kv.second;
-					if (!r.retained || r.leases > 0 || r.state != Ready || &r == &e) continue;
-					const long rank = r.pos < 0 ? LONG_MAX : r.pos;   // unscheduled first
-					if (rank > victimRank)
-					{
-						victim = &r;
-						victimRank = rank;
-					}
+					e.state = Pending;
+					e.deferredEpoch = spaceEpoch;
+					nDeferred++;
+					continue;
 				}
-				if (!victim) break;
-				dropLocked(*victim);
-			}
-
-			if (freeBytes() < e.bytes + reserve)
-			{
 				error = "insufficient scratch space";
 			}
 			else
 			{
+				diskBytes += e.bytes;
+				peakDisk = std::max(peakDisk, diskBytes);
 				lock.unlock();
 				const auto t0 = std::chrono::steady_clock::now();
 				ok = copyFile(e, error);
@@ -384,6 +470,11 @@ void ScratchMovieStager::workerLoop()
 					nStaged++;
 					bytesStaged += e.bytes;
 					copySeconds += dt;
+				}
+				else
+				{
+					diskBytes -= std::min(diskBytes, e.bytes);
+					spaceEpoch++;
 				}
 			}
 		}
@@ -412,9 +503,12 @@ std::string ScratchMovieStager::summary() const
 	std::ostringstream s;
 	s.setf(std::ios::fixed);
 	s.precision(2);
-	s << "staged " << nStaged << " movies (" << bytesStaged / double(1ull << 30) << " GiB";
+	const double G = double(1ull << 30);
+	s << "staged " << nStaged << " movies (" << bytesStaged / G << " GiB";
 	if (copySeconds > 0) s << ", " << bytesStaged / copySeconds / 1e6 << " MB/s";
 	s << "), scratch hits " << nHits << ", direct reads " << nDirect
-	  << ", not staged " << nFailed << ", reader wait " << waitSeconds << " s";
+	  << ", not staged " << nFailed << ", kept " << nKept << ", evicted " << nEvicted
+	  << ", deferred " << nDeferred << ", peak " << peakDisk / G << " of " << capBytes / G
+	  << " GiB, reader wait " << waitSeconds << " s";
 	return s.str();
 }

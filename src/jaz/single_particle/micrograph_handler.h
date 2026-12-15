@@ -54,6 +54,10 @@ class MicrographHandler
 		// all copies of this handler); null = read movies in place.
 		std::shared_ptr<ScratchMovieStager> stager;
 
+		// POL-M10: wall time spent in loadMovie decoding (read + gain/defect)
+		// and in particle extraction + forward FFT, for phase reports.
+		double timeRead = 0.0, timeExtract = 0.0;
+
 	// drop this handler's hold on its current staged movie
 	void releaseMovieLease();
 

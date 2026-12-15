@@ -39,6 +39,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <mutex>
+#include <thread>
 #include <omp.h>
 
 using namespace gravis;
@@ -463,32 +464,36 @@ void MotionEstimator::process(
 	}
 	else
 	{
-		const int prevMaxLevels = omp_get_max_active_levels();
-		omp_set_max_active_levels(2);
-
-		#pragma omp parallel num_threads(activeWorkers)
+		// Launch each concurrent micrograph worker as its own std::thread so
+		// its inner OpenMP regions execute at level 1 with a persistent
+		// thread pool (avoiding libgomp nested level-2 pthread_create churn).
+		std::vector<std::thread> workers;
+		workers.reserve(activeWorkers);
+		for (int w = 0; w < activeWorkers; w++)
 		{
-			MicrographHandler localHandler = *micrographHandler;
-			std::vector<ParFourierTransformer> fts(workerThreads);
-			std::vector<Image<RFLOAT>> tables(workerThreads), weights0(workerThreads), weights1(workerThreads);
-			if (do_update_FCC)
+			workers.emplace_back([&]()
 			{
-				for (int i = 0; i < workerThreads; i++)
+				MicrographHandler localHandler = *micrographHandler;
+				std::vector<ParFourierTransformer> fts(workerThreads);
+				std::vector<Image<RFLOAT>> tables(workerThreads), weights0(workerThreads), weights1(workerThreads);
+				if (do_update_FCC)
 				{
-					FscHelper::initFscTable(sh_ref, fc, tables[i], weights0[i], weights1[i]);
+					for (int i = 0; i < workerThreads; i++)
+					{
+						FscHelper::initFscTable(sh_ref, fc, tables[i], weights0[i], weights1[i]);
+					}
 				}
-			}
-			FileName prevdir = "";
+				FileName prevdir = "";
 
-			while (true)
-			{
-				long g = next_g.fetch_add(1);
-				if (g > g_end) break;
-				processOne(g, localHandler, fts, tables, weights0, weights1, prevdir);
-			}
+				while (true)
+				{
+					long g = next_g.fetch_add(1);
+					if (g > g_end) break;
+					processOne(g, localHandler, fts, tables, weights0, weights1, prevdir);
+				}
+			});
 		}
-
-		omp_set_max_active_levels(prevMaxLevels);
+		for (auto& t : workers) t.join();
 	}
 
 	if (!debug && verb > 0)

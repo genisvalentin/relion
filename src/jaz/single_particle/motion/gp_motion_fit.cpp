@@ -89,28 +89,165 @@ GpMotionFit::GpMotionFit(
 }
 
 
+static double evalCubicCropped(
+		const Image<double>& img, double x, double y, int ox, int oy,
+		std::atomic<bool>& oob)
+{
+	const int xi = (int)std::floor(x);
+	const int yi = (int)std::floor(y);
+	const double xf = x - xi;
+	const double yf = y - yi;
+
+	const int w = img.data.xdim;
+	const int h = img.data.ydim;
+
+	int lxi    = xi - ox;
+	int lyi    = yi - oy;
+	int lxi_n1 = lxi - 1;
+	int lyi_n1 = lyi - 1;
+	int lxi_p1 = lxi + 1;
+	int lyi_p1 = lyi + 1;
+	int lxi_p2 = lxi + 2;
+	int lyi_p2 = lyi + 2;
+
+	if (lxi_n1 < 0 || lxi_p2 >= w || lyi_n1 < 0 || lyi_p2 >= h)
+	{
+		oob.store(true, std::memory_order_relaxed);
+		lxi    = XMIPP_MAX(0, XMIPP_MIN(w - 1, lxi));
+		lyi    = XMIPP_MAX(0, XMIPP_MIN(h - 1, lyi));
+		lxi_n1 = XMIPP_MAX(0, XMIPP_MIN(w - 1, lxi_n1));
+		lyi_n1 = XMIPP_MAX(0, XMIPP_MIN(h - 1, lyi_n1));
+		lxi_p1 = XMIPP_MAX(0, XMIPP_MIN(w - 1, lxi_p1));
+		lyi_p1 = XMIPP_MAX(0, XMIPP_MIN(h - 1, lyi_p1));
+		lxi_p2 = XMIPP_MAX(0, XMIPP_MIN(w - 1, lxi_p2));
+		lyi_p2 = XMIPP_MAX(0, XMIPP_MIN(h - 1, lyi_p2));
+	}
+
+	const double f00 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_n1, lxi_n1);
+	const double f01 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_n1, lxi);
+	const double f02 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_n1, lxi_p1);
+	const double f03 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_n1, lxi_p2);
+
+	const double f10 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi,    lxi_n1);
+	const double f11 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi,    lxi);
+	const double f12 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi,    lxi_p1);
+	const double f13 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi,    lxi_p2);
+
+	const double f20 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p1, lxi_n1);
+	const double f21 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p1, lxi);
+	const double f22 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p1, lxi_p1);
+	const double f23 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p1, lxi_p2);
+
+	const double f30 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p2, lxi_n1);
+	const double f31 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p2, lxi);
+	const double f32 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p2, lxi_p1);
+	const double f33 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p2, lxi_p2);
+
+	const gravis::d4Matrix A( -1.0/2.0,  3.0/2.0, -3.0/2.0,  1.0/2.0,
+	                           1.0,     -5.0/2.0,  2.0,     -1.0/2.0,
+	                          -1.0/2.0,  0.0,      1.0/2.0,  0.0,
+	                           0.0,      1.0,      0.0,      0.0);
+
+	const gravis::d4Matrix V( f00, f10, f20, f30,
+	                          f01, f11, f21, f31,
+	                          f02, f12, f22, f32,
+	                          f03, f13, f23, f33);
+
+	gravis::d4Matrix At = A;
+	At.transpose();
+	gravis::d4Matrix AVA = A * V * At;
+
+	const gravis::d4Vector xx(xf*xf*xf, xf*xf, xf, 1.0);
+	const gravis::d4Vector yy(yf*yf*yf, yf*yf, yf, 1.0);
+
+	return xx.dot(AVA * yy);
+}
+
+static d2Vector evalCubicGradCropped(
+		const Image<double>& img, double x, double y, int ox, int oy,
+		std::atomic<bool>& oob)
+{
+	const int xi = (int)std::floor(x);
+	const int yi = (int)std::floor(y);
+	const double xf = x - xi;
+	const double yf = y - yi;
+
+	const int w = img.data.xdim;
+	const int h = img.data.ydim;
+
+	int lxi    = xi - ox;
+	int lyi    = yi - oy;
+	int lxi_n1 = lxi - 1;
+	int lyi_n1 = lyi - 1;
+	int lxi_p1 = lxi + 1;
+	int lyi_p1 = lyi + 1;
+	int lxi_p2 = lxi + 2;
+	int lyi_p2 = lyi + 2;
+
+	if (lxi_n1 < 0 || lxi_p2 >= w || lyi_n1 < 0 || lyi_p2 >= h)
+	{
+		oob.store(true, std::memory_order_relaxed);
+		lxi    = XMIPP_MAX(0, XMIPP_MIN(w - 1, lxi));
+		lyi    = XMIPP_MAX(0, XMIPP_MIN(h - 1, lyi));
+		lxi_n1 = XMIPP_MAX(0, XMIPP_MIN(w - 1, lxi_n1));
+		lyi_n1 = XMIPP_MAX(0, XMIPP_MIN(h - 1, lyi_n1));
+		lxi_p1 = XMIPP_MAX(0, XMIPP_MIN(w - 1, lxi_p1));
+		lyi_p1 = XMIPP_MAX(0, XMIPP_MIN(h - 1, lyi_p1));
+		lxi_p2 = XMIPP_MAX(0, XMIPP_MIN(w - 1, lxi_p2));
+		lyi_p2 = XMIPP_MAX(0, XMIPP_MIN(h - 1, lyi_p2));
+	}
+
+	const double f00 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_n1, lxi_n1);
+	const double f01 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_n1, lxi);
+	const double f02 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_n1, lxi_p1);
+	const double f03 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_n1, lxi_p2);
+
+	const double f10 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi,    lxi_n1);
+	const double f11 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi,    lxi);
+	const double f12 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi,    lxi_p1);
+	const double f13 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi,    lxi_p2);
+
+	const double f20 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p1, lxi_n1);
+	const double f21 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p1, lxi);
+	const double f22 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p1, lxi_p1);
+	const double f23 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p1, lxi_p2);
+
+	const double f30 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p2, lxi_n1);
+	const double f31 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p2, lxi);
+	const double f32 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p2, lxi_p1);
+	const double f33 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p2, lxi_p2);
+
+	const gravis::d4Matrix A( -1.0/2.0,  3.0/2.0, -3.0/2.0,  1.0/2.0,
+	                           1.0,     -5.0/2.0,  2.0,     -1.0/2.0,
+	                          -1.0/2.0,  0.0,      1.0/2.0,  0.0,
+	                           0.0,      1.0,      0.0,      0.0);
+
+	const gravis::d4Matrix V( f00, f10, f20, f30,
+	                          f01, f11, f21, f31,
+	                          f02, f12, f22, f32,
+	                          f03, f13, f23, f33);
+
+	gravis::d4Matrix At = A;
+	At.transpose();
+	gravis::d4Matrix AVA = A * V * At;
+
+	const gravis::d4Vector xx(xf*xf*xf, xf*xf, xf, 1.0);
+	const gravis::d4Vector yy(yf*yf*yf, yf*yf, yf, 1.0);
+	const gravis::d4Vector xxd(3.0*xf*xf, 2.0*xf, 1.0, 0.0);
+	const gravis::d4Vector yyd(3.0*yf*yf, 2.0*yf, 1.0, 0.0);
+
+	return d2Vector(xxd.dot(AVA * yy), xx.dot(AVA * yyd));
+}
+
 double GpMotionFit::evalCorrelation(int p, int f, double x, double y) const
 {
 	if (cropOrigins == NULL)
 	{
 		return Interpolation::cubicXY(correlation[p][f], x, y, 0, 0, true);
 	}
-
-	const int ox = (*cropOrigins)[p][f].x;
-	const int oy = (*cropOrigins)[p][f].y;
-	const double lx = x - ox;
-	const double ly = y - oy;
-	const int lxi = (int)std::floor(lx);
-	const int lyi = (int)std::floor(ly);
-	const int w = correlation[p][f].data.xdim;
-	const int h = correlation[p][f].data.ydim;
-
-	if (lxi - 1 < 0 || lxi + 2 >= w || lyi - 1 < 0 || lyi + 2 >= h)
-	{
-		cropOutOfBounds.store(true, std::memory_order_relaxed);
-	}
-
-	return Interpolation::cubicXY(correlation[p][f], lx, ly, 0, 0, false);
+	return evalCubicCropped(correlation[p][f], x, y,
+	                        (*cropOrigins)[p][f].x, (*cropOrigins)[p][f].y,
+	                        cropOutOfBounds);
 }
 
 d2Vector GpMotionFit::evalCorrelationGrad(int p, int f, double x, double y) const
@@ -119,22 +256,9 @@ d2Vector GpMotionFit::evalCorrelationGrad(int p, int f, double x, double y) cons
 	{
 		return Interpolation::cubicXYgrad(correlation[p][f], x, y, 0, 0, true);
 	}
-
-	const int ox = (*cropOrigins)[p][f].x;
-	const int oy = (*cropOrigins)[p][f].y;
-	const double lx = x - ox;
-	const double ly = y - oy;
-	const int lxi = (int)std::floor(lx);
-	const int lyi = (int)std::floor(ly);
-	const int w = correlation[p][f].data.xdim;
-	const int h = correlation[p][f].data.ydim;
-
-	if (lxi - 1 < 0 || lxi + 2 >= w || lyi - 1 < 0 || lyi + 2 >= h)
-	{
-		cropOutOfBounds.store(true, std::memory_order_relaxed);
-	}
-
-	return Interpolation::cubicXYgrad(correlation[p][f], lx, ly, 0, 0, false);
+	return evalCubicGradCropped(correlation[p][f], x, y,
+	                            (*cropOrigins)[p][f].x, (*cropOrigins)[p][f].y,
+	                            cropOutOfBounds);
 }
 
 double GpMotionFit::f(const std::vector<double> &x) const

@@ -22,6 +22,7 @@
 #include <src/jaz/single_particle/stack_helper.h>
 #include <src/jaz/single_particle/movie_loader.h>
 #include <src/jaz/single_particle/spa_extraction.h>
+#include <src/jaz/single_particle/scratch_stager.h>
 
 
 using namespace gravis;
@@ -91,6 +92,13 @@ void MicrographHandler::init(
 	loadInitial(mdts, verb, fc, dosePerFrame, metaFn);
 
 	ready = true;
+}
+
+void MicrographHandler::releaseMovieLease()
+{
+	movieLease.reset();
+	leasedMetaFn.clear();
+	leasedReadFn.clear();
 }
 
 std::vector<MetaDataTable> MicrographHandler::cullMissingMovies(
@@ -408,6 +416,21 @@ std::vector<std::vector<Image<Complex>>> MicrographHandler::loadMovie(
 	const bool hasDefect = cached_hasDefect;
 	last_movieFn = movieFn;
 
+	// Read the staged node-local copy when one is available (byte-identical).
+	FileName readFn = movieFn;
+	if (stager)
+	{
+		if (metaFn != leasedMetaFn)
+		{
+			movieLease.reset();
+			std::string staged;
+			movieLease = stager->acquire(metaFn, movieFn, staged);
+			leasedMetaFn = metaFn;
+			leasedReadFn = staged;
+		}
+		readFn = leasedReadFn;
+	}
+
 	if (debug)
 	{
 		std::cout << "loading: " << "\n";
@@ -481,7 +504,7 @@ std::vector<std::vector<Image<Complex>>> MicrographHandler::loadMovie(
 		}
 
 		muGraph = MovieLoader::readEER<float>(
-			movieFn, gainRefToUse, defectMaskToUse,
+			readFn, gainRefToUse, defectMaskToUse,
 			frame0, fc,
 			eer_upsampling, eer_grouping,
 			nr_omp_threads);
@@ -489,7 +512,7 @@ std::vector<std::vector<Image<Complex>>> MicrographHandler::loadMovie(
 	else
 	{
 		muGraph = MovieLoader::readDense<float>(
-			movieFn, gainRefToUse, defectMaskToUse,
+			readFn, gainRefToUse, defectMaskToUse,
 			frame0, fc,
 			hotCutoff,
 			nr_omp_threads);

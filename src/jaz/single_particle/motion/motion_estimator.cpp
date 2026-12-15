@@ -24,6 +24,7 @@
 #include "motion_refiner.h"
 
 #include <src/jaz/single_particle/micrograph_handler.h>
+#include <src/jaz/single_particle/scratch_stager.h>
 #include <src/jaz/single_particle/obs_model.h>
 #include <src/jaz/single_particle/reference_map.h>
 #include <src/jaz/single_particle/damage_helper.h>
@@ -229,6 +230,11 @@ void MotionEstimator::process(
 	if (activeWorkers > nr_omp_threads) activeWorkers = nr_omp_threads;
 	if (activeWorkers < 1) activeWorkers = 1;
 	const int workerThreads = std::max(1, nr_omp_threads / activeWorkers);
+	if (micrographHandler->stager && activeWorkers > 1)
+	{
+		// one staged movie per concurrent worker, plus one ahead
+		micrographHandler->stager->ensureAhead(activeWorkers + 1);
+	}
 
 	int reqCropRadius = cc_crop_radius;
 	if (const char* envC = std::getenv("RELION_POL_CC_CROP_RADIUS"))

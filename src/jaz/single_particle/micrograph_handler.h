@@ -23,12 +23,15 @@
 
 #include <string>
 #include <map>
+#include <memory>
 
 #include <src/jaz/gravis/t2Vector.h>
 #include <src/jaz/single_particle/parallel_ft.h>
 
 #include <src/micrograph_model.h>
 #include <src/image.h>
+
+class ScratchMovieStager;
 
 class MicrographHandler
 {
@@ -46,6 +49,13 @@ class MicrographHandler
 		std::string corrMicFn;
 	
 		gravis::t2Vector<int> micrograph_size;
+
+		// POL-M09: optional node-local scratch staging of movies (shared by
+		// all copies of this handler); null = read movies in place.
+		std::shared_ptr<ScratchMovieStager> stager;
+
+	// drop this handler's hold on its current staged movie
+	void releaseMovieLease();
 
 
 	// initialise corrected/uncorrected micrograph dictionary, then
@@ -124,6 +134,9 @@ class MicrographHandler
 		std::string cached_metaFn, cached_movieFn, cached_gainFn;
 		bool cached_hasDefect, cached_isEER, cached_maskNeedsGain;
 		int cached_eerUpsampling, cached_eerGrouping;
+
+		std::shared_ptr<void> movieLease;
+		std::string leasedMetaFn, leasedReadFn;
 	
 		std::map<std::string, std::string> mic2meta;
 

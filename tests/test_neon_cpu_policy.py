@@ -21,6 +21,16 @@ class NeonCpuPolicy(unittest.TestCase):
         self.assertIn('TiffSession* const s = &owned;', body)
         self.assertNotIn('owned', region)
 
+    def test_makedir_does_not_fork_and_workers_do_not_terminate(self):
+        # system("mkdir -p") forks the whole rank; under memory pressure fork fails
+        # and an exception escaping a std::thread aborts via std::terminate.
+        zio = (ROOT / 'src/jaz/util/zio.cpp').read_text()
+        body = zio.split('void ZIO::makeDir', 1)[1].split('\n}\n', 1)[0]
+        code = '\n'.join(l.split('//', 1)[0] for l in body.splitlines())
+        self.assertNotIn('system(', code)
+        est = (ROOT / 'src/jaz/single_particle/motion/motion_estimator.cpp').read_text()
+        self.assertIn('std::rethrow_exception(workerError)', est)
+
 
 if __name__ == '__main__':
     unittest.main()

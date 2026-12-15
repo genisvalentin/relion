@@ -38,7 +38,9 @@
 
 #include <atomic>
 #include <cstdlib>
+#include <exception>
 #include <mutex>
+#include <system_error>
 #include <thread>
 #include <omp.h>
 
@@ -467,33 +469,74 @@ void MotionEstimator::process(
 		// Launch each concurrent micrograph worker as its own std::thread so
 		// its inner OpenMP regions execute at level 1 with a persistent
 		// thread pool (avoiding libgomp nested level-2 pthread_create churn).
+		// An exception escaping a std::thread calls std::terminate (the rank
+		// aborts without RELION's report or MPI_Abort): capture the first one,
+		// stop handing out micrographs, join, and rethrow on this thread.
+		std::exception_ptr workerError;
+		std::mutex errorMutex;
+		auto recordError = [&](std::exception_ptr e)
+		{
+			{
+				std::lock_guard<std::mutex> lock(errorMutex);
+				if (!workerError) workerError = e;
+			}
+			next_g.store(g_end + 1);
+		};
+
 		std::vector<std::thread> workers;
 		workers.reserve(activeWorkers);
 		for (int w = 0; w < activeWorkers; w++)
 		{
-			workers.emplace_back([&]()
+			try
 			{
-				MicrographHandler localHandler = *micrographHandler;
-				std::vector<ParFourierTransformer> fts(workerThreads);
-				std::vector<Image<RFLOAT>> tables(workerThreads), weights0(workerThreads), weights1(workerThreads);
-				if (do_update_FCC)
+				workers.emplace_back([&]()
 				{
-					for (int i = 0; i < workerThreads; i++)
+					try
 					{
-						FscHelper::initFscTable(sh_ref, fc, tables[i], weights0[i], weights1[i]);
-					}
-				}
-				FileName prevdir = "";
+						MicrographHandler localHandler = *micrographHandler;
+						std::vector<ParFourierTransformer> fts(workerThreads);
+						std::vector<Image<RFLOAT>> tables(workerThreads), weights0(workerThreads), weights1(workerThreads);
+						if (do_update_FCC)
+						{
+							for (int i = 0; i < workerThreads; i++)
+							{
+								FscHelper::initFscTable(sh_ref, fc, tables[i], weights0[i], weights1[i]);
+							}
+						}
+						FileName prevdir = "";
 
-				while (true)
-				{
-					long g = next_g.fetch_add(1);
-					if (g > g_end) break;
-					processOne(g, localHandler, fts, tables, weights0, weights1, prevdir);
-				}
-			});
+						while (true)
+						{
+							long g = next_g.fetch_add(1);
+							if (g > g_end) break;
+							processOne(g, localHandler, fts, tables, weights0, weights1, prevdir);
+						}
+					}
+					catch (const RelionError&)
+					{
+						recordError(std::current_exception());
+					}
+					catch (const std::exception& e)
+					{
+						recordError(std::make_exception_ptr(RelionError(
+							std::string("POL-M05 micrograph worker failed: ") + e.what(), __FILE__, __LINE__)));
+					}
+					catch (...)
+					{
+						recordError(std::make_exception_ptr(RelionError(
+							"POL-M05 micrograph worker failed with an unknown exception", __FILE__, __LINE__)));
+					}
+				});
+			}
+			catch (const std::system_error& e)
+			{
+				recordError(std::make_exception_ptr(RelionError(
+					std::string("POL-M05: unable to start micrograph worker: ") + e.what(), __FILE__, __LINE__)));
+				break;
+			}
 		}
 		for (auto& t : workers) t.join();
+		if (workerError) std::rethrow_exception(workerError);
 	}
 
 	if (!debug && verb > 0)

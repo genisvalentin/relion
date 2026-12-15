@@ -413,7 +413,37 @@ void MotionEstimator::prepMicrograph(
 				mdt, s[ogmg], angpix[ogmg], fts,
 				positions, myInitialTracks, unregGlob, myGlobComp, 0, 0, -1); // throws exceptions*/
 	
-	movie = micrographHandler->loadMovie(mdt, s[ogmg], angpix[ogmg], fts);
+	if (micrographHandler->saveMem)
+	{
+		// Keep Fourier observations for whitening and the post-fit FCC, but
+		// never retain all corrected full-resolution movie frames at once.
+		// The single-frame loader also permits particle-parallel extraction
+		// and strip-parallel TIFF decoding on this path.
+		if (verb > 0) std::cout << " + POL-M05: streaming fitting frames" << std::endl;
+		movie.resize(pc);
+		for (int p = 0; p < pc; p++) movie[p].resize(fc);
+		for (int f = 0; f < fc; f++)
+		{
+			std::vector<std::vector<Image<Complex>>> frame =
+				micrographHandler->loadMovie(mdt, s[ogmg], angpix[ogmg], fts,
+					NULL, NULL, -1, micrographHandler->firstFrame + f);
+			for (int p = 0; p < pc; p++) movie[p][f] = frame[p][0];
+		}
+
+		// The multi-frame loader normally performs this normalization after
+		// extraction. Keep the same per-particle frame order and scaling.
+		#pragma omp parallel for num_threads(nr_omp_threads)
+		for (int p = 0; p < pc; p++)
+		{
+			RFLOAT scale2 = StackHelper::computePower(movie[p], false);
+			for (int f = 0; f < fc; f++)
+				RawImage<Complex>(movie[p][f]) /= s[ogmg] * sqrt(scale2 / fc);
+		}
+	}
+	else
+	{
+		movie = micrographHandler->loadMovie(mdt, s[ogmg], angpix[ogmg], fts);
+	}
 	micrographHandler->loadInitialTracks(mdt, angpix[ogmg], positions, myInitialTracks, unregGlob, myGlobComp);
 
 	/*const MetaDataTable &mdt, double angpix,

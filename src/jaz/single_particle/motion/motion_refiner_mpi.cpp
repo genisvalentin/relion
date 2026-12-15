@@ -28,6 +28,18 @@ void MotionRefinerMpi::read(int argc, char **argv)
 	
 	// First read in non-parallelisation-dependent variables
 	MotionRefiner::read(argc, argv);
+
+	{
+		MPI_Comm shm_comm = MPI_COMM_NULL;
+		int local_ranks = 1;
+		if (MPI_Comm_split_type(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL, &shm_comm) == MPI_SUCCESS
+			&& shm_comm != MPI_COMM_NULL)
+		{
+			MPI_Comm_size(shm_comm, &local_ranks);
+			MPI_Comm_free(&shm_comm);
+		}
+		motionEstimator.setLocalMpiRanks(local_ranks);
+	}
 	
 	// Don't put any output to screen for mpi followers!
 	verb = (node->isLeader()) ? verb : 0;

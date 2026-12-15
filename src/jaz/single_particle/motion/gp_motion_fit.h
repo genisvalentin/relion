@@ -24,6 +24,7 @@
 #include <src/image.h>
 #include <src/jaz/optimization/optimization.h>
 #include <src/jaz/gravis/t2Vector.h>
+#include <atomic>
 #include <vector>
 
 class GpMotionFit : public DifferentiableOptimization
@@ -37,7 +38,13 @@ class GpMotionFit : public DifferentiableOptimization
                 int maxDims,
                 const std::vector<gravis::d2Vector>& positions,
                 const std::vector<gravis::d2Vector>& perFrameOffsets,
-                int threads, bool expKer);
+                int threads, bool expKer,
+                const std::vector<std::vector<gravis::t2Vector<int>>>* cropOrigins = NULL);
+
+        bool hadCropOutOfBounds() const
+        {
+            return cropOutOfBounds.load(std::memory_order_relaxed);
+        }
 
         double f(const std::vector<double>& x) const;
         double f(const std::vector<double>& x, void* tempStorage) const;
@@ -77,6 +84,11 @@ class GpMotionFit : public DifferentiableOptimization
         const std::vector<std::vector<Image<double>>>& correlation;
         const std::vector<gravis::d2Vector>& positions;
         const std::vector<gravis::d2Vector>& perFrameOffsets;
+        const std::vector<std::vector<gravis::t2Vector<int>>>* cropOrigins;
+        mutable std::atomic<bool> cropOutOfBounds;
+
+        double evalCorrelation(int p, int f, double x, double y) const;
+        gravis::d2Vector evalCorrelationGrad(int p, int f, double x, double y) const;
 };
 
 #endif

@@ -100,6 +100,7 @@ class MotionEstimator
 		
 		int getVerbosity();
 		void setVerbosity(int v);
+		void setLocalMpiRanks(int n) { local_mpi_ranks = (n > 0) ? n : 1; }
 
 
     protected:
@@ -107,7 +108,7 @@ class MotionEstimator
             bool paramsRead, ready;
 
             // read from cmd line
-            int maxEDs, maxIters, globOffMax, group;
+            int maxEDs, maxIters, globOffMax, group, mg_workers, cc_crop_radius, local_mpi_ranks;
 
             bool unregGlob, globOff, cutoffOut,
                 diag, expKer, global_init, debugOpt,
@@ -143,7 +144,34 @@ class MotionEstimator
             const MetaDataTable& mdt,
             std::vector<Image<RFLOAT>>& tables,
             std::vector<Image<RFLOAT>>& weights0,
-            std::vector<Image<RFLOAT>>& weights1);
+            std::vector<Image<RFLOAT>>& weights1,
+            int nthreads = -1);
+
+        void prepMicrographInternal(
+            const MetaDataTable& mdt, std::vector<ParFourierTransformer>& fts,
+            const std::vector<Image<RFLOAT>>& dmgWeight,
+            int ogmg,
+            MicrographHandler& mh,
+            int nthreads,
+            int cropRadius,
+            std::vector<std::vector<Image<Complex>>>& movie,
+            std::vector<std::vector<Image<RFLOAT>>>& movieCC,
+            std::vector<gravis::d2Vector>& positions,
+            std::vector<std::vector<gravis::d2Vector>>& initialTracks,
+            std::vector<gravis::d2Vector>& globComp,
+            std::vector<std::vector<gravis::t2Vector<int>>>& cropOrigins,
+            bool& usedCrop,
+            std::vector<double>& sigma2Out);
+
+        std::vector<std::vector<gravis::d2Vector>> optimizeInternal(
+            const std::vector<std::vector<Image<double>>>& movieCC,
+            const std::vector<std::vector<gravis::d2Vector>>& inTracks,
+            double sig_vel_px, double sig_acc_px, double sig_div_px,
+            const std::vector<gravis::d2Vector>& positions,
+            const std::vector<gravis::d2Vector>& globComp,
+            int nthreads,
+            const std::vector<std::vector<gravis::t2Vector<int>>>* cropOrigins,
+            bool* outOfBounds) const;
 		
 		void writeFCC(
 			const std::vector<Image<RFLOAT>>& fccData,

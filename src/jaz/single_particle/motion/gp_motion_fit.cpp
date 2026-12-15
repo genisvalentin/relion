@@ -34,7 +34,8 @@ GpMotionFit::GpMotionFit(
 		int maxDims,
 		const std::vector<d2Vector>& positions,
 		const std::vector<d2Vector>& perFrameOffsets,
-		int threads, bool expKer)
+		int threads, bool expKer,
+		const std::vector<std::vector<gravis::t2Vector<int>>>* cropOrigins)
 	:
 	  expKer(expKer),
 	  pc(correlation.size()),
@@ -46,7 +47,9 @@ GpMotionFit::GpMotionFit(
 	  sig_acc_px(sig_acc_px),
 	  correlation(correlation),
 	  positions(positions),
-	  perFrameOffsets(perFrameOffsets)
+	  perFrameOffsets(perFrameOffsets),
+	  cropOrigins(cropOrigins),
+	  cropOutOfBounds(false)
 {
 	Matrix2D<double> A(pc,pc);
 
@@ -86,6 +89,54 @@ GpMotionFit::GpMotionFit(
 }
 
 
+double GpMotionFit::evalCorrelation(int p, int f, double x, double y) const
+{
+	if (cropOrigins == NULL)
+	{
+		return Interpolation::cubicXY(correlation[p][f], x, y, 0, 0, true);
+	}
+
+	const int ox = (*cropOrigins)[p][f].x;
+	const int oy = (*cropOrigins)[p][f].y;
+	const double lx = x - ox;
+	const double ly = y - oy;
+	const int lxi = (int)std::floor(lx);
+	const int lyi = (int)std::floor(ly);
+	const int w = correlation[p][f].data.xdim;
+	const int h = correlation[p][f].data.ydim;
+
+	if (lxi - 1 < 0 || lxi + 2 >= w || lyi - 1 < 0 || lyi + 2 >= h)
+	{
+		cropOutOfBounds.store(true, std::memory_order_relaxed);
+	}
+
+	return Interpolation::cubicXY(correlation[p][f], lx, ly, 0, 0, false);
+}
+
+d2Vector GpMotionFit::evalCorrelationGrad(int p, int f, double x, double y) const
+{
+	if (cropOrigins == NULL)
+	{
+		return Interpolation::cubicXYgrad(correlation[p][f], x, y, 0, 0, true);
+	}
+
+	const int ox = (*cropOrigins)[p][f].x;
+	const int oy = (*cropOrigins)[p][f].y;
+	const double lx = x - ox;
+	const double ly = y - oy;
+	const int lxi = (int)std::floor(lx);
+	const int lyi = (int)std::floor(ly);
+	const int w = correlation[p][f].data.xdim;
+	const int h = correlation[p][f].data.ydim;
+
+	if (lxi - 1 < 0 || lxi + 2 >= w || lyi - 1 < 0 || lyi + 2 >= h)
+	{
+		cropOutOfBounds.store(true, std::memory_order_relaxed);
+	}
+
+	return Interpolation::cubicXYgrad(correlation[p][f], lx, ly, 0, 0, false);
+}
+
 double GpMotionFit::f(const std::vector<double> &x) const
 {
 	std::vector<std::vector<d2Vector>> pos(pc, std::vector<d2Vector>(fc));
@@ -102,11 +153,10 @@ double GpMotionFit::f(const std::vector<double> &x) const
 
 		for (int f = 0; f < fc; f++)
 		{
-			e_t[pad*t] -= Interpolation::cubicXY(
-						correlation[p][f],
+			e_t[pad*t] -= evalCorrelation(
+						p, f,
 						cc_pad * (pos[p][f].x + perFrameOffsets[f].x),
-						cc_pad * (pos[p][f].y + perFrameOffsets[f].y),
-						0, 0, true);
+						cc_pad * (pos[p][f].y + perFrameOffsets[f].y));
 		}
 	}
 
@@ -176,10 +226,10 @@ double GpMotionFit::f(const std::vector<double> &x, void* tempStorage) const
 
 		for (int f = 0; f < fc; f++)
 		{
-			const double epf = Interpolation::cubicXY(correlation[p][f],
+			const double epf = evalCorrelation(
+													  p, f,
 													  cc_pad * (ts->pos[p][f].x + perFrameOffsets[f].x),
-													  cc_pad * (ts->pos[p][f].y + perFrameOffsets[f].y),
-													  0, 0, true);
+													  cc_pad * (ts->pos[p][f].y + perFrameOffsets[f].y));
 			
 			ts->e_t[ts->pad*t] -= epf;
 		}
@@ -245,11 +295,10 @@ void GpMotionFit::grad(const std::vector<double> &x,
 	{
 		for (int f = 0; f < fc; f++)
 		{
-			d2Vector vr = Interpolation::cubicXYgrad(
-						correlation[p][f],
+			d2Vector vr = evalCorrelationGrad(
+						p, f,
 						cc_pad * (pos[p][f].x + perFrameOffsets[f].x),
-						cc_pad * (pos[p][f].y + perFrameOffsets[f].y),
-						0, 0, true);
+						cc_pad * (pos[p][f].y + perFrameOffsets[f].y));
 
 			ccg_pf[p][f] = d2Vector(vr.x, vr.y);
 		}
@@ -351,11 +400,10 @@ void GpMotionFit::grad(const std::vector<double> &x,
 	{
 		for (int f = 0; f < fc; f++)
 		{
-			d2Vector vr = Interpolation::cubicXYgrad(
-						correlation[p][f],
+			d2Vector vr = evalCorrelationGrad(
+						p, f,
 						cc_pad * (ts->pos[p][f].x + perFrameOffsets[f].x),
-						cc_pad * (ts->pos[p][f].y + perFrameOffsets[f].y),
-						0, 0, true);
+						cc_pad * (ts->pos[p][f].y + perFrameOffsets[f].y));
 
 			ts->ccg_pf[p][f] = d2Vector(vr.x, vr.y);
 		}

@@ -36,11 +36,16 @@
 #include <src/jaz/optimization/lbfgs.h>
 #include <src/jaz/util/zio.h>
 
+#include <atomic>
+#include <cstdlib>
+#include <mutex>
+#include <omp.h>
 
 using namespace gravis;
 
 MotionEstimator::MotionEstimator()
-	:   paramsRead(false), ready(false)
+	:   paramsRead(false), ready(false),
+	    mg_workers(0), cc_crop_radius(64), local_mpi_ranks(1)
 {
 }
 
@@ -83,6 +88,8 @@ void MotionEstimator::read(IOParser& parser, int argc, char *argv[])
 	maxEDs = textToInteger(parser.getOption("--max_ed", "Maximum number of eigendeformations", "-1"));
 
 	cutoffOut = parser.checkOption("--out_cut", "Do not consider frequencies beyond the 0.143-FSC threshold for alignment");
+	mg_workers = textToInteger(parser.getOption("--mg_workers", "Concurrent micrograph worker pools per rank (0 = auto, 1 = off)", "0"));
+	cc_crop_radius = textToInteger(parser.getOption("--cc_crop_radius", "Half-width [px] of cropped correlation maps around initial tracks (0 = full)", "64"));
 
 	paramsRead = true;
 }
@@ -196,46 +203,73 @@ void MotionEstimator::process(
 
 	int barstep = 1;
 	int my_nr_micrographs = g_end - g_start + 1;
+	if (my_nr_micrographs <= 0) return;
+
+	int reqWorkers = mg_workers;
+	if (const char* envW = std::getenv("RELION_POL_MG_WORKERS"))
+	{
+		if (envW[0] != '\0') reqWorkers = std::atoi(envW);
+	}
+	if (reqWorkers <= 0)
+	{
+		if (local_mpi_ranks <= 1 && nr_omp_threads >= 8)
+		{
+			reqWorkers = (nr_omp_threads >= 20) ? 4 : 2;
+		}
+		else
+		{
+			reqWorkers = 1;
+		}
+	}
+	int activeWorkers = reqWorkers;
+	if (activeWorkers > my_nr_micrographs) activeWorkers = my_nr_micrographs;
+	if (activeWorkers > nr_omp_threads) activeWorkers = nr_omp_threads;
+	if (activeWorkers < 1) activeWorkers = 1;
+	const int workerThreads = std::max(1, nr_omp_threads / activeWorkers);
+
+	int reqCropRadius = cc_crop_radius;
+	if (const char* envC = std::getenv("RELION_POL_CC_CROP_RADIUS"))
+	{
+		if (envC[0] != '\0') reqCropRadius = std::atoi(envC);
+	}
+	if (reqCropRadius < 0) reqCropRadius = 0;
 
 	if (verb > 0)
 	{
 		std::cout << " + Performing loop over micrographs ... " << std::endl;
+		std::cout << " + POL-M05: mg_workers=" << activeWorkers
+		          << " (" << workerThreads << " threads/worker), cc_crop_radius=" << reqCropRadius
+		          << std::endl;
+		if (micrographHandler->saveMem)
+		{
+			std::cout << " + POL-M05: streaming fitting frames" << std::endl;
+		}
 		if (!debug) init_progress_bar(my_nr_micrographs);
 	}
 
-	std::vector<ParFourierTransformer> fts(nr_omp_threads);
+	std::atomic<long> next_g(g_start);
+	std::atomic<long> nr_done(0);
+	std::atomic<int> pctot(0);
+	std::mutex io_mutex;
 
-	std::vector<Image<RFLOAT>>
-			tables(nr_omp_threads),
-			weights0(nr_omp_threads),
-			weights1(nr_omp_threads);
-
-	if (do_update_FCC)
+	auto processOne = [&](long g,
+	                      MicrographHandler& localHandler,
+	                      std::vector<ParFourierTransformer>& fts,
+	                      std::vector<Image<RFLOAT>>& tables,
+	                      std::vector<Image<RFLOAT>>& weights0,
+	                      std::vector<Image<RFLOAT>>& weights1,
+	                      FileName& prevdir)
 	{
-		for (int i = 0; i < nr_omp_threads; i++)
-		{
-			FscHelper::initFscTable(sh_ref, fc, tables[i], weights0[i], weights1[i]);
-		}
-	}
-
-	int pctot = 0;
-
-	long nr_done = 0;
-	FileName prevdir = "";
-
-	for (long g = g_start; g <= g_end; g++)
-	{
-
-		// Abort through the pipeline_control system, TODO: check how this goes with MPI....
+		// Abort through the pipeline_control system
 		if (pipeline_control_check_abort_job())
 			exit(RELION_EXIT_ABORTED);
 
-
 		const int pc = mdts[g].numberOfObjects();
-		if (pc == 0) continue;
+		if (pc == 0) return;
 
 		if (debug)
 		{
+			std::lock_guard<std::mutex> lock(io_mutex);
 			std::cout << g << "/" << g_end << " (" << pc << " particles)" << std::endl;
 		}
 
@@ -245,14 +279,15 @@ void MotionEstimator::process(
 
 		if (!obsModel->allPixelAndBoxSizesIdentical(mdts[g]))
 		{
+			std::lock_guard<std::mutex> lock(io_mutex);
 			std::cerr << "WARNING: varying pixel or box sizes detected in "
 					  << MotionRefiner::getOutputFileNameRoot(outPath, mdts[g])
 					  << " - skipping micrograph." << std::endl;
 
-			continue;
+			return;
 		}
 
-		if (!all_groups && !obsModel->containsGroup(mdts[g], group)) continue;
+		if (!all_groups && !obsModel->containsGroup(mdts[g], group)) return;
 
 		// Make sure output directory exists
 		FileName newdir = MotionRefiner::getOutputFileNameRoot(outPath, mdts[g]);
@@ -263,12 +298,15 @@ void MotionEstimator::process(
 			std::string mgName;
 			mdts[g].getValue(EMDL_MICROGRAPH_NAME, mgName, 0);
 
+			std::lock_guard<std::mutex> lock(io_mutex);
 			std::cout << "    movie = " << mgName << std::endl;
 		}
 
 		if (newdir != prevdir)
 		{
+			std::lock_guard<std::mutex> lock(io_mutex);
 			ZIO::makeDir(newdir);
+			prevdir = newdir;
 		}
 
 		std::vector<std::vector<Image<Complex>>> movie;
@@ -276,41 +314,32 @@ void MotionEstimator::process(
 		std::vector<d2Vector> positions(pc);
 		std::vector<std::vector<d2Vector>> initialTracks(pc, std::vector<d2Vector>(fc));
 		std::vector<d2Vector> globComp(fc);
-
-		/* The following try/catch block is important! - Do not remove!
-		   Even though we have either:
-		   - removed all movies with an insufficient number of frames or
-		   - determined the max. number available in all movies,
-		   this does not guarantee that the movies are actually:
-		   - available (we have only read the meta-stars) and
-		   - uncorrupted (the files could be damaged)
-
-		   Due to MPI, finding the bad micrograph after a job has crashed
-		   can be very time-consuming, since there is no obvious last
-		   file on which the estimation has succeeded.
-
-		   -- JZ, April 4th 2018 AD
-		*/
+		std::vector<std::vector<t2Vector<int>>> cropOrigins;
+		bool usedCrop = false;
+		std::vector<double> sigma2;
 
 		try
 		{
-			prepMicrograph(
+			prepMicrographInternal(
 				mdts[g], fts, damageWeights[ogmg], ogmg,
-				movie, movieCC, positions, initialTracks, globComp);
+				localHandler, workerThreads, reqCropRadius,
+				movie, movieCC, positions, initialTracks, globComp,
+				cropOrigins, usedCrop, sigma2);
 		}
 		catch (RelionError e)
 		{
 			std::string mgName;
 			mdts[g].getValue(EMDL_MICROGRAPH_NAME, mgName, 0);
 
+			std::lock_guard<std::mutex> lock(io_mutex);
 			std::cerr << " - Warning: unable to load raw movie frames for " << mgName << ". "
 			          << " Possible reasons include lack of the metadata STAR file, "
 			          << "the gain reference and/or the movie." << std::endl;
 
-			continue;
+			return;
 		}
 
-		pctot += pc;
+		pctot.fetch_add(pc, std::memory_order_relaxed);
 
 		const double sig_vel_px = normalizeSigVel(sig_vel, angpix[ogmg]);
 		const double sig_acc_px = normalizeSigAcc(sig_acc, angpix[ogmg]);
@@ -320,15 +349,53 @@ void MotionEstimator::process(
 
 		if (pc > 1)
 		{
-			tracks = optimize(
+			bool oob = false;
+			tracks = optimizeInternal(
 				movieCC, initialTracks,
 				sig_vel_px, sig_acc_px, sig_div_px,
-				positions, globComp);
+				positions, globComp, workerThreads,
+				usedCrop ? &cropOrigins : NULL, &oob);
+
+			if (usedCrop && oob)
+			{
+				if (verb > 0)
+				{
+					std::lock_guard<std::mutex> lock(io_mutex);
+					std::cerr << " - POL-M05: cropped CC hit boundary on micrograph " << g
+					          << "; retrying with full CC map." << std::endl;
+				}
+				movieCC.clear();
+				movieCC.shrink_to_fit();
+				std::vector<Image<Complex>> preds = reference->predictAll(
+					mdts[g], *obsModel, ReferenceMap::Own, workerThreads);
+				if (!no_whitening)
+				{
+					#pragma omp parallel for num_threads(workerThreads)
+					for (int p = 0; p < pc; p++)
+					{
+						MotionHelper::noiseNormalize(preds[p], sigma2, preds[p]);
+					}
+				}
+				movieCC = MotionHelper::movieCC(movie, preds, damageWeights[ogmg], cc_pad, workerThreads);
+				preds.clear();
+				preds.shrink_to_fit();
+				tracks = optimizeInternal(
+					movieCC, initialTracks,
+					sig_vel_px, sig_acc_px, sig_div_px,
+					positions, globComp, workerThreads,
+					NULL, NULL);
+			}
 		}
 		else
 		{
 			tracks = initialTracks;
 		}
+
+		// B1: release movieCC immediately after optimization, before FCC accumulation.
+		movieCC.clear();
+		movieCC.shrink_to_fit();
+		cropOrigins.clear();
+		cropOrigins.shrink_to_fit();
 
 		std::string fn_root = MotionRefiner::getOutputFileNameRoot(outPath, mdts[g]);
 
@@ -348,31 +415,80 @@ void MotionEstimator::process(
 
 		if (hasNaNs)
 		{
+			std::lock_guard<std::mutex> lock(io_mutex);
 			std::cerr << "NaNs detected in " << fn_root
 			          << "! Please inspect this movie." << std::endl;
 		}
 
 		if (do_update_FCC)
 		{
-			updateFCC(movie, tracks, mdts[g], tables, weights0, weights1);	
+			updateFCC(movie, tracks, mdts[g], tables, weights0, weights1, workerThreads);
 			writeFCC(tables, weights0, weights1, fn_root);
-	
-			for (int i = 0; i < nr_omp_threads; i++)
+
+			for (int i = 0; i < workerThreads; i++)
 			{
 				tables[i].data.initZeros();
 				weights0[i].data.initZeros();
 				weights1[i].data.initZeros();
 			}
 		}
-		
+
 		writeTracks(tracks, angpix[ogmg], positions, fn_root, 30.0);
 
-		nr_done++;
+		long doneNow = nr_done.fetch_add(1) + 1;
 
-		if (!debug && verb > 0 && nr_done % barstep == 0)
+		if (!debug && verb > 0 && doneNow % barstep == 0)
 		{
-			progress_bar(nr_done);
+			std::lock_guard<std::mutex> lock(io_mutex);
+			progress_bar(doneNow);
 		}
+	};
+
+	if (activeWorkers == 1)
+	{
+		std::vector<ParFourierTransformer> fts(workerThreads);
+		std::vector<Image<RFLOAT>> tables(workerThreads), weights0(workerThreads), weights1(workerThreads);
+		if (do_update_FCC)
+		{
+			for (int i = 0; i < workerThreads; i++)
+			{
+				FscHelper::initFscTable(sh_ref, fc, tables[i], weights0[i], weights1[i]);
+			}
+		}
+		FileName prevdir = "";
+		for (long g = g_start; g <= g_end; g++)
+		{
+			processOne(g, *micrographHandler, fts, tables, weights0, weights1, prevdir);
+		}
+	}
+	else
+	{
+		const int prevMaxLevels = omp_get_max_active_levels();
+		omp_set_max_active_levels(2);
+
+		#pragma omp parallel num_threads(activeWorkers)
+		{
+			MicrographHandler localHandler = *micrographHandler;
+			std::vector<ParFourierTransformer> fts(workerThreads);
+			std::vector<Image<RFLOAT>> tables(workerThreads), weights0(workerThreads), weights1(workerThreads);
+			if (do_update_FCC)
+			{
+				for (int i = 0; i < workerThreads; i++)
+				{
+					FscHelper::initFscTable(sh_ref, fc, tables[i], weights0[i], weights1[i]);
+				}
+			}
+			FileName prevdir = "";
+
+			while (true)
+			{
+				long g = next_g.fetch_add(1);
+				if (g > g_end) break;
+				processOne(g, localHandler, fts, tables, weights0, weights1, prevdir);
+			}
+		}
+
+		omp_set_max_active_levels(prevMaxLevels);
 	}
 
 	if (!debug && verb > 0)
@@ -392,7 +508,36 @@ void MotionEstimator::prepMicrograph(
 		std::vector<std::vector<d2Vector>>& initialTracks,
 		std::vector<d2Vector>& globComp)
 {
+	std::vector<std::vector<t2Vector<int>>> unusedOrigins;
+	bool unusedCrop = false;
+	std::vector<double> unusedSigma2;
+	prepMicrographInternal(
+		mdt, fts, dmgWeight, ogmg,
+		*micrographHandler, nr_omp_threads, 0,
+		movie, movieCC, positions, initialTracks, globComp,
+		unusedOrigins, unusedCrop, unusedSigma2);
+}
+
+void MotionEstimator::prepMicrographInternal(
+		const MetaDataTable &mdt, std::vector<ParFourierTransformer>& fts,
+		const std::vector<Image<RFLOAT>>& dmgWeight,
+		int ogmg,
+		MicrographHandler& mh,
+		int nthreads,
+		int cropRadius,
+		std::vector<std::vector<Image<Complex>>>& movie,
+		std::vector<std::vector<Image<RFLOAT>>>& movieCC,
+		std::vector<d2Vector>& positions,
+		std::vector<std::vector<d2Vector>>& initialTracks,
+		std::vector<d2Vector>& globComp,
+		std::vector<std::vector<t2Vector<int>>>& cropOrigins,
+		bool& usedCrop,
+		std::vector<double>& sigma2Out)
+{
 	const int pc = mdt.numberOfObjects();
+	usedCrop = false;
+	cropOrigins.clear();
+	sigma2Out.clear();
 
 	std::vector<std::vector<d2Vector>> myInitialTracks;
 	std::vector<d2Vector> myGlobComp;
@@ -402,37 +547,26 @@ void MotionEstimator::prepMicrograph(
 		mdt.getValue(EMDL_IMAGE_COORD_X, positions[p].x, p);
 		mdt.getValue(EMDL_IMAGE_COORD_Y, positions[p].y, p);
 	}
-	
-	// @TODO: never load the whole movie.
-	// Instead, load it frame-by-frame two or three times:
-	// 1. measure power spectra (can be avoided by reading SIGMA^2 from run_model.star)
-	// 2. compute cropped CCs
-	// 3. update FCCs after alignment
 
-	/*movie = micrographHandler->loadMovieAndTracks(
-				mdt, s[ogmg], angpix[ogmg], fts,
-				positions, myInitialTracks, unregGlob, myGlobComp, 0, 0, -1); // throws exceptions*/
-	
-	if (micrographHandler->saveMem)
+	if (mh.saveMem)
 	{
 		// Keep Fourier observations for whitening and the post-fit FCC, but
 		// never retain all corrected full-resolution movie frames at once.
 		// The single-frame loader also permits particle-parallel extraction
 		// and strip-parallel TIFF decoding on this path.
-		if (verb > 0) std::cout << " + POL-M05: streaming fitting frames" << std::endl;
 		movie.resize(pc);
 		for (int p = 0; p < pc; p++) movie[p].resize(fc);
 		for (int f = 0; f < fc; f++)
 		{
 			std::vector<std::vector<Image<Complex>>> frame =
-				micrographHandler->loadMovie(mdt, s[ogmg], angpix[ogmg], fts,
-					NULL, NULL, -1, micrographHandler->firstFrame + f);
+				mh.loadMovie(mdt, s[ogmg], angpix[ogmg], fts,
+					NULL, NULL, -1, mh.firstFrame + f);
 			for (int p = 0; p < pc; p++) movie[p][f] = frame[p][0];
 		}
 
 		// The multi-frame loader normally performs this normalization after
 		// extraction. Keep the same per-particle frame order and scaling.
-		#pragma omp parallel for num_threads(nr_omp_threads)
+		#pragma omp parallel for num_threads(nthreads)
 		for (int p = 0; p < pc; p++)
 		{
 			RFLOAT scale2 = StackHelper::computePower(movie[p], false);
@@ -442,37 +576,48 @@ void MotionEstimator::prepMicrograph(
 	}
 	else
 	{
-		movie = micrographHandler->loadMovie(mdt, s[ogmg], angpix[ogmg], fts);
+		movie = mh.loadMovie(mdt, s[ogmg], angpix[ogmg], fts);
 	}
-	micrographHandler->loadInitialTracks(mdt, angpix[ogmg], positions, myInitialTracks, unregGlob, myGlobComp);
+	mh.loadInitialTracks(mdt, angpix[ogmg], positions, myInitialTracks, unregGlob, myGlobComp);
 
-	/*const MetaDataTable &mdt, double angpix,
-				const std::vector<d2Vector>& pos,
-				std::vector<std::vector<d2Vector>>& tracks_out,
-				bool unregGlob, 
-				std::vector<d2Vector>& globalComponent_out*/
-			
 	std::vector<Image<Complex>> preds = reference->predictAll(
-				mdt, *obsModel, ReferenceMap::Own, nr_omp_threads);
+				mdt, *obsModel, ReferenceMap::Own, nthreads);
 
 	if (!no_whitening)
 	{
-		std::vector<double> sigma2 = StackHelper::powerSpectrum(movie);
+		sigma2Out = StackHelper::powerSpectrum(movie);
 
-		#pragma omp parallel for num_threads(nr_omp_threads)
+		#pragma omp parallel for num_threads(nthreads)
 		for (int p = 0; p < pc; p++)
 		{
-			MotionHelper::noiseNormalize(preds[p], sigma2, preds[p]);
+			MotionHelper::noiseNormalize(preds[p], sigma2Out, preds[p]);
 
 			for (int f = 0; f < fc; f++)
 			{
-
-				MotionHelper::noiseNormalize(movie[p][f], sigma2, movie[p][f]);
+				MotionHelper::noiseNormalize(movie[p][f], sigma2Out, movie[p][f]);
 			}
 		}
 	}
 
-	movieCC = MotionHelper::movieCC(movie, preds, dmgWeight, cc_pad, nr_omp_threads);
+	const int s2 = (int)(cc_pad * s[ogmg]);
+	const bool canCrop = (cropRadius > 0)
+	                  && !global_init
+	                  && (myInitialTracks.size() == (size_t)pc)
+	                  && !globOff
+	                  && !diag
+	                  && (2 * cropRadius + 1 < s2);
+
+	if (canCrop)
+	{
+		movieCC = MotionHelper::movieCCCropped(
+			movie, preds, dmgWeight, cc_pad, nthreads,
+			myInitialTracks, myGlobComp, cropRadius, cropOrigins);
+		usedCrop = true;
+	}
+	else
+	{
+		movieCC = MotionHelper::movieCC(movie, preds, dmgWeight, cc_pad, nthreads);
+	}
 
 	if (global_init || myInitialTracks.size() == 0)
 	{
@@ -490,7 +635,7 @@ void MotionEstimator::prepMicrograph(
 
 			globOffsets = MotionHelper::getGlobalOffsets(
 						movieCC, initialTracks, cc_pad, 0.25 * s[ogmg],
-						globOffMax, globOffMax, nr_omp_threads);
+						globOffMax, globOffMax, nthreads);
 		}
 
 		if (diag)
@@ -527,7 +672,7 @@ void MotionEstimator::prepMicrograph(
 		std::vector<gravis::d2Vector> globOffsets;
 
 		globOffsets = MotionHelper::getGlobalOffsets(
-					movieCC, myInitialTracks, cc_pad, 0.25*s[ogmg], globOffMax, globOffMax, nr_omp_threads);
+					movieCC, myInitialTracks, cc_pad, 0.25*s[ogmg], globOffMax, globOffMax, nthreads);
 
 		for (int p = 0; p < pc; p++)
 		{
@@ -559,6 +704,23 @@ std::vector<std::vector<d2Vector>> MotionEstimator::optimize(
 		const std::vector<gravis::d2Vector>& positions,
 		const std::vector<gravis::d2Vector>& globComp) const
 {
+	return optimizeInternal(
+		movieCC, inTracks,
+		sig_vel_px, sig_acc_px, sig_div_px,
+		positions, globComp, nr_omp_threads, NULL, NULL);
+}
+
+std::vector<std::vector<d2Vector>> MotionEstimator::optimizeInternal(
+		const std::vector<std::vector<Image<double>>>& movieCC,
+		const std::vector<std::vector<gravis::d2Vector>>& inTracks,
+		double sig_vel_px, double sig_acc_px, double sig_div_px,
+		const std::vector<gravis::d2Vector>& positions,
+		const std::vector<gravis::d2Vector>& globComp,
+		int nthreads,
+		const std::vector<std::vector<gravis::t2Vector<int>>>* cropOrigins,
+		bool* outOfBounds) const
+{
+	if (outOfBounds) *outOfBounds = false;
 	if (maxIters == 0) return inTracks;
 
 	const double eps = 1e-20;
@@ -580,7 +742,7 @@ std::vector<std::vector<d2Vector>> MotionEstimator::optimize(
 	const int fc = inTracks[0].size();
 
 	GpMotionFit gpmf(movieCC, cc_pad, sig_vel_px, sig_div_px, sig_acc_px,
-					 maxEDs, positions, globComp, nr_omp_threads, expKer);
+					 maxEDs, positions, globComp, nthreads, expKer, cropOrigins);
 
 	std::vector<double> initialCoeffs;
 
@@ -588,6 +750,8 @@ std::vector<std::vector<d2Vector>> MotionEstimator::optimize(
 
 	std::vector<double> optCoeffs = LBFGS::optimize(
 				initialCoeffs, gpmf, debugOpt, maxIters, optEps);
+
+	if (outOfBounds) *outOfBounds = gpmf.hadCropOutOfBounds();
 
 	std::vector<std::vector<d2Vector>> out(pc, std::vector<d2Vector>(fc));
 	gpmf.paramsToPos(optCoeffs, out);
@@ -648,11 +812,13 @@ void MotionEstimator::updateFCC(
 		const MetaDataTable& mdt,
 		std::vector<Image<RFLOAT>>& tables,
 		std::vector<Image<RFLOAT>>& weights0,
-		std::vector<Image<RFLOAT>>& weights1)
+		std::vector<Image<RFLOAT>>& weights1,
+		int nthreads)
 {
 	const int pc = mdt.numberOfObjects();
+	const int nt = (nthreads > 0) ? nthreads : nr_omp_threads;
 
-	#pragma omp parallel for num_threads(nr_omp_threads)
+	#pragma omp parallel for num_threads(nt)
 	for (int p = 0; p < pc; p++)
 	{
 		int threadnum = omp_get_thread_num();

@@ -45,6 +45,16 @@ class MotionHelper
                 const std::vector<Image<RFLOAT>>& damageWeights,
                 double pad, int threads);
 
+        static std::vector<std::vector<Image<RFLOAT>>> movieCCCropped(
+                const std::vector<std::vector<Image<Complex>>>& movie,
+                const std::vector<Image<Complex>>& preds,
+                const std::vector<Image<RFLOAT>>& damageWeights,
+                double pad, int threads,
+                const std::vector<std::vector<gravis::d2Vector>>& centers,
+                const std::vector<gravis::d2Vector>& globComp,
+                int cropRadius,
+                std::vector<std::vector<gravis::t2Vector<int>>>& cropOriginsOut);
+
         // deprecated: use the one above!
         /*static std::vector<std::vector<Image<RFLOAT>>> movieCC(
                 Projector& projector0,

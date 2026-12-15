@@ -36,6 +36,11 @@ MicrographHandler::MicrographHandler()
 	  ready(false),
 	  last_gainFn(""),
 	  last_movieFn(""),
+	  cached_hasDefect(false),
+	  cached_isEER(false),
+	  cached_maskNeedsGain(false),
+	  cached_eerUpsampling(-1),
+	  cached_eerGrouping(-1),
 	  corrMicFn(""),
 	  eer_upsampling(-1),
 	  eer_grouping(-1)
@@ -368,27 +373,39 @@ std::vector<std::vector<Image<Complex>>> MicrographHandler::loadMovie(
 	const int nr_omp_threads = fts.size();
 
 	std::string metaFn = getMicrographMetadataFilename(mdt, true);
-	Micrograph micrograph = Micrograph(metaFn);
 
-	FileName movieFn = micrograph.getMovieFilename();
-	std::string gainFn = micrograph.getGainFilename();
-	MultidimArray<bool> defectMask;
-
-	const bool mgHasGain = (gainFn != "");
-	const bool hasDefect = (mgHasGain || micrograph.fnDefect != "" || micrograph.hotpixelX.size() != 0);
-	
-	if (hasDefect)
+	// Parse the movie STAR and build the defect mask once per movie, not once
+	// per frame. Same values as the v19 per-call path.
+	if (metaFn != cached_metaFn)
 	{
-		if (movieFn == last_movieFn)
+		Micrograph micrograph = Micrograph(metaFn);
+		cached_movieFn = micrograph.getMovieFilename();
+		cached_gainFn = micrograph.getGainFilename();
+		cached_hasDefect = cached_gainFn != "" || micrograph.fnDefect != "" ||
+		                   micrograph.hotpixelX.size() != 0;
+		cached_isEER = EERRenderer::isEER(cached_movieFn);
+		if (cached_isEER)
 		{
-			defectMask = lastDefectMask;
+			cached_eerUpsampling = micrograph.getEERUpsampling();
+			cached_eerGrouping = micrograph.getEERGrouping();
+		}
+		if (cached_hasDefect)
+		{
+			lastDefectMask.clear();
+			micrograph.fillDefectAndHotpixels(lastDefectMask);
 		}
 		else
 		{
-			micrograph.fillDefectAndHotpixels(defectMask);
-			lastDefectMask = defectMask;
+			lastDefectMask.clear();
 		}
+		cached_maskNeedsGain = cached_gainFn != "";
+		cached_metaFn = metaFn;
 	}
+
+	const FileName movieFn = cached_movieFn;
+	const std::string gainFn = cached_gainFn;
+	const bool mgHasGain = (gainFn != "");
+	const bool hasDefect = cached_hasDefect;
 	last_movieFn = movieFn;
 
 	if (debug)
@@ -397,12 +414,10 @@ std::vector<std::vector<Image<Complex>>> MicrographHandler::loadMovie(
 		std::cout << "-> meta: " << metaFn << "\n";
 		std::cout << "-> data: " << movieFn << "\n";
 		std::cout << "-> gain: " << gainFn << "\n";
-		std::cout << "-> mask: " << micrograph.fnDefect << "\n";
-		std::cout << "-> nhot: " << micrograph.hotpixelX.size() << "\n";
 		std::cout << "-> hasdefect: " << (hasDefect ? 1 : 0) << std::endl;
 	}
 
-	const bool isEER = EERRenderer::isEER(movieFn);
+	const bool isEER = cached_isEER;
 
 	if (mgHasGain)
 	{
@@ -413,7 +428,7 @@ std::vector<std::vector<Image<Complex>>> MicrographHandler::loadMovie(
 			if (isEER) // TODO: Takanori: Remove this once we updated RelionCor
 			{
 				if (eer_upsampling < 0)
-					eer_upsampling = micrograph.getEERUpsampling();
+					eer_upsampling = cached_eerUpsampling;
 				EERRenderer renderer;
 				renderer.read(movieFn, eer_upsampling);
 				renderer.loadEERGain(gainFn, lastGainRef());
@@ -424,16 +439,20 @@ std::vector<std::vector<Image<Complex>>> MicrographHandler::loadMovie(
 			}
 		}
 
-		// Mask pixels with zero gain
-		FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(defectMask)
-			if (DIRECT_MULTIDIM_ELEM(lastGainRef(), n) == 0)
-				DIRECT_MULTIDIM_ELEM(defectMask, n) = true;
+		// Mask pixels with zero gain (once per movie; the gain is fixed per movie)
+		if (cached_maskNeedsGain)
+		{
+			FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(lastDefectMask)
+				if (DIRECT_MULTIDIM_ELEM(lastGainRef(), n) == 0)
+					DIRECT_MULTIDIM_ELEM(lastDefectMask, n) = true;
+			cached_maskNeedsGain = false;
+		}
 	}
 	
 	BufferedImage<float> muGraph;
 	
 	RawImage<RFLOAT> gainRef_new(lastGainRef);
-	RawImage<bool> defectMask_new(defectMask);
+	RawImage<bool> defectMask_new(lastDefectMask);
 	
 	RawImage<RFLOAT>* gainRefToUse = mgHasGain? &gainRef_new : 0;
 	RawImage<bool>* defectMaskToUse = hasDefect? &defectMask_new : 0;
@@ -453,12 +472,12 @@ std::vector<std::vector<Image<Complex>>> MicrographHandler::loadMovie(
 	{
 		if (eer_upsampling < 0)
 		{
-			eer_upsampling = micrograph.getEERUpsampling();
+			eer_upsampling = cached_eerUpsampling;
 		}
 		
 		if (eer_grouping < 0)
 		{
-			eer_grouping = micrograph.getEERGrouping();
+			eer_grouping = cached_eerGrouping;
 		}
 
 		muGraph = MovieLoader::readEER<float>(

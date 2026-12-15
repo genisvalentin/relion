@@ -116,6 +116,14 @@ class MicrographHandler
 		Image<RFLOAT> lastGainRef;
 		MultidimArray<bool> lastDefectMask;
 		std::string last_gainFn, last_movieFn;
+
+		// NEON CPU transfer: --sbs requests every frame separately. Keep the
+		// parsed per-movie metadata and the gain-combined defect mask for the
+		// current movie only (no decoded frames). Plain values: per-worker
+		// copies of this handler (POL-M05 A) stay independent.
+		std::string cached_metaFn, cached_movieFn, cached_gainFn;
+		bool cached_hasDefect, cached_isEER, cached_maskNeedsGain;
+		int cached_eerUpsampling, cached_eerGrouping;
 	
 		std::map<std::string, std::string> mic2meta;
 

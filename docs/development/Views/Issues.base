@@ -6,9 +6,6 @@ filters:
 views:
   - type: table
     name: All issues
-    filters:
-      and:
-        - state != "closed"
     order:
       - file.name
       - title
@@ -21,8 +18,8 @@ views:
     sort:
       - property: file.name
         direction: ASC
-    columnSize:
-      note.title: 397
+      - property: state
+        direction: ASC
   - type: table
     name: Ready
     filters: note.state == "ready" and note.blocked_by.isEmpty()

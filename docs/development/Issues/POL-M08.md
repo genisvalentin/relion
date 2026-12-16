@@ -3,8 +3,8 @@ type: issue
 id: POL-M08
 title: Verify non-default first-frame indexing in streamed polishing
 area: cpu-polishing
-state: backlog
-decision: pending
+state: closed
+decision: park
 milestone: next
 priority: 2
 owner: architect
@@ -31,5 +31,7 @@ Make the relative-to-absolute frame conversion once at `MicrographHandler::loadM
 Add a focused regression before editing: use source frames with distinct patterns (not just distinct DC; extraction zeros DC), select `--first_frame 2` and an explicit last frame, and verify the extracted Fourier window or recombined output against an independent read of the selected original frames. Verify `first_frame=1` exact parity, non-default first/last for TIFF and MRC, and valid EER grouping where a fixture exists. Check the TIFF fast and fallback paths receive the same corrected index and include resume using matched tracks/FCCs. Do not use the active cluster output as a test directory.
 
 ## Evidence and decision
+
+**Closed 2026-12-16 — park (not verified).** v20 still does not test non-default `--first_frame`. The [[POL-M11]] loader indexes TIFF directories with the absolute frame `mh.firstFrame + b` (`m11_fit_loader.cpp:411–414,534,678`); the stock paths are unchanged from v14. v20 lists this as a known limit. Reopen with a new ID before relying on `--first_frame` > 1.
 
 The pinned v13/v14 path is confirmed identical and the relative-index mismatch is demonstrated by source inspection; no frame-selection regression or production impact has been measured. No fix was included in v14.

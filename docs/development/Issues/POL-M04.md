@@ -3,8 +3,8 @@ type: issue
 id: POL-M04
 title: Remove unused reference transforms and thread required 3D FFTs
 area: cpu-polishing
-state: active
-decision: pending
+state: closed
+decision: accept
 milestone: now
 priority: 1
 owner: architect
@@ -32,6 +32,8 @@ User reports ~40 min in `Transforming references ...` with a 1600 px box. `Refer
 `6197e8ff96478f5553db70d77e8eb10ac6de01d4` (resume) and `79f902a4b5f042f136962b7c68221c7da2c4cb04` (cold). Require skip and regeneration controls, exact paired tracks/FCC on the 256³ cold fixture and exact polished outputs on resume, including MPI. Cold production transfer: collect actual half-map dimensions, mask, precision, `--pad`, allocation/RAM and rank bindings; isolate reference time from read/mask and motion. Do not add ranks blindly.
 
 ## Evidence and decision
+
+**Closed 2026-12-16 — accept (shipped).** The resume skip and threaded reference FFTs shipped in v14 ([[EXP-POL-V14-RELEASE]]). The remaining cold-start memory concern was resolved by the leader-only transform ([[I99]], v18) and the per-node read-only projector copy ([[I100]], v19). No further work is planned under this ID.
 
 Accept both changes for a local cluster-test candidate, pending production-sized transfer. [[EXP-POL-RECOMBINE]] verifies particle parity after skipping the reference transforms. [[EXP-POL-REFERENCE]] records the full resume skip and 6.14→3.13 s for the 256³ reference phase at 1→8 FFT threads; no 1600³ speedup asserted. At actual 1600³, pad 2, double precision, the major arrays alone are estimated to reach ~825 GiB peak per rank during the second FFT with a mask (~794 GiB without, ~490 GiB for both resident projectors). These are conditional size estimates, not measured cluster RSS. No change to precision, padding, or scientific acceptance.
 

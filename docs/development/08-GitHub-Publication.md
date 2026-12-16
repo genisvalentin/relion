@@ -189,3 +189,17 @@ Machine-readable mapping: [github-migration.json](github-migration.json). Reposi
 | `relion-opt-v14` | [release](https://github.com/genisvalentin/relion/releases/tag/relion-opt-v14) | `40481766e428415c70441417dc0f252c74285eb7` | 2 |
 | `relion-opt-v15` | [release](https://github.com/genisvalentin/relion/releases/tag/relion-opt-v15) | `8fd32445bd98e47bb8c6f15a1062746e25c9034f` | 2 |
 | `relion-opt-v16` | [release](https://github.com/genisvalentin/relion/releases/tag/relion-opt-v16) | `8f018c20d92e7fe0c6af5e0f30de6bcd22a021cc` | 2 |
+
+## v17–v20 publication — prepared, blocked (no network), 2026-12-16
+
+Requested by the user: publish the relevant issues, merge a pull request and publish the v20 release. Everything is prepared in the idempotent script `/workspace/projects/RELION-opt/publish-v20.py` (journal `publish-v20-journal.jsonl`, result `publish-v20.json`).
+
+- **Refs:** pushes `release/relion-opt-v17…v20` and the annotated tags without force, then verifies the peeled SHAs.
+- **Issues:**
+  - Creates [[I99]], [[I100]], [[POL-M10]] and [[POL-M11]], which are not yet on GitHub.
+  - Updates and closes POL-M04 #124, POL-M05 #125, POL-M07 #127, POL-M08 #128 and POL-M09 #129 from the committed vault.
+  - State reasons: `completed` for accept, `not_planned` for park.
+- **PR:** `release-pr/relion-opt-v20` from `github/relion-opt`, with a `--no-ff` merge of `relion-opt-v20` and a `docs/development` snapshot of the committed vault. The PR is opened, merged and `mergedAt` is verified. A merge conflict stops the script for manual resolution.
+- **Releases:** v17–v20 with tarball and `.sha256`, plus the R430 sbatch for v20. Every asset is downloaded back and hash-verified. v20 is set as latest.
+
+**Blocker (2026-12-16):** the container had no outbound network. DNS failed for github.com, and TCP to 140.82.121.4:443, the university nameservers and 8.8.8.8 all timed out. Nothing has been pushed or created on GitHub yet. Rerun `python3 publish-v20.py` when the network is back, then record the issue, PR and release numbers here.

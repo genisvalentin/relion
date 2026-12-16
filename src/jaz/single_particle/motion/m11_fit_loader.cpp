@@ -420,7 +420,9 @@ bool M11FitLoader::loadImpl(
 	{
 		if (e[0] != '\0') B = std::atoi(e);
 	}
-	B = std::max(1, std::min(std::min(B, 8), fc));
+	// at most ~1 GiB of decoded frames per worker (one 8k frame = 256 MiB)
+	const int maxB = (int) std::max<long>(1L, (1L << 30) / std::max<long>(1L, pixCt * (long) sizeof(float)));
+	B = std::max(1, std::min(std::min(std::min(B, 8), maxB), fc));
 
 	const auto tH0 = std::chrono::steady_clock::now();
 	D.ensureHandles(T);
@@ -428,7 +430,8 @@ bool M11FitLoader::loadImpl(
 	if (fastFFT) D.ensureFast(T, sqMg, wOut);
 	else D.ensureExtraction(T, sqMg);
 
-	if ((int) D.frames.size() < B) D.frames.resize(B);
+	// resize to exactly B: buffers above the current batch are released
+	D.frames.resize(B);
 	for (int j = 0; j < B; j++)
 	{
 		if ((long) D.frames[j].size() != pixCt) D.frames[j].assign(pixCt, 0.f);

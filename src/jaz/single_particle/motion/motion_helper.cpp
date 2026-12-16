@@ -98,6 +98,87 @@ std::vector<std::vector<Image<RFLOAT>>> MotionHelper::movieCC(
 	return out;
 }
 
+std::vector<std::vector<Image<RFLOAT>>> MotionHelper::movieCCCropped(
+		const std::vector<std::vector<Image<Complex>>>& movie,
+		const std::vector<Image<Complex>>& preds,
+		const std::vector<Image<RFLOAT>>& damageWeights,
+		double pad, int threads,
+		const std::vector<std::vector<gravis::d2Vector>>& centers,
+		const std::vector<gravis::d2Vector>& globComp,
+		int cropRadius,
+		std::vector<std::vector<gravis::t2Vector<int>>>& cropOriginsOut)
+{
+	const int pc = movie.size();
+	const int fc = movie[0].size();
+
+	const int s = movie[0][0]().ydim;
+	const int sh = s/2 + 1;
+
+	const int s2 = (int)(pad * s);
+	const int sh2 = s2/2 + 1;
+	const int cropDim = 2 * cropRadius + 1;
+
+	std::vector<std::vector<Image<RFLOAT>>> out(pc);
+	cropOriginsOut.assign(pc, std::vector<t2Vector<int>>(fc));
+
+	std::vector<Image<dComplex>> ccsFs(threads);
+	std::vector<Image<double>> ccsRs(threads);
+
+	for (int t = 0; t < threads; t++)
+	{
+		ccsFs[t] = Image<dComplex>(sh2,s2);
+		ccsFs[t].data.xinit = 0;
+		ccsFs[t].data.yinit = 0;
+
+		ccsRs[t] = Image<double>(s2,s2);
+		ccsRs[t].data.xinit = 0;
+		ccsRs[t].data.yinit = 0;
+	}
+
+	NewFFT::DoublePlan plan(s2,s2,1);
+
+	for (int p = 0; p < pc; p++)
+	{
+		out[p] = std::vector<Image<RFLOAT>>(fc, Image<RFLOAT>(cropDim, cropDim));
+
+#pragma omp parallel for num_threads(threads)
+		for (int f = 0; f < fc; f++)
+		{
+			int t = omp_get_thread_num();
+
+			for (int y = 0; y < s; y++)
+				for (int x = 0; x < sh; x++)
+				{
+					Complex z = movie[p][f](y,x) * damageWeights[f](y,x) * preds[p](y,x).conj();
+
+					const int yy = y < sh? y : s2 - (s - y);
+
+					ccsFs[t](yy,x) = dComplex(z.real, z.imag);
+				}
+
+			NewFFT::inverseFourierTransform(ccsFs[t](), ccsRs[t](), plan);
+
+			const int cx = (int)std::llround(pad * (centers[p][f].x + globComp[f].x));
+			const int cy = (int)std::llround(pad * (centers[p][f].y + globComp[f].y));
+			const int ox = cx - cropRadius;
+			const int oy = cy - cropRadius;
+			cropOriginsOut[p][f] = t2Vector<int>(ox, oy);
+
+			for (int ly = 0; ly < cropDim; ly++)
+			{
+				const int sy = INTERPOL_WRAP(oy + ly, s2);
+				for (int lx = 0; lx < cropDim; lx++)
+				{
+					const int sx = INTERPOL_WRAP(ox + lx, s2);
+					out[p][f](ly, lx) = s * s * ccsRs[t](sy, sx);
+				}
+			}
+		}
+	}
+
+	return out;
+}
+
 /*std::vector<std::vector<Image<RFLOAT>>> MotionHelper::movieCC(
 	Projector& projector0,
 	Projector& projector1,

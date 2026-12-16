@@ -32,6 +32,7 @@
 
 #include <src/jaz/single_particle/micrograph_handler.h>
 #include <src/jaz/single_particle/reference_map.h>
+#include <src/jaz/single_particle/scratch_stager.h>
 
 #include "motion_param_estimator.h"
 #include "motion_estimator.h"
@@ -51,6 +52,9 @@ class MotionRefiner
 		
 		// Initialise some general stuff after reading
 		void init();
+
+		// I99: MPI builds override this to transform references on one rank only.
+		virtual void loadReference(int verb, bool debug, bool buildProjectors);
 		
 		void run();
 		
@@ -107,10 +111,22 @@ class MotionRefiner
 				motionMdts, recombMdts; // unfinished micrographs
 
 			std::vector<bool> motionUnfinished, recombUnfinished; // refers to the entries in chosenMicrographs
+
+			// POL-M09: node-local scratch staging of movies (off unless --scratch_dir)
+			ScratchMovieStager::Options scratchOpts;
 			
 		
 		// combine all EPS files into one logfile.pdf
 		void combineEPSAndSTARfiles();
+
+		// Stage mdts[first..last] (in order) on scratch; retain copies for a later pass.
+		void stageMicrographs(const std::vector<MetaDataTable>& mdts, long first, long last, bool retain);
+
+		// Schedule this process's first pass before the (long) reference setup.
+		virtual void scheduleFirstScratchPass();
+
+		// Report staging statistics and delete the remaining copies.
+		void finishScratch(const std::string& who);
 		
 		// apply changes to micrograph-filenames implied by
 		// movie_path, movie_ending and movie_toReplace/replaceBy

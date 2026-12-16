@@ -43,6 +43,9 @@ class CtfRefiner
 		void run();
 		void finalise();
 
+		// I99: MPI builds override this to transform references on one rank only.
+		virtual void loadReference(int verb, bool debug);
+
 
 		int getVerbosityLevel();
 

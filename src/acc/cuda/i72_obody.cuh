@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
+#include <memory>
 #include <vector>
 
 namespace i72g
@@ -226,12 +227,15 @@ inline void debugOne(Body b, int Y, int X, const double *host, cudaStream_t s)
 //   shift Fimg and Fimg_nomask by the refined body offset (shiftImageInFourierTransform).
 // Eligible when the phase demodulation and MTF calls are no-ops (no odd Zernikes, a single MTF). cuFFT replaces FFTW
 // and the background sum is a fixed-order block reduction, so results differ from the host at double rounding only.
-// RELION_I72_DEV: 0 = host tail (G1 sum downloaded; default), 1 = device tail, 2 = both, compare, continue with device.
-// Default 0: on the RTX 2000 Ada (FP64 at 1/64 rate) the double device tail is neutral against the host tail
-// (runs/I72/g2-r4: U7 +0.55 s, U1 -0.15 s against G1 only), so it is not a default there; FP64-strong devices unmeasured.
+// RELION_I72_DEV: 0 = host tail (G1 sum downloaded), 1 = device tail (default), 2 = both, compare, continue with device.
+// v17 default 1: the P100 job 680291 A/B ran 76 device-tail counters with expectation 2.25 -> 1.64 hrs and
+// solvent-corrected FSC crossings within 0.0067 Angstrom of the host tail (EXP-I96-I72-P100-680291). On the RTX 2000
+// Ada (FP64 at 1/64 rate) the device tail is neutral (runs/I72/g2-r4: U7 +0.55 s, U1 -0.15 s) but exact against the
+// host tail at 1.25e-14 maxrel in RELION_I72_DEV=2 parity, so the default is safe there too. RELION_I72_DEV=0 restores
+// the v16 host tail on every architecture; ineligible geometry/plan calls still fall back per call.
 inline int devMode()
 {
-	static const int m = [] { const char *e = std::getenv("RELION_I72_DEV"); return (e != NULL && *e) ? std::atoi(e) : 0; }();
+	static const int m = [] { const char *e = std::getenv("RELION_I72_DEV"); return (e != NULL && *e) ? std::atoi(e) : 1; }();
 	return m;
 }
 
@@ -276,18 +280,38 @@ struct MaskTab
 	double radius = -1., width = -1., sum_rc = 0.;
 	int *idx = NULL;
 	double *rc = NULL, *part = NULL;
+	void *storage = NULL; // one aligned device allocation for all three arrays
+	void clear() {
+		if (storage) cudaFree(storage);
+		storage = NULL; idx = NULL; rc = part = NULL; N = n = 0;
+	}
+};
+// Owned by a concrete optimiser worker, not by the lifetime or device of an
+// OpenMP thread. All uses complete at the G2 output readback before eviction.
+struct MaskBank {
+	MaskTab t[4]; unsigned next = 0; int device;
+	explicit MaskBank(int dev) : device(dev) {}
+	MaskBank(const MaskBank &) = delete;
+	~MaskBank() {
+		int prev = -1;
+		if (cudaGetDevice(&prev) != cudaSuccess) return;
+		if (device != prev && cudaSetDevice(device) != cudaSuccess) return;
+		for (auto &q : t) q.clear();
+		if (device != prev) cudaSetDevice(prev);
+	}
 };
 static const int MASK_NB = 64;   // blocks of the partial reduction (fixed: the summation order must not vary)
-inline MaskTab *maskTab(int N, double radius, double width)
+inline MaskTab *maskTab(std::shared_ptr<void> &owner, int device, int N, double radius, double width)
 {
-	thread_local MaskTab t[4];
-	thread_local int next = 0;
-	for (MaskTab &q : t)
+	if (!owner) owner = std::make_shared<MaskBank>(device);
+	MaskBank &bank = *static_cast<MaskBank *>(owner.get());
+	if (bank.device != device) return NULL;
+	for (MaskTab &q : bank.t)
 		if (q.N == N && q.radius == radius && q.width == width)
 			return &q;
-	MaskTab &q = t[next];
-	next = (next + 1) % 4;
-	if (q.idx) { cudaFree(q.idx); cudaFree(q.rc); cudaFree(q.part); q.idx = NULL; q.rc = q.part = NULL; }
+	MaskTab &q = bank.t[bank.next];
+	bank.next = (bank.next + 1) % 4;
+	q.clear(); // invalidate the old key even if the next allocation/upload fails
 	std::vector<int> idx;
 	std::vector<double> rc;
 	double sum = 0.;
@@ -310,11 +334,17 @@ inline MaskTab *maskTab(int N, double radius, double width)
 	q.sum_rc = sum;
 	if (q.n > 0)
 	{
-		if (cudaMalloc(&q.idx, q.n * sizeof(int)) != cudaSuccess || cudaMalloc(&q.rc, q.n * sizeof(double)) != cudaSuccess ||
-		    cudaMalloc(&q.part, MASK_NB * sizeof(double)) != cudaSuccess)
-			return NULL;
-		cudaMemcpy(q.idx, idx.data(), q.n * sizeof(int), cudaMemcpyHostToDevice);
-		cudaMemcpy(q.rc, rc.data(), q.n * sizeof(double), cudaMemcpyHostToDevice);
+		const size_t nr = idx.size();
+		const size_t off = (nr * sizeof(int) + alignof(double) - 1) & ~(size_t(alignof(double)) - 1);
+		cudaError_t e = cudaMalloc(&q.storage, off + (nr + MASK_NB) * sizeof(double));
+		if (e == cudaErrorMemoryAllocation) { cudaGetLastError(); return NULL; }
+		if (e != cudaSuccess) { std::fprintf(stderr, "I72 mask allocation: %s\n", cudaGetErrorString(e)); std::abort(); }
+		q.idx = static_cast<int *>(q.storage);
+		q.rc = reinterpret_cast<double *>(static_cast<char *>(q.storage) + off);
+		q.part = q.rc + nr;
+		e = cudaMemcpy(q.idx, idx.data(), nr * sizeof(int), cudaMemcpyHostToDevice);
+		if (e == cudaSuccess) e = cudaMemcpy(q.rc, rc.data(), nr * sizeof(double), cudaMemcpyHostToDevice);
+		if (e != cudaSuccess) { std::fprintf(stderr, "I72 mask upload: %s\n", cudaGetErrorString(e)); std::abort(); }
 	}
 	q.N = N; q.radius = radius; q.width = width;
 	return &q;

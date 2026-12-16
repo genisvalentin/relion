@@ -1,6 +1,77 @@
-# RELION optimization v16
+# RELION optimization v20
 
-v16 = v15 + I95: CUDA 3D classification without alignment and capacity-aware projector admission. All v15 CUDA refinement and CPU polishing changes are retained. Every change is on by default where it applies, and each has a runtime opt-out (environment variable, `=0`). Sampling and padding settings are unchanged; the new GPU classification route uses the existing CUDA precision and scoring pipeline, as qualified below. Pascal keeps the v11 profile: the non-GEMM scorer unless configured with `-DPASCAL_FP32_GEMM=ON`.
+v20 = v19 + a faster, deterministic **Bayesian polishing motion fit** and low-memory streaming for large super-resolution movies (POL-M05, POL-M09, POL-M10, POL-M11). Only the CPU polishing program `relion_motion_refine[_mpi]` changed. v19's per-node projector sharing, v18's leader-only transform, and all CUDA refinement and classification changes are retained unchanged. Every change is on by default where it applies and has a runtime opt-out. Sampling, padding and the motion model are unchanged.
+
+## New in v20: fast deterministic polishing motion fit
+
+**What changed.** Per-movie motion fitting (tracks + FCC, i.e. everything before `--combine_frames`) is restructured for 8-bit LZW TIFF movies:
+- **Fused loader:** the frame-batched loader decodes strips in parallel and applies gain and defects in one pass. It extracts every particle×frame window in one dynamic loop, with persistent FFT plans and buffers, and all workers share one gain reference.
+- **Single-precision transforms:** a pruned single-precision extraction FFT keeps only the Fourier crop. Normalisation and whitening are folded into per-particle factors. Correlation maps are single precision and cropped to 129² around the initial track, with an automatic full-map retry. FCC phase shifts are separable.
+- **Concurrent movies:** `--mg_workers K` fits K movies at once in one process, so the read-only projectors are held once.
+
+| Mode | How to select | Result |
+|---|---|---|
+| **Fast (default)** | nothing | **Bitwise identical for any `--j`, `--mg_workers`, MPI rank count, `--scratch_dir` staging and worker placement.** Tracks agree with stock within stock's own thread-order spread (≲ 2e-2 Å). |
+| Exact | `RELION_M11_EXACT=1 RELION_M11_STOCK_RNG=1` | Bitwise identical to stock `--j 1` at any `--j`, within one process (forces one movie worker). |
+| Stock loader and kernels | `RELION_M11_LOADER=0` | v19 fitting numerics (POL-M05 workers and cropped correlation maps remain available). |
+
+- **Defect RNG:** defect pixels are repaired with a per-movie counter-based generator seeded from the movie name. Stock's `rand()` is not reproducible at `--j` > 1.
+- **Fallback:** unsupported inputs (EER, MRC movies, IMOD 4-bit packed TIFF, Fourier upsampling) fall back to the stock loader automatically. A movie that cannot be read is skipped with the stock warning.
+- **Zero-power particles:** a particle whose window has no signal power is excluded from the fit and reported. Stock writes NaN FCC maps for its micrograph.
+
+**New options (motion fitting):**
+- `--mg_workers K`: concurrent movies per process (default 1; `0` = auto).
+- `--mg_bind auto|cores|off`: worker placement. `auto` binds each worker to one socket on homogeneous multi-socket nodes only; `cores` gives disjoint whole cores; `off` disables placement.
+- `--cc_crop_radius R`: half-width of cropped correlation maps (`-1` = auto: 64 on the fast path).
+- `--scratch_dir DIR`: opt-in node-local staging of movies; fitting copies are kept for recombination as space allows.
+- `--sbs` is still accepted but no longer needed for memory.
+
+**Recommended one-node run (2 × 10-core Haswell, 62 GB):** `relion_motion_refine --j 40 --mg_workers 4 ...` with the original science options, in a new output directory. Run frame recombination (`--combine_frames`) as a separate step on the same directory with `--only_do_unfinished`. For several nodes use `relion_motion_refine_mpi` with one rank per node and the same `--j`/`--mg_workers`.
+
+**Memory (600 px, `--pad 2`, double):**
+- Fixed: shared projector pair 25.96 GiB + ≈ 2.5 GiB.
+- Per movie worker: up to ≈ 4 GiB, sized by the largest movie a worker has seen.
+- Full-map correlation retries: at most one at a time per process.
+- Four workers stay below a 58.6 GiB step limit.
+
+**Log markers:** ` + POL-M11: fast fit path (single-precision transforms)`, ` + POL-M11: worker placement (...)`, and after the loop ` + M11 fit loop: N movies, P particles, wall W s (X s/movie), cpu C s/movie, L-BFGS evals E, full-CC retries R`. Node throughput is 3600 / X movies per hour.
+
+**Measured:**
+- **Local**, 4 real 8192²×40 LZW movies, real 600 px reference, `--pad 1`, synthetic gain:
+  - Fit loop 59.70 s/movie (stock `--j 1`) and 27.69 s/movie (stock `--j 14`), down to 3.47 s/movie at `--j 14`.
+  - 2.73–2.92 s/movie with 4 movie workers on a 24-movie replica.
+- **Cluster:** the user reported a **40× speed-up** of the fitting step on their R430 nodes (2 × E5-2660 v3) for the release candidate `9cbd788c`, which is code-identical to this tag. The cluster logs and baseline arm are not part of this release record.
+- **Not covered:** recombination is unchanged in speed. No masked-FSC qualification of a refinement after polishing was supplied with this release.
+
+## New in v19: one read-only projector copy per node
+
+**Per-node read-only sharing.** v18 removed the duplicate `Transforming references ...` FFTs by building the projectors on rank 0 and broadcasting them, but every rank still kept its own 2 × `pad_size × pad_size × (pad_size/2+1)` copy. On a 600 px pad-2 double-precision box that is 25.96 GiB per rank, so 5 ranks on a 64 GB node (or even 2 ranks plus the per-micrograph particle stacks) exceeded the memory limit. v19 has rank 0 build the two Fourier volumes **directly into a cache file** next to the postprocess STAR; every rank then maps that file read-only. All ranks on a node share one physical page-cache copy, and the file is unlinked once every rank has mapped it. No `/dev/shm`, MPI-3 shared-window or new dependency is required; file/mmap failure falls back to the v18 broadcast. `RELION_I100_NODE_SHARE=0` restores v18's per-rank copies; `RELION_I99_REF_BCAST=0` still restores the v17 per-rank transform.
+
+Engagement: the leader prints ` + Reference projectors built on rank 0 and shared read-only by N ranks.` (v18 printed ` + Reference projectors built on rank 0 and broadcast to N ranks.`). `tests/i100_ref_share_mode.cpp` pins the default and `=0` modes.
+
+Qualified on a synthetic 400³ double pad-2 fixture (1–4 ranks on one 24 GiB cgroup) and on the small 256³ beta-gal CTF refine and polishing cold/resume fixtures. v18 control at 4 ranks was OOM-killed (exit 137, whole-node process RSS 23.924 GiB); v19 completed with a flat 12.142 GiB node peak. Exact `particles_ctf_refine.star`, `tracks.star`, three FCC maps and polished-stack parity hold against the v18 `=0` control and the v18 release binaries ([[EXP-I100-NODE-SHARE]]). No masked-FSC, production 1600³ or P100 timing claim, no wall-time or 10× credit: this is a memory/robustness fix. The cache file needs ~2 × projector volume of free space on the postprocess STAR's filesystem during startup.
+
+## New in v18: one reference transform per MPI job
+
+**Leader-only reference transform + broadcast.** `ReferenceMap::load` used to build both padded Fourier projectors from the half maps on every MPI rank. The real-space maps, mask, FFT scratch and FFTW plans were therefore duplicated `N` times on a node, and simultaneous transform peaks got multi-rank jobs killed. In `relion_ctf_refine_mpi` and `relion_motion_refine_mpi` only the leader now performs the transform; the resulting Fourier volumes are broadcast (chunked through `MpiNode::relion_MPI_Bcast`) to the followers. The followers still read their own reference headers and FSC weights, so projector precision, padding, geometry, FSC weights and all prediction arithmetic are unchanged. `RELION_I99_REF_BCAST=0` restores the old per-rank transform; the serial programs are unchanged, and a recombination-only polishing resume still skips transforms entirely.
+
+Engagement: the leader prints ` + Reference projectors built on rank 0 and broadcast to N ranks.`; ` + Transforming references ...` appears once instead of once per rank. The mode is pinned by `tests/i99_ref_bcast_mode.cpp`.
+
+Qualified on two small-fixture CPU/MPI campaigns (double precision, pad 2): the 256³ beta-gal CTF refine fixture at 1–4 ranks and the 256³ polishing cold/resume fixtures at 1–4 ranks, with exact `particles_ctf_refine.star`, `tracks.star`, three FCC maps and polished-stack parity across all arms, including the `=0` same-binary control. On the CTF fixture the whole-node peak during the transform phase fell 6.398 → 4.139 GiB at 2 ranks and 9.597 → 6.207 GiB at 3 ranks (−35.3%); per-rank peak high-water was 3.199 GiB on the leader (transform scratch) versus 2.456 GiB on each follower (projectors only). This is a **memory/robustness fix**, not a speedup: broadcasting costs a small amount of startup time at many ranks on one node, and each rank still holds its own copy of the two projectors for prediction. No production 1600³ or P100 measurement, no masked-FSC/quality claim and no 10× ledger credit.
+
+## New in v17: Pascal backprojection and the multi-body device tail
+
+**Inline BP8 on Pascal.** The v16 dispatch admitted the BP8 backprojector only through the Volta warp-matching gate, so Pascal always took the scalar tiled kernel. v17 selects the same inline BP8 kernel on compute 6.x single-precision devices: the kernel merges nearby fine orientations into register-held voxel cells and scatters them at once, which shortens the wide local and body passes. `RELION_PASCAL_BP8=0` restores the v16 scalar kernel; `RELION_BP8=0` still disables BP8 everywhere. Volta warp matching (BB7) still requires compute 7.x, the shifted-image table variants still stay off on Pascal, and translation sets wider than `BP8_CAP_PAIRS` (512) still fall back to BB7 or the scalar path, unchanged from v16. The kernel is the same one already shipped and qualified on Ada; only the dispatch predicate changed. Each process prints `PASCAL_BP8 inline engaged` once when it takes the path.
+
+Measured on the P100 cluster: iteration-2 expectation of a 537k-particle 3D refinement (564 px, 34/172 sampling) fell from 14.35 to 14.02 min (2.3%, one matched pair) and a production local-search iteration reported approximately 1 h to 25 min. That local-search figure is a user timing with an unchecked boundary. Neither is a resolution result: the masked-FSC gate has not been run on P100 for this default, so it is a performance default with a documented opt-out, not a quality claim.
+
+**I72 device tail on by default.** The other-body subtraction has two stages: G1 (GPU other-body sum, already default in v16) and G2 (the masked FFT tail on the device). v17 makes `RELION_I72_DEV=1` the default, so the tail stays on the GPU instead of downloading the G1 sum to the host; `RELION_I72_DEV=0` restores the v16 host tail. The same per-call eligibility guards apply (no odd Zernikes or multiple MTFs, even Fourier sizes, successful plan/workspace admission), and ineligible calls still fall back to the host. A P100 A/B on `MultiBody/job080` iteration 6 (three bodies, 537k particles) showed 76 device-tail counters, expectation **2.25 → 1.64 hrs**, identical per-body estimated resolutions (3.073076/3.195999/3.311916 Å) and solvent-corrected FSC crossings within **0.0067 Å** at both 0.143 and 0.5. On the RTX 2000 Ada the device tail is neutral but exact against the host tail (`RELION_I72_DEV=2` parity, maxrel 1.25e-14). This is one matched pair; repeats and a `relion_postprocess` masked-FSC check were not run because the P100 job's MRCs were not copied.
+
+**Multi-body mask geometry.** The other-body soft-mask geometry cache was a header-level `thread_local` keyed to OpenMP threads, with one `cudaMalloc` per array and no owner. On any job that recycles worker threads it leaked device memory per worker visit (28,565,248 bytes in 96 allocations in a worker-lifetime repro under Compute Sanitizer) and could consume the free-memory margin that refinement needs. The cache is now owned by its optimiser worker, allocated as one aligned block per slot, invalidated before reallocation, and returns "no cache" instead of aborting when the mask block cannot be allocated, in which case the host subtraction path runs. Reproduced leak: gone (0 bytes, 0 errors). Arithmetic, cache keys and eviction order are unchanged.
+
+## Inherited CUDA changes from v16
+
+See the v16 section for I95 CUDA 3D classification without alignment and capacity-aware projector admission, and the inherited tables from v15.
 
 ## New in v16: 3D classification without alignment
 
@@ -38,7 +109,7 @@ These are local measurements, not P100 or cluster timings.
 ## What the refinement log shows (v16)
 
 At the start of `relion_refine_mpi` the leader prints:
-- `RELION version: 5.1.1-relion-opt-v16` (plus `-commit-xxxxxx` when built from Git);
+- `RELION version: 5.1.1-relion-opt-v20` (plus `-commit-xxxxxx` when built from Git);
 - `RELION-OPT build:` compiler, build type, host `-march`, CUDA toolkit, `CUDA_ARCH` targets, profile, whether the A2 batched scorer is compiled in and whether `PASCAL_FP32_GEMM` is on;
 - `RELION-OPT MPI:` the MPI library version and rank count; `RELION-OPT host CPU:` the CPU model and online CPUs;
 - `RELION-OPT environment:` either "no overrides" or one `RELION-OPT environment override:` line per set `RELION_*`/`CUDA_*` variable (site paths such as `RELION_SCRATCH_DIR` are not listed).
@@ -52,7 +123,7 @@ Engagement lines during the run (one per rank or per run, opt-out named on the l
 - TIFF and uncompressed movie recombination now distribute single-frame particle extraction over `--j` workers. Eligible single-frame 8-bit LZW TIFF decoding also uses multiple workers with bounded strip scratch. Set `RELION_POLISH_SERIAL_TIFF=1` to use the serial codec path if it is faster on shared storage.
 - A recombination-only `--only_do_unfinished` resume skips building reference projectors if all selected motion tracks and FCCs are finished and no parameter training is needed. Fresh fitting still builds them. It applies the mask in place, releases real-space inputs after last use, and uses threaded FFTW when the matching `fftw3_threads` (or `fftw3f_threads`) library is available. `--reference_threads` defaults to `--j` per rank; use `--reference_threads 1` for serial reference FFTs, or configure `-DPOLISH_FFTW_THREADS=OFF` to omit the optional library.
 - `shiny.star` is written before the final PDF. `--skip_log_pdf` skips only PDF assembly; per-micrograph plots and particle outputs remain. Leave it unset if you want a report from Ghostscript.
-- No movie tiling or independent tile fitting was implemented. Each MPI rank still works on whole micrographs, and reference projectors are not shared across ranks. The RAM cut does not bound the later fitting/recombination peaks for large movies or particle boxes.
+- No movie tiling or independent tile fitting was implemented. Each MPI rank still works on whole micrographs (v19 shares the reference projectors per node; v20 adds concurrent movie workers). The RAM cut does not bound the later fitting/recombination peaks for large movies or particle boxes.
 
 Local qualification used one real 40-frame movie with proxy particle metadata. Tested particle stacks, STARs and frame weights matched exactly, as did fitted tracks/FCCs in the cold reference tests. In separate experiments, single-rank/j8 frame recombination improved 20.65→12.80 s on the Fourier-cropped movie vs stock, and parallel TIFF decoding alone improved 20.39→15.60 s on the original TIFF vs the preceding patched build. Fresh 256³ masked reference transforms took 6.14→3.13 s with 1→8 FFT threads; releasing cold reference inputs saved 255.85 MiB peak at this geometry. These are not cluster timings, 1600³ measurements, or a production FSC qualification.
 
@@ -63,15 +134,15 @@ Use a C++17 compiler with OpenMP support and the cluster's MPI, FFTW, TIFF and P
 ```sh
 cmake -S . -B build-polish -DCMAKE_BUILD_TYPE=Release \
   -DCUDA=OFF -DGUI=OFF -DFETCH_WEIGHTS=OFF \
-  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v16-polish"
+  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v20-polish"
 cmake --build build-polish --parallel 8
 cmake --install build-polish
-"$HOME/opt/relion-opt-v16-polish/bin/relion_motion_refine" --version
+"$HOME/opt/relion-opt-v20-polish/bin/relion_motion_refine" --version
 ```
 
 For a quicker compile of only the polishing executables, use `cmake --build build-polish --parallel 8 --target motion_refine motion_refine_mpi`, then run them directly from `build-polish/bin/`. Do not run `cmake --install` after that targeted build; RELION's install manifest expects all enabled executables. If the compiler does not recognize the default `x86-64-v3` spelling, use your working v13 host-architecture setting or configure `-DRELION_NATIVE_ARCH=OFF` for portability.
 
-If you also need CUDA refinement, build the full suite with the separate CUDA recipe below. Confirm that CMake logs `Threaded FFTW for polishing:` if you want parallel cold reference FFTs. The archive build reports `5.1.1-relion-opt-v16` without a Git SHA; retain the archive checksum with your build.
+If you also need CUDA refinement, build the full suite with the separate CUDA recipe below. Confirm that CMake logs `Threaded FFTW for polishing:` if you want parallel cold reference FFTs. The archive build reports `5.1.1-relion-opt-v20` without a Git SHA; retain the archive checksum with your build.
 
 ### MPI layout and continuation on 64 GB / 2 × 20-core nodes
 
@@ -99,7 +170,7 @@ For a Pascal P100 (`sm_60`), with the CUDA 12 toolkit in `/usr/local/cuda-12.9`:
 cmake -S . -B build-p100 \
   -DCUDAToolkit_ROOT=/usr/local/cuda-12.9 -DCUDA_ARCH=60 \
   -DRELION_NATIVE_ARCH_VALUE=haswell \
-  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v16" -DFETCH_WEIGHTS=OFF
+  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v20" -DFETCH_WEIGHTS=OFF
 cmake --build build-p100 --parallel 8
 cmake --install build-p100
 ```

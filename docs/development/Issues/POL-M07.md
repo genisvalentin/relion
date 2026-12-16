@@ -3,8 +3,8 @@ type: issue
 id: POL-M07
 title: Parallelize the global polishing FCC and B/k-factor stage
 area: cpu-polishing
-state: backlog
-decision: pending
+state: closed
+decision: park
 milestone: next
 priority: 2
 owner: architect
@@ -32,5 +32,7 @@ User flagged `Fitting B/k-factors for optics-group-1 using FCCs from all particl
 Control `relion-opt-v14` at the pinned SHA above. Work in the isolated CPU-polishing campaign, never the active cluster job. Use [[FIX-POL-CPU-922371]] for exact full-stack/STAR parity; add multiple valid FCC triples, multiple optics labels, both fresh and partial resume, and compare serial / 2 / 4 MPI ranks, with idle ranks and the `--bfactors` input route as controls. Include missing triples, NaN bins, and a subset/resume that must still draw on the same complete triples outside the selected range. Require identical selected files and normalized FCC bins, B/k values, normalized weights, polished pixels and STARs; assert exactly one report writer. Score stage wall to first recombination plus FCC file read counts and peak RAM; keep MPI overhead and shared filesystem contention in the timings. Accept a measured stage gain with exact outputs and no material regression; if read/sum and fit are negligible, do not add collectives just for parallelism.
 
 ## Evidence and decision
+
+**Closed 2026-12-16 — park (not implemented).** The global FCC/B-factor stage was not a limiting phase in the v20 cluster run of [[POL-M11]], and v20 ships it unchanged. Reopen with a new ID if a production log shows the `Fitting B/k-factors` stage limiting the job.
 
 Open from v14 source inspection and the cluster observation in [[POL-M05]]. Not implemented in v14; no code or cluster job changed. See [[EXP-POL-V14-RELEASE]] for the tested pre-change output contract.

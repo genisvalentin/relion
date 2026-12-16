@@ -41,6 +41,8 @@ class GpMotionFit : public DifferentiableOptimization
                 int threads, bool expKer,
                 const std::vector<std::vector<gravis::t2Vector<int>>>* cropOrigins = NULL);
 
+        long evaluations() const { return evalCount.load(std::memory_order_relaxed); }
+
         bool hadCropOutOfBounds() const
         {
             return cropOutOfBounds.load(std::memory_order_relaxed);
@@ -58,6 +60,9 @@ class GpMotionFit : public DifferentiableOptimization
         void paramsToPos(const std::vector<double>& x,
                          std::vector<std::vector<gravis::d2Vector>>& pos) const;
 
+        void posOfParticle(const std::vector<double>& x, int p,
+                           std::vector<gravis::d2Vector>& pos) const;
+
         void posToParams(const std::vector<std::vector<gravis::d2Vector>>& pos,
                          std::vector<double>& x) const;
 
@@ -70,6 +75,7 @@ class GpMotionFit : public DifferentiableOptimization
                 std::vector<std::vector<gravis::d2Vector>> pos, ccg_pf;
                 std::vector<std::vector<double>> gradDestT;
                 std::vector<double> e_t;
+                std::vector<std::vector<double>> ccv;
         };
 
     private:
@@ -86,6 +92,7 @@ class GpMotionFit : public DifferentiableOptimization
         const std::vector<gravis::d2Vector>& perFrameOffsets;
         const std::vector<std::vector<gravis::t2Vector<int>>>* cropOrigins;
         mutable std::atomic<bool> cropOutOfBounds;
+        mutable std::atomic<long> evalCount;
 
         double evalCorrelation(int p, int f, double x, double y) const;
         gravis::d2Vector evalCorrelationGrad(int p, int f, double x, double y) const;

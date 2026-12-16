@@ -1,0 +1,641 @@
+#include "m11_fit_loader.h"
+
+#include <src/jaz/single_particle/micrograph_handler.h>
+#include <src/jaz/single_particle/parallel_ft.h>
+#include <src/jaz/single_particle/stack_helper.h>
+#include <src/jaz/image/raw_image.h>
+#include <src/funcs.h>
+
+#include <tiffio.h>
+#include <omp.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+namespace
+{
+	double since(std::chrono::steady_clock::time_point t0)
+	{
+		return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+	}
+
+	bool envIs(const char* name, const char* value)
+	{
+		const char* v = std::getenv(name);
+		return v && std::strcmp(v, value) == 0;
+	}
+
+	uint64_t splitmix64(uint64_t x)
+	{
+		x += 0x9E3779B97F4A7C15ULL;
+		x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+		x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+		return x ^ (x >> 31);
+	}
+
+	uint64_t hashString(const std::string& s)
+	{
+		uint64_t h = 1469598103934665603ULL;
+		for (unsigned char c : s) { h ^= c; h *= 1099511628211ULL; }
+		return h;
+	}
+
+	struct Defect
+	{
+		long idx;
+		int nOk;
+		long nb[24]; // non-defect neighbours in stock pbuf order (dy, dx = -2..2)
+	};
+}
+
+struct M11FitLoader::Impl
+{
+	// --- TIFF session (one handle + strip buffer per decoding thread) ---
+	std::string tiffName;
+	long W = 0, H = 0;
+	uint32_t rows = 0, strips = 0;
+	uint64_t stripBytes = 0;
+	std::vector<toff_t> dirs;
+	std::vector<TIFF*> handles;
+	std::vector<std::vector<unsigned char>> scratch;
+
+	// --- defect plan of the current movie ---
+	const void* defectMaskData = 0;
+	std::string defectMovie;
+	std::vector<Defect> defects;
+	bool defectsNeedStats = false;
+
+	// --- per-thread extraction state ---
+	int sqMg = 0;
+	std::vector<std::unique_ptr<ParFourierTransformer>> fts;
+	std::vector<std::unique_ptr<Image<RFLOAT>>> aux;
+
+	// --- frame batch buffers (reused across movies) ---
+	std::vector<std::vector<float>> frames;
+
+	~Impl() { closeTiff(); }
+
+	void closeTiff()
+	{
+		for (TIFF* t : handles) if (t) TIFFClose(t);
+		handles.clear();
+		scratch.clear();
+		dirs.clear();
+		tiffName.clear();
+	}
+
+	bool openTiff(const std::string& name)
+	{
+		if (name == tiffName && !dirs.empty()) return true;
+		closeTiff();
+
+		TIFF* first = TIFFOpen(name.c_str(), "r");
+		if (!first) return false;
+
+		uint32_t w = 0, h = 0, r = 0;
+		uint16_t bits = 0, sample = 0, samples = 0, compression = 0;
+		TIFFGetField(first, TIFFTAG_IMAGEWIDTH, &w);
+		TIFFGetField(first, TIFFTAG_IMAGELENGTH, &h);
+		TIFFGetFieldDefaulted(first, TIFFTAG_BITSPERSAMPLE, &bits);
+		TIFFGetFieldDefaulted(first, TIFFTAG_SAMPLEFORMAT, &sample);
+		TIFFGetFieldDefaulted(first, TIFFTAG_SAMPLESPERPIXEL, &samples);
+		TIFFGetFieldDefaulted(first, TIFFTAG_COMPRESSION, &compression);
+		TIFFGetFieldDefaulted(first, TIFFTAG_ROWSPERSTRIP, &r);
+
+		const uint32_t ns = TIFFNumberOfStrips(first);
+		const uint64_t sb = (uint64_t) w * std::min<uint32_t>(h, r);
+
+		if (!w || !h || !r || bits != 8 || sample != SAMPLEFORMAT_UINT || samples != 1
+		    || TIFFIsTiled(first) || compression != COMPRESSION_LZW
+		    || ns < 2 || ns != 1 + (h - 1) / r || sb > (1u << 20)
+		    || TIFFStripSize(first) != (tmsize_t) sb)
+		{
+			TIFFClose(first);
+			return false;
+		}
+
+		std::vector<toff_t> d;
+		do
+		{
+			uint32_t fw = 0, fh = 0, fr = 0;
+			uint16_t fb = 0, fs = 0, fsp = 0, fc = 0;
+			TIFFGetField(first, TIFFTAG_IMAGEWIDTH, &fw);
+			TIFFGetField(first, TIFFTAG_IMAGELENGTH, &fh);
+			TIFFGetFieldDefaulted(first, TIFFTAG_ROWSPERSTRIP, &fr);
+			TIFFGetFieldDefaulted(first, TIFFTAG_BITSPERSAMPLE, &fb);
+			TIFFGetFieldDefaulted(first, TIFFTAG_SAMPLEFORMAT, &fs);
+			TIFFGetFieldDefaulted(first, TIFFTAG_SAMPLESPERPIXEL, &fsp);
+			TIFFGetFieldDefaulted(first, TIFFTAG_COMPRESSION, &fc);
+
+			if (fw != w || fh != h || fr != r || fb != bits || fs != sample || fsp != samples
+			    || fc != compression || TIFFIsTiled(first) || TIFFNumberOfStrips(first) != ns)
+			{
+				TIFFClose(first);
+				return false;
+			}
+
+			d.push_back(TIFFCurrentDirOffset(first));
+		}
+		while (TIFFReadDirectory(first));
+
+		W = w; H = h; rows = r; strips = ns; stripBytes = sb;
+		dirs.swap(d);
+		handles.assign(1, first);
+		scratch.assign(1, std::vector<unsigned char>(stripBytes));
+		tiffName = name;
+		return true;
+	}
+
+	void ensureHandles(int threads)
+	{
+		while ((int) handles.size() < threads)
+		{
+			TIFF* t = TIFFOpen(tiffName.c_str(), "r");
+			if (!t) REPORT_ERROR("M11FitLoader: unable to reopen " + tiffName);
+			handles.push_back(t);
+			scratch.push_back(std::vector<unsigned char>(stripBytes));
+		}
+	}
+
+	void ensureExtraction(int threads, int sq)
+	{
+		if (sq != sqMg)
+		{
+			fts.clear();
+			aux.clear();
+			sqMg = sq;
+		}
+
+		while ((int) fts.size() < threads)
+		{
+			fts.emplace_back(new ParFourierTransformer());
+			aux.emplace_back(new Image<RFLOAT>(sqMg, sqMg));
+		}
+	}
+
+	void buildDefects(const MultidimArray<bool>& mask, const std::string& movieName)
+	{
+		if (defectMaskData == (const void*) MULTIDIM_ARRAY(mask) && defectMovie == movieName) return;
+
+		defects.clear();
+		defectsNeedStats = false;
+
+		const long w0 = XSIZE(mask), h0 = YSIZE(mask);
+		const bool* m = MULTIDIM_ARRAY(mask);
+		const int d_max = 2, min_num_ok = 6;
+
+		std::vector<std::vector<long>> rowHits(h0);
+
+		#pragma omp parallel for schedule(static)
+		for (long y = 0; y < h0; y++)
+		{
+			for (long x = 0; x < w0; x++)
+			{
+				if (m[y * w0 + x]) rowHits[y].push_back(x);
+			}
+		}
+
+		for (long y = 0; y < h0; y++)
+		{
+			for (long x : rowHits[y])
+			{
+				Defect d;
+				d.idx = y * w0 + x;
+				d.nOk = 0;
+
+				for (int dy = -d_max; dy <= d_max; dy++)
+				for (int dx = -d_max; dx <= d_max; dx++)
+				{
+					const long yy = y + dy;
+					const long xx = x + dx;
+
+					if (xx < 0 || xx >= w0 || yy < 0 || yy >= h0 || m[yy * w0 + xx]) continue;
+
+					d.nb[d.nOk++] = yy * w0 + xx;
+				}
+
+				if (d.nOk <= min_num_ok) defectsNeedStats = true;
+				defects.push_back(d);
+			}
+		}
+
+		defectMaskData = (const void*) MULTIDIM_ARRAY(mask);
+		defectMovie = movieName;
+	}
+};
+
+M11FitLoader::M11FitLoader()
+	: tDecode(0), tDefect(0), tExtract(0), tNorm(0), d(new Impl())
+{
+}
+
+M11FitLoader::~M11FitLoader()
+{
+}
+
+bool M11FitLoader::enabled()
+{
+	return !envIs("RELION_M11_LOADER", "0");
+}
+
+bool M11FitLoader::load(
+		const MetaDataTable& mdt, MicrographHandler& mh,
+		int s, double angpix, int nthreads,
+		std::vector<std::vector<Image<Complex>>>& movie)
+{
+	const auto t0 = std::chrono::steady_clock::now();
+
+	FileName readFn;
+	bool hasGain = false, hasDefect = false, isEER = false;
+	mh.prepareMovieSource(mdt, readFn, hasGain, hasDefect, isEER);
+
+	if (isEER) return false;
+
+	const FileName ext = readFn.getFileFormat();
+	if ((ext != "tif" && ext != "tiff") || readFn.find_first_of("@:%") != std::string::npos)
+	{
+		return false;
+	}
+
+	const double outPs = angpix;
+	const double moviePs = mh.movie_angpix;
+	const double coordsPs = mh.coords_angpix;
+	const double dataPs = outPs;
+
+	if (outPs == moviePs) return false;
+
+	Impl& D = *d;
+
+	if (!D.openTiff(readFn)) return false;
+
+	const int frame0 = mh.firstFrame;
+	const int fc = mh.lastFrame - mh.firstFrame + 1;
+
+	if (frame0 < 0 || fc < 1 || (long) D.dirs.size() < (long) frame0 + fc) return false;
+
+	const long W = D.W, H = D.H, pixCt = W * H;
+
+	const RFLOAT* gain = 0;
+	if (hasGain)
+	{
+		const Image<RFLOAT>& g = mh.gainRef();
+		if (W != XSIZE(g()) || H != YSIZE(g()))
+		{
+			REPORT_ERROR_STR("MovieLoader::readDense: incompatible gain reference - size is different from " << readFn);
+		}
+		gain = MULTIDIM_ARRAY(g());
+	}
+
+	if (hasDefect)
+	{
+		const MultidimArray<bool>& m = mh.defectMask();
+		if (W != XSIZE(m) || H != YSIZE(m))
+		{
+			REPORT_ERROR_STR("MovieLoader::readDense: incompatible defect mask - size is different from " << readFn);
+		}
+		D.buildDefects(m, readFn);
+	}
+
+	const RFLOAT hot = mh.hotCutoff;
+	const bool stockRng = envIs("RELION_M11_STOCK_RNG", "1");
+
+	const int T = std::max(1, nthreads);
+	const long pc = mdt.numberOfObjects();
+	const int sqMg = 2*(int)(0.5 * s * outPs / moviePs + 0.5);
+	const int wOut = s/2 + 1, hOut = s;
+
+	// Frames per batch: enough particle x frame tasks to keep T threads busy.
+	int B = (int) std::ceil(2.0 * T / std::max(1L, pc));
+	if (const char* e = std::getenv("RELION_M11_FRAME_BATCH"))
+	{
+		if (e[0] != '\0') B = std::atoi(e);
+	}
+	B = std::max(1, std::min(std::min(B, 8), fc));
+
+	D.ensureHandles(T);
+	D.ensureExtraction(T, sqMg);
+
+	if ((int) D.frames.size() < B) D.frames.resize(B);
+	for (int j = 0; j < B; j++)
+	{
+		if ((long) D.frames[j].size() != pixCt) D.frames[j].assign(pixCt, 0.f);
+	}
+
+	// particle window origins (SpaExtraction::extractMovieStackFS, no offsets)
+	std::vector<int> wx0(pc), wy0(pc);
+	for (long p = 0; p < pc; p++)
+	{
+		double xpC, ypC;
+		mdt.getValue(EMDL_IMAGE_COORD_X, xpC, p);
+		mdt.getValue(EMDL_IMAGE_COORD_Y, ypC, p);
+
+		const double xpO = (int)(coordsPs * xpC / dataPs);
+		const double ypO = (int)(coordsPs * ypC / dataPs);
+
+		wx0[p] = (int)round(xpO * dataPs / moviePs) - sqMg / 2;
+		wy0[p] = (int)round(ypO * dataPs / moviePs) - sqMg / 2;
+	}
+
+	movie.assign(pc, std::vector<Image<Complex>>(fc));
+
+	const uint64_t movieKey = hashString(readFn);
+	double tDec = 0, tDef = 0, tExt = 0;
+
+	for (int b0 = 0; b0 < fc; b0 += B)
+	{
+		const int nb = std::min(B, fc - b0);
+
+		// 1. strip-parallel decode + gain (+ hot clip), stock arithmetic:
+		//    frame[i] = (float)(-gain[i] * (RFLOAT)(float)u8), Y flipped.
+		auto tA = std::chrono::steady_clock::now();
+		const long tasks = (long) nb * D.strips;
+		int failed = 0;
+
+		#pragma omp parallel num_threads(T) reduction(|:failed)
+		{
+			const int t = omp_get_thread_num();
+			TIFF* const tif = D.handles[t];
+			unsigned char* const buf = D.scratch[t].data();
+
+			#pragma omp for schedule(dynamic, 32)
+			for (long task = 0; task < tasks; task++)
+			{
+				const int j = (int)(task / D.strips);
+				const uint32_t strip = (uint32_t)(task % D.strips);
+				const toff_t dir = D.dirs[frame0 + b0 + j];
+
+				if (TIFFCurrentDirOffset(tif) != dir && !TIFFSetSubDirectory(tif, dir))
+				{
+					failed = 1;
+					continue;
+				}
+
+				const long y0 = (long) strip * D.rows;
+				const long count = std::min<long>(H - y0, D.rows);
+				const tmsize_t bytes = count * W;
+
+				if (TIFFReadEncodedStrip(tif, strip, buf, bytes) != bytes)
+				{
+					failed = 1;
+					continue;
+				}
+
+				float* const frame = D.frames[j].data();
+
+				for (long y = 0; y < count; y++)
+				{
+					const unsigned char* src = buf + W * y;
+					const long row = H - 1 - y0 - y;
+					float* dst = frame + row * W;
+					const RFLOAT* g = gain ? gain + row * W : 0;
+
+					if (hot > 0.0)
+					{
+						for (long x = 0; x < W; x++)
+						{
+							RFLOAT val = (float) src[x];
+							const RFLOAT gn = g ? g[x] : 1;
+							if (val > hot) val = hot;
+							dst[x] = -gn * val;
+						}
+					}
+					else if (g)
+					{
+						for (long x = 0; x < W; x++)
+						{
+							const RFLOAT val = (float) src[x];
+							dst[x] = -g[x] * val;
+						}
+					}
+					else
+					{
+						for (long x = 0; x < W; x++)
+						{
+							const RFLOAT val = (float) src[x];
+							const RFLOAT gn = 1;
+							dst[x] = -gn * val;
+						}
+					}
+				}
+			}
+		}
+
+		if (failed)
+		{
+			REPORT_ERROR_STR("M11FitLoader: failed to decode TIFF " << readFn
+			                 << " frames " << frame0 + b0 + 1 << "-" << frame0 + b0 + nb);
+		}
+
+		tDec += since(tA);
+		tA = std::chrono::steady_clock::now();
+
+		// 2. defect repair (MovieLoader::fixDefects semantics)
+		if (hasDefect && !D.defects.empty())
+		{
+			for (int j = 0; j < nb; j++)
+			{
+				float* const frame = D.frames[j].data();
+				const bool* m = MULTIDIM_ARRAY(mh.defectMask());
+
+				RFLOAT frame_mean = 0, frame_std = 0;
+
+				if (D.defectsNeedStats)
+				{
+					long n_valid = 0;
+
+					if (stockRng)
+					{
+						// single-thread stock order
+						for (long n = 0; n < pixCt; n++)
+						{
+							if (!m[n]) { frame_mean += frame[n]; n_valid++; }
+						}
+						frame_mean /= n_valid;
+						RFLOAT frame_var = 0;
+						for (long n = 0; n < pixCt; n++)
+						{
+							if (!m[n]) { const RFLOAT dd = frame[n] - frame_mean; frame_var += dd * dd; }
+						}
+						frame_std = std::sqrt(frame_var / (n_valid - 1));
+					}
+					else
+					{
+						// fixed-partition (per row) reduction: deterministic for any T
+						std::vector<RFLOAT> rs(H, 0.0), rv(H, 0.0);
+						std::vector<long> rn(H, 0);
+
+						#pragma omp parallel for num_threads(T) schedule(static)
+						for (long y = 0; y < H; y++)
+						{
+							RFLOAT a = 0; long c = 0;
+							for (long x = 0; x < W; x++)
+							{
+								const long n = y * W + x;
+								if (!m[n]) { a += frame[n]; c++; }
+							}
+							rs[y] = a; rn[y] = c;
+						}
+
+						for (long y = 0; y < H; y++) { frame_mean += rs[y]; n_valid += rn[y]; }
+						frame_mean /= n_valid;
+
+						#pragma omp parallel for num_threads(T) schedule(static)
+						for (long y = 0; y < H; y++)
+						{
+							RFLOAT a = 0;
+							for (long x = 0; x < W; x++)
+							{
+								const long n = y * W + x;
+								if (!m[n]) { const RFLOAT dd = frame[n] - frame_mean; a += dd * dd; }
+							}
+							rv[y] = a;
+						}
+
+						RFLOAT frame_var = 0;
+						for (long y = 0; y < H; y++) frame_var += rv[y];
+						frame_std = std::sqrt(frame_var / (n_valid - 1));
+					}
+				}
+
+				const int min_num_ok = 6;
+				const long absFrame = frame0 + b0 + j;
+
+				for (size_t k = 0; k < D.defects.size(); k++)
+				{
+					const Defect& df = D.defects[k];
+
+					if (stockRng)
+					{
+						if (df.nOk > min_num_ok)
+						{
+							frame[df.idx] = (RFLOAT) frame[df.nb[rand() % df.nOk]];
+						}
+						else
+						{
+							frame[df.idx] = rnd_gaus(frame_mean, frame_std);
+						}
+					}
+					else
+					{
+						const uint64_t u = splitmix64(movieKey ^ splitmix64(((uint64_t) absFrame << 32) ^ k));
+
+						if (df.nOk > min_num_ok)
+						{
+							frame[df.idx] = (RFLOAT) frame[df.nb[u % (uint64_t) df.nOk]];
+						}
+						else
+						{
+							const double u1 = ((u >> 11) + 0.5) * (1.0 / 9007199254740992.0);
+							const double u2 = ((splitmix64(u) >> 11) + 0.5) * (1.0 / 9007199254740992.0);
+							const double z = std::sqrt(-2.0 * std::log(u1)) * std::cos(2.0 * PI * u2);
+							frame[df.idx] = (float)(frame_mean + frame_std * z);
+						}
+					}
+				}
+			}
+		}
+
+		tDef += since(tA);
+		tA = std::chrono::steady_clock::now();
+
+		// 3. particle x frame extraction (SpaExtraction::extractMovieStackFS values)
+		const long etasks = (long) nb * pc;
+
+		#pragma omp parallel for num_threads(T) schedule(dynamic, 1)
+		for (long task = 0; task < etasks; task++)
+		{
+			const int j = (int)(task / pc);
+			const long p = task % pc;
+			const int f = b0 + j;
+			const int t = omp_get_thread_num();
+
+			const float* frame = D.frames[j].data();
+			Image<RFLOAT>& a0 = *D.aux[t];
+			ParFourierTransformer& ft = *D.fts[t];
+			RFLOAT* A = MULTIDIM_ARRAY(a0());
+
+			const int x0 = wx0[p], y0 = wy0[p];
+			const int xl = std::min(sqMg, std::max(0, -x0));               // [0, xl): clamped to 0
+			const int xr = std::max(xl, std::min(sqMg, (int)(W - x0)));      // [xl, xr): direct
+
+			for (int y = 0; y < sqMg; y++)
+			{
+				int yy = y0 + y;
+				if (yy < 0) yy = 0;
+				else if (yy >= H) yy = H - 1;
+
+				const float* row = frame + (long) yy * W;
+				RFLOAT* dst = A + (long) y * sqMg;
+
+				const RFLOAT left = row[0], right = row[W - 1];
+				for (int x = 0; x < xl; x++) dst[x] = left;
+				for (int x = xl; x < xr; x++) dst[x] = row[x0 + x];
+				for (int x = xr; x < sqMg; x++) dst[x] = right;
+			}
+
+			ft.setReal(a0());
+#ifdef RELION_SINGLE_PRECISION
+			fftwf_execute_dft_r2c(ft.fPlanForward, MULTIDIM_ARRAY(a0()),
+					(fftwf_complex*) MULTIDIM_ARRAY(ft.fFourier));
+#else
+			fftw_execute_dft_r2c(ft.fPlanForward, MULTIDIM_ARRAY(a0()),
+					(fftw_complex*) MULTIDIM_ARRAY(ft.fFourier));
+#endif
+			const unsigned long size = MULTIDIM_SIZE(a0());
+			const MultidimArray<Complex>& F = ft.fFourier;
+			const int h1 = YSIZE(F), w1 = XSIZE(F);
+
+			Image<Complex>& out = movie[p][f];
+			out = Image<Complex>(wOut, hOut);
+			MultidimArray<Complex>& O = out.data;
+
+			for (int yo = 0; yo < hOut; yo++)
+			{
+				const int y1 = yo < hOut/2 ? yo : yo - hOut;
+				if (y1 >= h1/2 || y1 < -h1/2) continue;
+				const int y = y1 < 0 ? y1 + h1 : y1;
+
+				for (int x = 0; x < wOut && x < w1; x++)
+				{
+					Complex v = DIRECT_A2D_ELEM(F, y, x);
+					v /= size;
+					DIRECT_A2D_ELEM(O, yo, x) = v;
+				}
+			}
+
+			out(0,0) = Complex(0.0,0.0);
+		}
+
+		tExt += since(tA);
+	}
+
+	// 4. per-particle power normalisation (MicrographHandler::loadMovie)
+	const auto tN = std::chrono::steady_clock::now();
+
+	#pragma omp parallel for num_threads(T) schedule(dynamic, 1)
+	for (long p = 0; p < pc; p++)
+	{
+		RFLOAT scale2 = StackHelper::computePower(movie[p], false);
+
+		for (int f = 0; f < fc; f++)
+		{
+			RawImage<Complex>(movie[p][f]) /= s * sqrt(scale2 / fc);
+		}
+	}
+
+	tDecode = tDec;
+	tDefect = tDef;
+	tExtract = tExt;
+	tNorm = since(tN);
+
+	mh.timeRead += tDec + tDef;
+	mh.timeExtract += tExt;
+
+	(void) t0;
+	return true;
+}

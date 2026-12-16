@@ -366,21 +366,16 @@ void MicrographHandler::validatePixelSize(RFLOAT angpix) const
 	}
 }
 
-std::vector<std::vector<Image<Complex>>> MicrographHandler::loadMovie(
-		const MetaDataTable &mdt, int s,
-		double angpix, std::vector<ParFourierTransformer>& fts,
-		const std::vector<std::vector<gravis::d2Vector>>* offsets_in,
-		std::vector<std::vector<gravis::d2Vector>>* offsets_out,
-		double data_angpix,
-		int single_frame_relative_index)
+// POL-M11: shared preamble of loadMovie: per-movie metadata/defect-mask cache,
+// staged read path and gain reference (unchanged logic, moved out of loadMovie).
+bool MicrographHandler::prepareMovieSource(
+		const MetaDataTable &mdt, FileName& readFnOut,
+		bool& hasGainOut, bool& hasDefectOut, bool& isEEROut)
 {
 	if (!ready)
 	{
-		REPORT_ERROR("ERROR: MicrographHandler::loadMovie - MicrographHandler not initialized.");
+		REPORT_ERROR("ERROR: MicrographHandler::prepareMovieSource - MicrographHandler not initialized.");
 	}
-	
-
-	const int nr_omp_threads = fts.size();
 
 	std::string metaFn = getMicrographMetadataFilename(mdt, true);
 
@@ -474,6 +469,33 @@ std::vector<std::vector<Image<Complex>>> MicrographHandler::loadMovie(
 		}
 	}
 	
+	readFnOut = readFn;
+	hasGainOut = mgHasGain;
+	hasDefectOut = hasDefect;
+	isEEROut = isEER;
+	return true;
+}
+
+std::vector<std::vector<Image<Complex>>> MicrographHandler::loadMovie(
+		const MetaDataTable &mdt, int s,
+		double angpix, std::vector<ParFourierTransformer>& fts,
+		const std::vector<std::vector<gravis::d2Vector>>* offsets_in,
+		std::vector<std::vector<gravis::d2Vector>>* offsets_out,
+		double data_angpix,
+		int single_frame_relative_index)
+{
+	if (!ready)
+	{
+		REPORT_ERROR("ERROR: MicrographHandler::loadMovie - MicrographHandler not initialized.");
+	}
+	
+
+	const int nr_omp_threads = fts.size();
+
+	FileName readFn;
+	bool mgHasGain = false, hasDefect = false, isEER = false;
+	prepareMovieSource(mdt, readFn, mgHasGain, hasDefect, isEER);
+
 	const auto tRead0 = std::chrono::steady_clock::now();
 
 	BufferedImage<float> muGraph;

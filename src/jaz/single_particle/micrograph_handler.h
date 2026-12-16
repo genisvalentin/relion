@@ -111,6 +111,15 @@ class MicrographHandler
 		bool unregGlob, 
 		std::vector<gravis::d2Vector>& globalComponent_out);
 
+	// POL-M11: loadMovie's metadata/gain/defect/staging preamble. After it
+	// returns, gainRef()/defectMask() hold this movie's corrections.
+	bool prepareMovieSource(
+		const MetaDataTable& mdt, FileName& readFn,
+		bool& hasGain, bool& hasDefect, bool& isEER);
+
+	Image<RFLOAT>& gainRef() { return lastGainRef; }
+	MultidimArray<bool>& defectMask() { return lastDefectMask; }
+
 	std::string getMicrographMetadataFilename(
 			const MetaDataTable& mdt,
 			bool die_on_error);

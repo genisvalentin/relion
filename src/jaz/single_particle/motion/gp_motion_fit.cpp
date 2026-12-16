@@ -49,7 +49,8 @@ GpMotionFit::GpMotionFit(
 	  positions(positions),
 	  perFrameOffsets(perFrameOffsets),
 	  cropOrigins(cropOrigins),
-	  cropOutOfBounds(false)
+	  cropOutOfBounds(false),
+	  evalCount(0)
 {
 	Matrix2D<double> A(pc,pc);
 
@@ -336,71 +337,60 @@ double GpMotionFit::f(const std::vector<double> &x, void* tempStorage) const
 
 	TempStorage* ts = (TempStorage*) tempStorage;
 
-	paramsToPos(x, ts->pos);
+	// POL-M11: every value is accumulated in the order of the single-thread
+	// (threads == 1) evaluation, so the result is bitwise independent of the
+	// thread count. Correlations are evaluated in parallel and summed in order.
 
-	for (int t = 0; t < threads; t++)
-	{
-		ts->e_t[ts->pad*t] = 0.0;
-	}
-
-#pragma omp parallel for num_threads(threads)
+	#pragma omp parallel for num_threads(threads) schedule(static)
 	for (int p = 0; p < pc; p++)
 	{
-		int t = omp_get_thread_num();
+		posOfParticle(x, p, ts->pos[p]);
 
 		for (int f = 0; f < fc; f++)
 		{
-			const double epf = evalCorrelation(
-													  p, f,
-													  cc_pad * (ts->pos[p][f].x + perFrameOffsets[f].x),
-													  cc_pad * (ts->pos[p][f].y + perFrameOffsets[f].y));
-			
-			ts->e_t[ts->pad*t] -= epf;
+			ts->ccv[p][f] = evalCorrelation(
+				p, f,
+				cc_pad * (ts->pos[p][f].x + perFrameOffsets[f].x),
+				cc_pad * (ts->pos[p][f].y + perFrameOffsets[f].y));
 		}
 	}
 
-#pragma omp parallel for num_threads(threads)
-	for (int f = 0; f < fc-1; f++)
+	double e = 0.0;
+
+	for (int p = 0; p < pc; p++)
+	for (int f = 0; f < fc; f++)
 	{
-		int t = omp_get_thread_num();
+		e -= ts->ccv[p][f];
+	}
 
-		for (int d = 0; d < dc; d++)
-		{
-			const double cx = x[2*(pc + dc*f + d)    ];
-			const double cy = x[2*(pc + dc*f + d) + 1];
+	for (int f = 0; f < fc-1; f++)
+	for (int d = 0; d < dc; d++)
+	{
+		const double cx = x[2*(pc + dc*f + d)    ];
+		const double cy = x[2*(pc + dc*f + d) + 1];
 
-			ts->e_t[ts->pad*t] += cx*cx + cy*cy;
-		}
+		e += cx*cx + cy*cy;
 	}
 
 	if (sig_acc_px > 0.0)
 	{
-#pragma omp parallel for num_threads(threads)
 		for (int f = 0; f < fc-2; f++)
+		for (int d = 0; d < dc; d++)
 		{
-			int t = omp_get_thread_num();
+			const double cx0 = x[2*(pc + dc*f + d)    ];
+			const double cy0 = x[2*(pc + dc*f + d) + 1];
+			const double cx1 = x[2*(pc + dc*(f+1) + d)    ];
+			const double cy1 = x[2*(pc + dc*(f+1) + d) + 1];
 
-			for (int d = 0; d < dc; d++)
-			{
-				const double cx0 = x[2*(pc + dc*f + d)    ];
-				const double cy0 = x[2*(pc + dc*f + d) + 1];
-				const double cx1 = x[2*(pc + dc*(f+1) + d)    ];
-				const double cy1 = x[2*(pc + dc*(f+1) + d) + 1];
+			const double dcx = cx1 - cx0;
+			const double dcy = cy1 - cy0;
 
-				const double dcx = cx1 - cx0;
-				const double dcy = cy1 - cy0;
-
-				ts->e_t[ts->pad*t] += eigenVals[d]*(dcx*dcx + dcy*dcy) / (sig_acc_px*sig_acc_px);
-			}
+			e += eigenVals[d]*(dcx*dcx + dcy*dcy) / (sig_acc_px*sig_acc_px);
 		}
 	}
 
 	double e_tot = 0.0;
-
-	for (int t = 0; t < threads; t++)
-	{
-		e_tot += ts->e_t[ts->pad*t];
-	}
+	e_tot += e;
 
 	return e_tot;
 }
@@ -516,107 +506,103 @@ void GpMotionFit::grad(const std::vector<double> &x,
 	if (tempStorage == 0) return grad(x, gradDest);
 
 	TempStorage* ts = (TempStorage*) tempStorage;
+	evalCount.fetch_add(1, std::memory_order_relaxed);
 
-	paramsToPos(x, ts->pos);
+	// POL-M11: single-thread accumulation order for every gradient entry
+	// (bitwise independent of the thread count). Particle entries depend on
+	// one particle each, coefficient entries (f, d) on one d each.
+	std::vector<double>& gT = ts->gradDestT[0];
 
-#pragma omp parallel for num_threads(threads)
-	for (int p = 0; p < pc; p++)
+	#pragma omp parallel num_threads(threads)
 	{
-		for (int f = 0; f < fc; f++)
-		{
-			d2Vector vr = evalCorrelationGrad(
-						p, f,
-						cc_pad * (ts->pos[p][f].x + perFrameOffsets[f].x),
-						cc_pad * (ts->pos[p][f].y + perFrameOffsets[f].y));
-
-			ts->ccg_pf[p][f] = d2Vector(vr.x, vr.y);
-		}
-	}
-
-#pragma omp parallel for num_threads(threads)
-	for (int t = 0; t < threads; t++)
-		for (int i = 0; i < gradDest.size(); i++)
-		{
-			ts->gradDestT[t][i] = 0.0;
-		}
-
-#pragma omp parallel for num_threads(threads)
-	for (int p = 0; p < pc; p++)
-		for (int f = 0; f < fc; f++)
-		{
-			int t = omp_get_thread_num();
-
-			ts->gradDestT[t][2*p  ] -= ts->ccg_pf[p][f].x;
-			ts->gradDestT[t][2*p+1] -= ts->ccg_pf[p][f].y;
-		}
-
-#pragma omp parallel for num_threads(threads)
-	for (int d = 0; d < dc; d++)
+		#pragma omp for schedule(static)
 		for (int p = 0; p < pc; p++)
 		{
-			int t = omp_get_thread_num();
+			posOfParticle(x, p, ts->pos[p]);
 
-			d2Vector g(0.0, 0.0);
-
-			const double bpd = basis(p,d);
-
-			for (int f = fc-2; f >= 0; f--)
+			for (int f = 0; f < fc; f++)
 			{
-				g.x += bpd * ts->ccg_pf[p][f+1].x;
-				g.y += bpd * ts->ccg_pf[p][f+1].y;
+				d2Vector vr = evalCorrelationGrad(
+							p, f,
+							cc_pad * (ts->pos[p][f].x + perFrameOffsets[f].x),
+							cc_pad * (ts->pos[p][f].y + perFrameOffsets[f].y));
 
-				ts->gradDestT[t][2*(pc + dc*f + d)  ] -= g.x;
-				ts->gradDestT[t][2*(pc + dc*f + d)+1] -= g.y;
+				ts->ccg_pf[p][f] = d2Vector(vr.x, vr.y);
 			}
 		}
 
-#pragma omp parallel for num_threads(threads)
-	for (int f = 0; f < fc-1; f++)
+		#pragma omp for schedule(static) nowait
+		for (int p = 0; p < pc; p++)
+		{
+			gT[2*p  ] = 0.0;
+			gT[2*p+1] = 0.0;
+
+			for (int f = 0; f < fc; f++)
+			{
+				gT[2*p  ] -= ts->ccg_pf[p][f].x;
+				gT[2*p+1] -= ts->ccg_pf[p][f].y;
+			}
+		}
+
+		#pragma omp for schedule(static)
 		for (int d = 0; d < dc; d++)
 		{
-			int t = omp_get_thread_num();
-
-			ts->gradDestT[t][2*(pc + dc*f + d)  ] += 2.0 * x[2*(pc + dc*f + d)  ];
-			ts->gradDestT[t][2*(pc + dc*f + d)+1] += 2.0 * x[2*(pc + dc*f + d)+1];
-		}
-
-	if (sig_acc_px > 0.0)
-	{
-		const double sa2 = sig_acc_px*sig_acc_px;
-
-#pragma omp parallel for num_threads(threads)
-		for (int f = 0; f < fc-2; f++)
-			for (int d = 0; d < dc; d++)
+			for (int f = 0; f < fc-1; f++)
 			{
-				int t = omp_get_thread_num();
-
-				const double cx0 = x[2*(pc + dc*f + d)    ];
-				const double cy0 = x[2*(pc + dc*f + d) + 1];
-				const double cx1 = x[2*(pc + dc*(f+1) + d)    ];
-				const double cy1 = x[2*(pc + dc*(f+1) + d) + 1];
-
-				const double dcx = cx1 - cx0;
-				const double dcy = cy1 - cy0;
-
-				//e_tot += eigenVals[d]*(dcx*dcx + dcy*dcy) / (sig_acc_px*sig_acc_px);
-
-				ts->gradDestT[t][2*(pc + dc*f + d)  ] -= 2.0 * eigenVals[d] * dcx / sa2;
-				ts->gradDestT[t][2*(pc + dc*f + d)+1] -= 2.0 * eigenVals[d] * dcy / sa2;
-				ts->gradDestT[t][2*(pc + dc*(f+1) + d)  ] += 2.0 * eigenVals[d] * dcx / sa2;
-				ts->gradDestT[t][2*(pc + dc*(f+1) + d)+1] += 2.0 * eigenVals[d] * dcy / sa2;
+				gT[2*(pc + dc*f + d)  ] = 0.0;
+				gT[2*(pc + dc*f + d)+1] = 0.0;
 			}
+
+			for (int p = 0; p < pc; p++)
+			{
+				d2Vector g(0.0, 0.0);
+
+				const double bpd = basis(p,d);
+
+				for (int f = fc-2; f >= 0; f--)
+				{
+					g.x += bpd * ts->ccg_pf[p][f+1].x;
+					g.y += bpd * ts->ccg_pf[p][f+1].y;
+
+					gT[2*(pc + dc*f + d)  ] -= g.x;
+					gT[2*(pc + dc*f + d)+1] -= g.y;
+				}
+			}
+
+			for (int f = 0; f < fc-1; f++)
+			{
+				gT[2*(pc + dc*f + d)  ] += 2.0 * x[2*(pc + dc*f + d)  ];
+				gT[2*(pc + dc*f + d)+1] += 2.0 * x[2*(pc + dc*f + d)+1];
+			}
+
+			if (sig_acc_px > 0.0)
+			{
+				const double sa2 = sig_acc_px*sig_acc_px;
+
+				for (int f = 0; f < fc-2; f++)
+				{
+					const double cx0 = x[2*(pc + dc*f + d)    ];
+					const double cy0 = x[2*(pc + dc*f + d) + 1];
+					const double cx1 = x[2*(pc + dc*(f+1) + d)    ];
+					const double cy1 = x[2*(pc + dc*(f+1) + d) + 1];
+
+					const double dcx = cx1 - cx0;
+					const double dcy = cy1 - cy0;
+
+					gT[2*(pc + dc*f + d)  ] -= 2.0 * eigenVals[d] * dcx / sa2;
+					gT[2*(pc + dc*f + d)+1] -= 2.0 * eigenVals[d] * dcy / sa2;
+					gT[2*(pc + dc*(f+1) + d)  ] += 2.0 * eigenVals[d] * dcx / sa2;
+					gT[2*(pc + dc*(f+1) + d)+1] += 2.0 * eigenVals[d] * dcy / sa2;
+				}
+			}
+		}
 	}
 
 	for (int i = 0; i < gradDest.size(); i++)
 	{
 		gradDest[i] = 0.0;
+		gradDest[i] += gT[i];
 	}
-
-	for (int t = 0; t < threads; t++)
-		for (int i = 0; i < gradDest.size(); i++)
-		{
-			gradDest[i] += ts->gradDestT[t][i];
-		}
 }
 
 void *GpMotionFit::allocateTempStorage() const
@@ -629,8 +615,9 @@ void *GpMotionFit::allocateTempStorage() const
 	ts->pad = pad;
 	ts->pos = std::vector<std::vector<d2Vector>>(pc, std::vector<d2Vector>(fc + pad));
 	ts->ccg_pf = std::vector<std::vector<d2Vector>>(pc, std::vector<d2Vector>(fc + pad));
-	ts->gradDestT = std::vector<std::vector<double>>(threads, std::vector<double>(parCt + pad, 0.0));
+	ts->gradDestT = std::vector<std::vector<double>>(1, std::vector<double>(parCt + pad, 0.0));
 	ts->e_t = std::vector<double>(pad*threads, 0.0);
+	ts->ccv = std::vector<std::vector<double>>(pc, std::vector<double>(fc + pad, 0.0));
 
 	return ts;
 }
@@ -638,6 +625,34 @@ void *GpMotionFit::allocateTempStorage() const
 void GpMotionFit::deallocateTempStorage(void* ts) const
 {
 	if (ts) delete (TempStorage*) ts;
+}
+
+void GpMotionFit::posOfParticle(
+		const std::vector<double>& x, int p,
+		std::vector<d2Vector>& pos) const
+{
+	d2Vector pp(x[2*p], x[2*p+1]);
+
+	for (int f = 0; f < fc; f++)
+	{
+		pos[f] = pp;
+
+		if (f < fc-1)
+		{
+			d2Vector vel(0.0, 0.0);
+
+			for (int d = 0; d < dc; d++)
+			{
+				const double cx = x[2*(pc + dc*f + d)    ];
+				const double cy = x[2*(pc + dc*f + d) + 1];
+
+				vel.x += cx * basis(p,d);
+				vel.y += cy * basis(p,d);
+			}
+
+			pp += vel;
+		}
+	}
 }
 
 void GpMotionFit::paramsToPos(

@@ -31,6 +31,8 @@ class ReferenceMap;
 class ObservationModel;
 class MicrographHandler;
 
+class M11FitLoader;
+
 class MotionEstimator
 {
     public:
@@ -152,6 +154,7 @@ class MotionEstimator
             const std::vector<Image<RFLOAT>>& dmgWeight,
             int ogmg,
             MicrographHandler& mh,
+            M11FitLoader* m11Loader,
             int nthreads,
             int cropRadius,
             std::vector<std::vector<Image<Complex>>>& movie,

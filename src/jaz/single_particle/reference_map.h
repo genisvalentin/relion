@@ -60,7 +60,10 @@ class ReferenceMap
 
 		void read(IOParser& parser, int argc, char *argv[]);
 		// With no projectors, load only reference geometry and FSC weights.
-		void load(int verb, bool debug, bool buildProjectors = true);
+		// I100: externalProjectors[h], when non-NULL, is a caller-owned buffer
+		// that projector h is built into instead of allocating its own data.
+		void load(int verb, bool debug, bool buildProjectors = true,
+		          Complex* const* externalProjectors = NULL);
 
 		Image<RFLOAT> getHollowWeight(double kmin_ang, int s_out, double angpix_out);
 

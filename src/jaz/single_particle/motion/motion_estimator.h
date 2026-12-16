@@ -31,6 +31,9 @@ class ReferenceMap;
 class ObservationModel;
 class MicrographHandler;
 
+class M11FitLoader;
+struct M11FastObs;
+
 class MotionEstimator
 {
     public:
@@ -100,6 +103,11 @@ class MotionEstimator
 		
 		int getVerbosity();
 		void setVerbosity(int v);
+		void setLocalMpiRanks(int n, int rank = 0)
+		{
+			local_mpi_ranks = (n > 0) ? n : 1;
+			local_mpi_rank = (rank >= 0 && rank < local_mpi_ranks) ? rank : 0;
+		}
 
 
     protected:
@@ -107,7 +115,8 @@ class MotionEstimator
             bool paramsRead, ready;
 
             // read from cmd line
-            int maxEDs, maxIters, globOffMax, group;
+            int maxEDs, maxIters, globOffMax, group, mg_workers, cc_crop_radius, local_mpi_ranks, local_mpi_rank;
+            std::string mg_bind;
 
             bool unregGlob, globOff, cutoffOut,
                 diag, expKer, global_init, debugOpt,
@@ -143,7 +152,50 @@ class MotionEstimator
             const MetaDataTable& mdt,
             std::vector<Image<RFLOAT>>& tables,
             std::vector<Image<RFLOAT>>& weights0,
-            std::vector<Image<RFLOAT>>& weights1);
+            std::vector<Image<RFLOAT>>& weights1,
+            int nthreads = -1);
+
+        void prepMicrographInternal(
+            const MetaDataTable& mdt, std::vector<ParFourierTransformer>& fts,
+            const std::vector<Image<RFLOAT>>& dmgWeight,
+            int ogmg,
+            MicrographHandler& mh,
+            M11FitLoader* m11Loader,
+            int nthreads,
+            int cropRadius,
+            std::vector<std::vector<Image<Complex>>>& movie,
+            std::vector<std::vector<Image<RFLOAT>>>& movieCC,
+            std::vector<gravis::d2Vector>& positions,
+            std::vector<std::vector<gravis::d2Vector>>& initialTracks,
+            std::vector<gravis::d2Vector>& globComp,
+            std::vector<std::vector<gravis::t2Vector<int>>>& cropOrigins,
+            bool& usedCrop,
+            std::vector<double>& sigma2Out);
+
+        bool m11FastSupported() const;
+
+        // Done: tracks/FCC computed; Unsupported: input not handled by the
+        // fast loader (M11 exact or stock loader next); LoadFailed: reading
+        // failed (stock reader next, which reports/skips as stock does)
+        enum class M11FastResult { Done, Unsupported, LoadFailed };
+
+        M11FastResult m11FastFit(
+            const MetaDataTable& mdt, int ogmg,
+            MicrographHandler& mh, M11FitLoader& loader, M11FastObs& obs,
+            int nthreads, int cropRadius, bool do_update_FCC,
+            std::vector<gravis::d2Vector>& positions,
+            std::vector<std::vector<gravis::d2Vector>>& tracksOut, bool& hasNaNs,
+            Image<RFLOAT>& table, Image<RFLOAT>& weight0, Image<RFLOAT>& weight1);
+
+        std::vector<std::vector<gravis::d2Vector>> optimizeInternal(
+            const std::vector<std::vector<Image<double>>>& movieCC,
+            const std::vector<std::vector<gravis::d2Vector>>& inTracks,
+            double sig_vel_px, double sig_acc_px, double sig_div_px,
+            const std::vector<gravis::d2Vector>& positions,
+            const std::vector<gravis::d2Vector>& globComp,
+            int nthreads,
+            const std::vector<std::vector<gravis::t2Vector<int>>>* cropOrigins,
+            bool* outOfBounds) const;
 		
 		void writeFCC(
 			const std::vector<Image<RFLOAT>>& fccData,

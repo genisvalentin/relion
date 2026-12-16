@@ -31,6 +31,14 @@ constexpr bool allowsVoltaPaths(int computeMajor)
     return allows(computeMajor, 7);
 }
 
+// v17: the inline BP8 backprojector is the default on Pascal single precision (RELION_PASCAL_BP8=0
+// restores the scalar tiled kernel). This is separate from the Volta-only BB7 warp-matching path,
+// which stays behind allowsVoltaPaths.
+constexpr bool allowsPascalBp8(int computeMajor, bool requested, bool singlePrecision)
+{
+    return requested && singlePrecision && computeMajor == 6 && allows(computeMajor, 6);
+}
+
 constexpr bool allowsTf32(int computeMajor)
 {
     return allows(computeMajor, 8);

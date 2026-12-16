@@ -185,7 +185,7 @@ void CtfRefiner::init()
 		std::cout << " + Reading references ..." << std::endl;
 	}
 
-	reference.load(verb, debug);
+	loadReference(verb, debug);
 
 	// Get dimensions
 	int s = reference.s;
@@ -233,6 +233,11 @@ void CtfRefiner::init()
 	{
 		unfinishedMdts = allMdts;
 	}
+}
+
+void CtfRefiner::loadReference(int verb, bool debug)
+{
+	reference.load(verb, debug);
 }
 
 void CtfRefiner::processSubsetMicrographs(long g_start, long g_end)

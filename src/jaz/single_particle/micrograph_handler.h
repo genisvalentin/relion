@@ -23,12 +23,32 @@
 
 #include <string>
 #include <map>
+#include <memory>
+#include <mutex>
+#include <vector>
 
 #include <src/jaz/gravis/t2Vector.h>
 #include <src/jaz/single_particle/parallel_ft.h>
 
 #include <src/micrograph_model.h>
 #include <src/image.h>
+
+class ScratchMovieStager;
+
+// POL-M11: one read-only gain reference per file and process, shared by all
+// micrograph workers (each worker used to hold its own 512 MB double copy),
+// with its zero-gain pixel list and an optional exact single-precision copy.
+struct MovieGain
+{
+	Image<RFLOAT> img;
+	std::vector<long> zeros;      // pixels with gain == 0 (defects)
+	std::vector<float> f;         // float copy (valid if fExact)
+	bool fExact = false;
+	bool fReady = false;
+	std::mutex fMutex;
+
+	const float* floatCopy(int threads); // NULL unless every value is a float
+};
 
 class MicrographHandler
 {
@@ -46,6 +66,17 @@ class MicrographHandler
 		std::string corrMicFn;
 	
 		gravis::t2Vector<int> micrograph_size;
+
+		// POL-M09: optional node-local scratch staging of movies (shared by
+		// all copies of this handler); null = read movies in place.
+		std::shared_ptr<ScratchMovieStager> stager;
+
+		// POL-M10: wall time spent in loadMovie decoding (read + gain/defect)
+		// and in particle extraction + forward FFT, for phase reports.
+		double timeRead = 0.0, timeExtract = 0.0;
+
+	// drop this handler's hold on its current staged movie
+	void releaseMovieLease();
 
 
 	// initialise corrected/uncorrected micrograph dictionary, then
@@ -97,6 +128,21 @@ class MicrographHandler
 		bool unregGlob, 
 		std::vector<gravis::d2Vector>& globalComponent_out);
 
+	// POL-M11: loadMovie's metadata/gain/defect/staging preamble. After it
+	// returns, gainRef()/defectMask() hold this movie's corrections.
+	bool prepareMovieSource(
+		const MetaDataTable& mdt, FileName& readFn,
+		bool& hasGain, bool& hasDefect, bool& isEER);
+
+	Image<RFLOAT>& gainRef() { return lastGain->img; }
+	// canonical (metadata) movie filename of the last prepared movie, independent of staging
+	const std::string& canonicalMovieName() const { return last_movieFn; }
+	// changes whenever the defect mask is rebuilt or augmented (process-wide unique)
+	long defectMaskGeneration() const { return defectMaskGen; }
+	MovieGain* gainEntry() { return lastGain.get(); }
+	const std::string& gainFilename() const { return last_gainFn; }
+	MultidimArray<bool>& defectMask() { return lastDefectMask; }
+
 	std::string getMicrographMetadataFilename(
 			const MetaDataTable& mdt,
 			bool die_on_error);
@@ -113,9 +159,25 @@ class MicrographHandler
 
 	protected:
 
-		Image<RFLOAT> lastGainRef;
+		std::shared_ptr<MovieGain> lastGain;
+
+		static std::shared_ptr<MovieGain> sharedGain(const std::string& fn);
+		static void findZeroGain(MovieGain& g);
 		MultidimArray<bool> lastDefectMask;
 		std::string last_gainFn, last_movieFn;
+		long defectMaskGen = 0;
+		static long nextDefectMaskGeneration();
+
+		// NEON CPU transfer: --sbs requests every frame separately. Keep the
+		// parsed per-movie metadata and the gain-combined defect mask for the
+		// current movie only (no decoded frames). Plain values: per-worker
+		// copies of this handler (POL-M05 A) stay independent.
+		std::string cached_metaFn, cached_movieFn, cached_gainFn;
+		bool cached_hasDefect, cached_isEER, cached_maskNeedsGain;
+		int cached_eerUpsampling, cached_eerGrouping;
+
+		std::shared_ptr<void> movieLease;
+		std::string leasedMetaFn, leasedReadFn;
 	
 		std::map<std::string, std::string> mic2meta;
 

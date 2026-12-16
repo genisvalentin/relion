@@ -42,6 +42,9 @@ public:
      */
     void read(int argc, char **argv);
 
+	// I99: transform references on the leader only, then broadcast.
+    void loadReference(int verb, bool debug) override;
+
 	// Parallelized run function
     void run();
 

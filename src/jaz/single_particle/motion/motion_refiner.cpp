@@ -38,6 +38,8 @@
 #include "gp_motion_fit.h"
 #include "motion_helper.h"
 
+#include <unistd.h>
+
 using namespace gravis;
 
 namespace
@@ -127,6 +129,12 @@ void MotionRefiner::read(int argc, char **argv)
 	maxMG = textToInteger(parser.getOption("--max_MG", "Last micrograph index (default is to process all)", "-1"));
 	
 	micrographHandler.saveMem = parser.checkOption("--sbs", "Load movies slice-by-slice to save memory (slower)");
+
+	scratchOpts.dir = parser.getOption("--scratch_dir", "Node-local directory to stage movies ahead of use (POL-M09; default: off)", "");
+	scratchOpts.ahead = textToInteger(parser.getOption("--scratch_ahead", "Number of movies staged ahead of the one in use", "2"));
+	scratchOpts.keepGb = textToDouble(parser.getOption("--scratch_keep_gb", "Staged movies kept on scratch for frame recombination [GiB] (-1: as much as space allows)", "-1"));
+	scratchOpts.reserveGb = textToDouble(parser.getOption("--scratch_reserve_gb", "Free scratch space left unused [GiB]", "10"));
+	scratchOpts.maxGb = textToDouble(parser.getOption("--scratch_max_gb", "Scratch space this rank may use [GiB] (-1: equal share of the free space per rank on the node)", "-1"));
 	
 	parser.addSection("Expert options");
 	
@@ -368,12 +376,30 @@ void MotionRefiner::init()
 	if (!needsProjectors && !recombineFrames)
 		exit(0); //TODO: To be replaced with RELION_EXIT_SUCCESS
 
+	// Start copying the first movies while the references are prepared.
+	if (!scratchOpts.dir.empty() && !estimateParams && (estimateMotion || recombineFrames))
+	{
+		char host[256] = "host";
+		gethostname(host, sizeof(host) - 1);
+		const std::string tag = std::string(host) + "_" + std::to_string((long)getpid());
+		micrographHandler.stager = std::make_shared<ScratchMovieStager>(scratchOpts, tag);
+		if (verb > 0)
+		{
+			std::cout << " + POL-M09: staging movies in " << scratchOpts.dir << " ("
+			          << scratchOpts.ahead << " ahead, keep " << scratchOpts.keepGb
+			          << " GiB, reserve " << scratchOpts.reserveGb << " GiB, up to "
+			          << micrographHandler.stager->capacityBytes() / double(1ull << 30)
+			          << " GiB per rank)" << std::endl;
+		}
+		scheduleFirstScratchPass();
+	}
+
 	if (verb > 0) std::cout << " + Reading references ..." << std::endl;
 	// A recombination-only resume needs the grid and FSC cutoff, not map voxels.
 	{
 		const ScopedReferenceFFTThreads fftThreads(needsProjectors ? reference_threads : 1,
 		                                           needsProjectors ? verb : 0);
-		reference.load(verb, debug, needsProjectors);
+		loadReference(verb, debug, needsProjectors);
 	}
 	micrographHandler.validatePixelSize(reference.angpix);
 
@@ -398,12 +424,52 @@ void MotionRefiner::init()
 	}
 }
 
+void MotionRefiner::loadReference(int verb, bool debug, bool buildProjectors)
+{
+	reference.load(verb, debug, buildProjectors);
+}
+
+void MotionRefiner::stageMicrographs(
+		const std::vector<MetaDataTable>& mdts, long first, long last, bool retain)
+{
+	if (!micrographHandler.stager) return;
+
+	std::vector<std::string> metaFns;
+	for (long g = std::max(0L, first); g <= last && g < (long)mdts.size(); g++)
+	{
+		const std::string m = micrographHandler.getMicrographMetadataFilename(mdts[g], false);
+		if (!m.empty() && (metaFns.empty() || metaFns.back() != m)) metaFns.push_back(m);
+	}
+	micrographHandler.stager->setSchedule(metaFns, retain);
+}
+
+void MotionRefiner::scheduleFirstScratchPass()
+{
+	const int lastTotal = lastTotalMicrographForFCC();
+	if (estimateMotion)
+	{
+		stageMicrographs(motionMdts, 0, subtractFinishedMicrographs(lastTotal, motionUnfinished), recombineFrames);
+	}
+	else if (recombineFrames)
+	{
+		stageMicrographs(recombMdts, 0, subtractFinishedMicrographs(lastTotal, recombUnfinished), false);
+	}
+}
+
+void MotionRefiner::finishScratch(const std::string& who)
+{
+	if (!micrographHandler.stager) return;
+	std::cout << " + POL-M09 scratch" << who << ": " << micrographHandler.stager->summary() << std::endl;
+	micrographHandler.releaseMovieLease();
+	micrographHandler.stager.reset();
+}
+
 void MotionRefiner::run()
 {
 	if (estimateParams)
 	{
 		motionParamEstimator.run();
-		
+		finishScratch("");
 		return;
 		// @TODO: apply the optimized parameters, then continue with motion estimation
 	}
@@ -424,6 +490,7 @@ void MotionRefiner::run()
 	if (estimateMotion)
 	{
 		motionEstimator.process(motionMdts, 0, lastMotionMgForFCC, true);
+		micrographHandler.releaseMovieLease();
 	}
 	
 	if (recombineFrames)
@@ -438,7 +505,9 @@ void MotionRefiner::run()
 			nr_omp_threads, outPath, debug,
 			&reference, &obsModel, &micrographHandler);
 		
+		stageMicrographs(recombMdts, 0, lastRecombMgForFCC, false);
 		frameRecombiner.process(recombMdts, 0, lastRecombMgForFCC);
+		micrographHandler.releaseMovieLease();
 
 
 		// Then, align and recombine in an alternating pattern to minimize disk I/O:
@@ -455,6 +524,7 @@ void MotionRefiner::run()
 			init_progress_bar(mgc - firstTotalMgWithoutFCC);
 		}
 
+		stageMicrographs(chosenMdts, firstTotalMgWithoutFCC, mgc - 1, false);
 		for (int m = firstTotalMgWithoutFCC; m < mgc; m++)
 		{
 			// TODO: TAKANORI: micrograph handler can cache movie frames to avoid reading movies twice.
@@ -485,9 +555,12 @@ void MotionRefiner::run()
 	}
 	else
 	{
+		stageMicrographs(motionMdts, firstMotionMgWithoutFCC, (long)motionMdts.size() - 1, false);
 		motionEstimator.process(motionMdts, firstMotionMgWithoutFCC, motionMdts.size()-1, true);
 	}
 	
+	finishScratch("");
+
 	if (generateStar)
 	{
 		combineEPSAndSTARfiles();

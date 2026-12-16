@@ -83,8 +83,9 @@ std::vector<std::vector<Image<Complex>>> SpaExtraction::extractMovieStackFS(
 		const int t = omp_get_thread_num();
 		for (long p = first; p < end; p++)
 		{
-
-			out[p][f] = Image<Complex>(sqMg,sqMg);
+			// POL-M10: no full sqMg x sqMg complex placeholder per particle-frame
+			// (41 MB allocated, zeroed and discarded at a 1600 px window); both
+			// branches below assign the result.
 
 			double xpC, ypC;
 
@@ -135,8 +136,39 @@ std::vector<std::vector<Image<Complex>>> SpaExtraction::extractMovieStackFS(
 			}
 			else
 			{
-				fts[t].FourierTransform(aux0[t](), aux1[t]());
-				out[p][f] = FilterHelper::cropCorner2D(aux1[t], boxSize/2+1, boxSize);
+				// POL-M10: same values as FourierTransform (normalises every
+				// coefficient by /= size) followed by cropCorner2D, but only the
+				// kept corner is normalised and copied, straight from the
+				// transformer's buffer (no full-size copy).
+				fts[t].setReal(aux0[t]());
+#ifdef RELION_SINGLE_PRECISION
+				fftwf_execute_dft_r2c(fts[t].fPlanForward, MULTIDIM_ARRAY(aux0[t]()),
+						(fftwf_complex*) MULTIDIM_ARRAY(fts[t].fFourier));
+#else
+				fftw_execute_dft_r2c(fts[t].fPlanForward, MULTIDIM_ARRAY(aux0[t]()),
+						(fftw_complex*) MULTIDIM_ARRAY(fts[t].fFourier));
+#endif
+				const unsigned long size = MULTIDIM_SIZE(aux0[t]());
+				const MultidimArray<Complex>& F = fts[t].fFourier;
+				const int h1 = YSIZE(F), w1 = XSIZE(F);
+				const int w = boxSize/2 + 1, h = boxSize;
+
+				out[p][f] = Image<Complex>(w, h);
+				MultidimArray<Complex>& O = out[p][f].data;
+
+				for (int y0 = 0; y0 < h; y0++)
+				{
+					const int y1 = y0 < h/2 ? y0 : y0 - h;
+					if (y1 >= h1/2 || y1 < -h1/2) continue;
+					const int y = y1 < 0 ? y1 + h1 : y1;
+
+					for (int x = 0; x < w && x < w1; x++)
+					{
+						Complex v = DIRECT_A2D_ELEM(F, y, x);
+						v /= size;
+						DIRECT_A2D_ELEM(O, y0, x) = v;
+					}
+				}
 			}
 
 			out[p][f](0,0) = Complex(0.0,0.0);

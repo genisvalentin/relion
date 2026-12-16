@@ -19,6 +19,7 @@
  ***************************************************************************/
 
 #include "ctf_refiner_mpi.h"
+#include <src/jaz/single_particle/reference_map_mpi.h>
 
 void CtfRefinerMpi::read(int argc, char **argv)
 {
@@ -40,6 +41,11 @@ void CtfRefinerMpi::read(int argc, char **argv)
 
     // Print out MPI info
 	printMpiNodesMachineNames(*node);
+}
+
+void CtfRefinerMpi::loadReference(int verb, bool debug)
+{
+	loadAndDistributeReference(reference, node, verb, debug, true);
 }
 
 void CtfRefinerMpi::run()

@@ -24,6 +24,8 @@
 #include <string>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <vector>
 
 #include <src/jaz/gravis/t2Vector.h>
 #include <src/jaz/single_particle/parallel_ft.h>
@@ -32,6 +34,21 @@
 #include <src/image.h>
 
 class ScratchMovieStager;
+
+// POL-M11: one read-only gain reference per file and process, shared by all
+// micrograph workers (each worker used to hold its own 512 MB double copy),
+// with its zero-gain pixel list and an optional exact single-precision copy.
+struct MovieGain
+{
+	Image<RFLOAT> img;
+	std::vector<long> zeros;      // pixels with gain == 0 (defects)
+	std::vector<float> f;         // float copy (valid if fExact)
+	bool fExact = false;
+	bool fReady = false;
+	std::mutex fMutex;
+
+	const float* floatCopy(int threads); // NULL unless every value is a float
+};
 
 class MicrographHandler
 {
@@ -117,7 +134,9 @@ class MicrographHandler
 		const MetaDataTable& mdt, FileName& readFn,
 		bool& hasGain, bool& hasDefect, bool& isEER);
 
-	Image<RFLOAT>& gainRef() { return lastGainRef; }
+	Image<RFLOAT>& gainRef() { return lastGain->img; }
+	MovieGain* gainEntry() { return lastGain.get(); }
+	const std::string& gainFilename() const { return last_gainFn; }
 	MultidimArray<bool>& defectMask() { return lastDefectMask; }
 
 	std::string getMicrographMetadataFilename(
@@ -136,7 +155,10 @@ class MicrographHandler
 
 	protected:
 
-		Image<RFLOAT> lastGainRef;
+		std::shared_ptr<MovieGain> lastGain;
+
+		static std::shared_ptr<MovieGain> sharedGain(const std::string& fn);
+		static void findZeroGain(MovieGain& g);
 		MultidimArray<bool> lastDefectMask;
 		std::string last_gainFn, last_movieFn;
 

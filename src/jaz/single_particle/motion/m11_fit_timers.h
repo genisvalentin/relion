@@ -14,13 +14,13 @@ namespace m11
 {
 	enum Phase
 	{
-		LOAD = 0, DECODE, EXTRACT, NORM, TRACKS, PRED, WHITEN, CC, OPT, FCC, WRITE, NPHASE
+		LOAD = 0, SETUP, SRC, TIFFOPEN, DMASK, DECODE, DEFECT, EXTRACT, NORM, TRACKS, PRED, WHITEN, CC, OPT, FCC, WRITE, NPHASE
 	};
 
 	inline const char* phaseName(int i)
 	{
 		static const char* n[NPHASE] = {
-			"load", "decode", "extract", "norm", "tracks", "predict",
+			"load", "setup", "src", "tiffopen", "dmask", "decode", "defect", "extract", "norm", "tracks", "predict",
 			"whiten", "cc", "optimize", "fcc", "write"};
 		return n[i];
 	}

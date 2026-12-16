@@ -30,7 +30,8 @@ class MicrographHandler;
 struct M11FastObs
 {
 	int pc = 0, fc = 0, h = 0, wh = 0;
-	std::vector<float> data;    // [p][f][y][x] interleaved complex
+	std::unique_ptr<float[]> data; // [p][f][y][x] interleaved complex
+	size_t capacity = 0;
 	std::vector<double> power;  // [p][f]: sum of (x>0 ? 2 : 1)|z|^2
 	std::vector<double> spec;   // [p][f][r]: sum of |z|^2 over radial bin r
 	std::vector<int> rbin;      // [y][x]: radial bin (StackHelper::powerSpectrum)
@@ -42,7 +43,13 @@ struct M11FastObs
 		const bool geom = (h_ != h || wh_ != wh);
 		pc = pc_; fc = fc_; h = h_; wh = wh_;
 		const size_t n = (size_t) pc * fc * h * wh * 2;
-		if (data.size() < n) data.resize(n);
+		if (capacity < n)
+		{
+			// grow without copying or zero-filling (every element is written)
+			data.reset();
+			data.reset(new float[n]);
+			capacity = n;
+		}
 		power.assign((size_t) pc * fc, 0.0);
 		if (spec.size() < (size_t) pc * fc * wh) spec.resize((size_t) pc * fc * wh);
 
@@ -62,8 +69,8 @@ struct M11FastObs
 		}
 	}
 
-	float* at(long p, long f) { return data.data() + ((size_t) p * fc + f) * h * wh * 2; }
-	const float* at(long p, long f) const { return data.data() + ((size_t) p * fc + f) * h * wh * 2; }
+	float* at(long p, long f) { return data.get() + ((size_t) p * fc + f) * h * wh * 2; }
+	const float* at(long p, long f) const { return data.get() + ((size_t) p * fc + f) * h * wh * 2; }
 	double* specAt(long p, long f) { return spec.data() + ((size_t) p * fc + f) * wh; }
 };
 

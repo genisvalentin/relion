@@ -47,6 +47,7 @@
 #include <system_error>
 #include <thread>
 #include <omp.h>
+#include <sys/resource.h>
 
 using namespace gravis;
 
@@ -266,6 +267,8 @@ void MotionEstimator::process(
 
 	m11::fitStats().reset();
 	const auto m11Loop0 = std::chrono::steady_clock::now();
+	struct rusage m11Ru0;
+	getrusage(RUSAGE_SELF, &m11Ru0);
 	const double m11Read0 = micrographHandler->timeRead, m11Extract0 = micrographHandler->timeExtract;
 
 	std::atomic<long> next_g(g_start);
@@ -644,8 +647,12 @@ void MotionEstimator::process(
 		st.add(m11::EXTRACT, micrographHandler->timeExtract - m11Extract0);
 		const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - m11Loop0).count();
 		const long long nm = std::max(1LL, st.movies.load());
-		std::printf(" + M11 fit loop: %lld movies, %lld particles, wall %.2f s (%.2f s/movie), L-BFGS evals %lld\n",
-		            st.movies.load(), st.particles.load(), wall, wall / nm, st.evals.load());
+		struct rusage m11Ru1;
+		getrusage(RUSAGE_SELF, &m11Ru1);
+		const double cpu = (m11Ru1.ru_utime.tv_sec - m11Ru0.ru_utime.tv_sec) + 1e-6 * (m11Ru1.ru_utime.tv_usec - m11Ru0.ru_utime.tv_usec)
+		                 + (m11Ru1.ru_stime.tv_sec - m11Ru0.ru_stime.tv_sec) + 1e-6 * (m11Ru1.ru_stime.tv_usec - m11Ru0.ru_stime.tv_usec);
+		std::printf(" + M11 fit loop: %lld movies, %lld particles, wall %.2f s (%.2f s/movie), cpu %.1f s/movie, L-BFGS evals %lld\n",
+		            st.movies.load(), st.particles.load(), wall, wall / nm, cpu / nm, st.evals.load());
 		std::printf(" + M11 fit phases [s/movie, summed over workers]:");
 		for (int i = 0; i < m11::NPHASE; i++) std::printf(" %s %.3f", m11::phaseName(i), st.sec(i) / nm);
 		std::printf("\n");

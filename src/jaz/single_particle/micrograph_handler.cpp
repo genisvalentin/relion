@@ -366,6 +366,58 @@ void MicrographHandler::validatePixelSize(RFLOAT angpix) const
 	}
 }
 
+// POL-M11: process-wide shared gain references (read once per file).
+void MicrographHandler::findZeroGain(MovieGain& g)
+{
+	g.zeros.clear();
+	const long n = NZYXSIZE(g.img());
+	const RFLOAT* d = MULTIDIM_ARRAY(g.img());
+	for (long i = 0; i < n; i++)
+	{
+		if (d[i] == 0) g.zeros.push_back(i);
+	}
+}
+
+std::shared_ptr<MovieGain> MicrographHandler::sharedGain(const std::string& fn)
+{
+	static std::mutex m;
+	static std::map<std::string, std::weak_ptr<MovieGain>> cache;
+
+	std::lock_guard<std::mutex> lock(m);
+	std::shared_ptr<MovieGain> g = cache[fn].lock();
+	if (!g)
+	{
+		g = std::make_shared<MovieGain>();
+		g->img.read(fn);
+		findZeroGain(*g);
+		cache[fn] = g;
+	}
+	return g;
+}
+
+const float* MovieGain::floatCopy(int threads)
+{
+	std::lock_guard<std::mutex> lock(fMutex);
+	if (!fReady)
+	{
+		const long n = NZYXSIZE(img());
+		const RFLOAT* d = MULTIDIM_ARRAY(img());
+		f.resize(n);
+		int bad = 0;
+		#pragma omp parallel for num_threads(std::max(1, threads)) reduction(|:bad) schedule(static)
+		for (long i = 0; i < n; i++)
+		{
+			const float v = (float) d[i];
+			f[i] = v;
+			if ((RFLOAT) v != d[i]) bad = 1;
+		}
+		fExact = !bad;
+		if (!fExact) std::vector<float>().swap(f);
+		fReady = true;
+	}
+	return fExact ? f.data() : NULL;
+}
+
 // POL-M11: shared preamble of loadMovie: per-movie metadata/defect-mask cache,
 // staged read path and gain reference (unchanged logic, moved out of loadMovie).
 bool MicrographHandler::prepareMovieSource(
@@ -451,20 +503,26 @@ bool MicrographHandler::prepareMovieSource(
 					eer_upsampling = cached_eerUpsampling;
 				EERRenderer renderer;
 				renderer.read(movieFn, eer_upsampling);
-				renderer.loadEERGain(gainFn, lastGainRef());
+				lastGain = std::make_shared<MovieGain>();
+				renderer.loadEERGain(gainFn, lastGain->img());
+				findZeroGain(*lastGain);
 			}
 			else
 			{
-				lastGainRef.read(gainFn);
+				lastGain = sharedGain(gainFn);
 			}
 		}
 
 		// Mask pixels with zero gain (once per movie; the gain is fixed per movie)
 		if (cached_maskNeedsGain)
 		{
-			FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(lastDefectMask)
-				if (DIRECT_MULTIDIM_ELEM(lastGainRef(), n) == 0)
-					DIRECT_MULTIDIM_ELEM(lastDefectMask, n) = true;
+			// same pixels as the stock scan over the mask (sizes are checked by the readers)
+			const long nMask = NZYXSIZE(lastDefectMask);
+			for (long n : lastGain->zeros)
+			{
+				if (n >= nMask) break;
+				DIRECT_MULTIDIM_ELEM(lastDefectMask, n) = true;
+			}
 			cached_maskNeedsGain = false;
 		}
 	}
@@ -500,7 +558,8 @@ std::vector<std::vector<Image<Complex>>> MicrographHandler::loadMovie(
 
 	BufferedImage<float> muGraph;
 	
-	RawImage<RFLOAT> gainRef_new(lastGainRef);
+	Image<RFLOAT> noGain;
+	RawImage<RFLOAT> gainRef_new(mgHasGain? lastGain->img : noGain);
 	RawImage<bool> defectMask_new(lastDefectMask);
 	
 	RawImage<RFLOAT>* gainRefToUse = mgHasGain? &gainRef_new : 0;

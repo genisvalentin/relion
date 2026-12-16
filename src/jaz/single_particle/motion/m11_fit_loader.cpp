@@ -1,4 +1,5 @@
 #include "m11_fit_loader.h"
+#include "m11_fit_timers.h"
 
 #include <src/jaz/single_particle/micrograph_handler.h>
 #include <src/jaz/single_particle/parallel_ft.h>
@@ -346,6 +347,7 @@ bool M11FitLoader::loadImpl(
 	FileName readFn;
 	bool hasGain = false, hasDefect = false, isEER = false;
 	mh.prepareMovieSource(mdt, readFn, hasGain, hasDefect, isEER);
+	m11::fitStats().add(m11::SRC, since(t0));
 
 	if (isEER) return false;
 
@@ -364,7 +366,9 @@ bool M11FitLoader::loadImpl(
 
 	Impl& D = *d;
 
+	const auto tT0 = std::chrono::steady_clock::now();
 	if (!D.openTiff(readFn)) return false;
+	m11::fitStats().add(m11::TIFFOPEN, since(tT0));
 
 	const int frame0 = mh.firstFrame;
 	const int fc = mh.lastFrame - mh.firstFrame + 1;
@@ -391,10 +395,17 @@ bool M11FitLoader::loadImpl(
 		{
 			REPORT_ERROR_STR("MovieLoader::readDense: incompatible defect mask - size is different from " << readFn);
 		}
+		const auto tD0 = std::chrono::steady_clock::now();
 		D.buildDefects(m, readFn);
+		m11::fitStats().add(m11::DMASK, since(tD0));
 	}
 
 	const RFLOAT hot = mh.hotCutoff;
+	const float* gainF = 0;
+	if (gain && !(hot > 0.0) && !envIs("RELION_M11_GAINF", "0") && mh.gainEntry())
+	{
+		gainF = mh.gainEntry()->floatCopy(nthreads);
+	}
 	const bool stockRng = envIs("RELION_M11_STOCK_RNG", "1");
 	const bool fastFFT = fastOut != 0 || fastExtraction();
 
@@ -411,7 +422,9 @@ bool M11FitLoader::loadImpl(
 	}
 	B = std::max(1, std::min(std::min(B, 8), fc));
 
+	const auto tH0 = std::chrono::steady_clock::now();
 	D.ensureHandles(T);
+	m11::fitStats().add(m11::TIFFOPEN, since(tH0));
 	if (fastFFT) D.ensureFast(T, sqMg, wOut);
 	else D.ensureExtraction(T, sqMg);
 
@@ -449,6 +462,7 @@ bool M11FitLoader::loadImpl(
 
 	const uint64_t movieKey = hashString(readFn);
 	double tDec = 0, tDef = 0, tExt = 0;
+	m11::fitStats().add(m11::SETUP, since(t0));
 
 	for (int b0 = 0; b0 < fc; b0 += B)
 	{
@@ -506,6 +520,14 @@ bool M11FitLoader::loadImpl(
 							const RFLOAT gn = g ? g[x] : 1;
 							if (val > hot) val = hot;
 							dst[x] = -gn * val;
+						}
+					}
+					else if (gainF)
+					{
+						const float* gf = gainF + row * W;
+						for (long x = 0; x < W; x++)
+						{
+							dst[x] = -(gf[x] * (float) src[x]);
 						}
 					}
 					else if (g)
@@ -832,9 +854,11 @@ bool M11FitLoader::loadImpl(
 	tExtract = tExt;
 	tNorm = since(tN);
 
-	mh.timeRead += tDec + tDef;
-	mh.timeExtract += tExt;
+	m11::FitStats& st = m11::fitStats();
+	st.add(m11::DECODE, tDec);
+	st.add(m11::DEFECT, tDef);
+	st.add(m11::EXTRACT, tExt);
+	st.add(m11::NORM, tNorm);
 
-	(void) t0;
 	return true;
 }

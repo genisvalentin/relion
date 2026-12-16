@@ -2,6 +2,9 @@
 #include <src/pipeline_control.h>
 #include <string.h>
 #include <stdio.h>
+#include <cerrno>
+#include <sys/stat.h>
+#include <sys/types.h>
 
 
 std::vector<double> ZIO::readDoubles(std::string fn)
@@ -194,11 +197,35 @@ bool ZIO::endsWith(const std::string &string, const std::string &prefix)
 
 void ZIO::makeDir(const std::string& dir)
 {
-	int res = system(("mkdir -p "+dir).c_str());
+	// Equivalent of `mkdir -p`, without system(): forking /bin/sh from a large,
+	// multithreaded MPI rank fails under memory pressure (fork ENOMEM/EAGAIN)
+	// and loses the reason. EEXIST is success, so concurrent callers are safe.
+	if (dir.empty()) return;
 
-	if (res)
+	struct stat st;
+
+	for (size_t end = dir.find('/', 1); ; end = dir.find('/', end + 1))
 	{
-		REPORT_ERROR("ZIO::makeDir: unable to create directory: " + dir);
+		const std::string prefix = dir.substr(0, end);
+
+		if (!prefix.empty() && mkdir(prefix.c_str(), 0777) != 0)
+		{
+			// Like coreutils: an existing directory is success whatever the
+			// errno (EEXIST, or EACCES/EROFS on some mounts).
+			const int err = errno;
+			if (stat(prefix.c_str(), &st) != 0 || !S_ISDIR(st.st_mode))
+			{
+				REPORT_ERROR("ZIO::makeDir: unable to create directory: " + prefix
+				             + " (" + strerror(err) + ")");
+			}
+		}
+
+		if (end == std::string::npos) break;
+	}
+
+	if (stat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode))
+	{
+		REPORT_ERROR("ZIO::makeDir: not a directory: " + dir);
 	}
 }
 

@@ -28,6 +28,20 @@ void MotionRefinerMpi::read(int argc, char **argv)
 	
 	// First read in non-parallelisation-dependent variables
 	MotionRefiner::read(argc, argv);
+
+	{
+		MPI_Comm shm_comm = MPI_COMM_NULL;
+		int local_ranks = 1, local_rank = 0;
+		if (MPI_Comm_split_type(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL, &shm_comm) == MPI_SUCCESS
+			&& shm_comm != MPI_COMM_NULL)
+		{
+			MPI_Comm_size(shm_comm, &local_ranks);
+			MPI_Comm_rank(shm_comm, &local_rank);
+			MPI_Comm_free(&shm_comm);
+		}
+		motionEstimator.setLocalMpiRanks(local_ranks, local_rank);
+		scratchOpts.localRanks = local_ranks;
+	}
 	
 	// Don't put any output to screen for mpi followers!
 	verb = (node->isLeader()) ? verb : 0;
@@ -51,6 +65,27 @@ void MotionRefinerMpi::read(int argc, char **argv)
 void MotionRefinerMpi::loadReference(int verb, bool debug, bool buildProjectors)
 {
 	loadAndDistributeReference(reference, node, verb, debug, buildProjectors);
+}
+
+void MotionRefinerMpi::scheduleFirstScratchPass()
+{
+	// Same blocks as runWithFccUpdate (fit) and runWithRecombination (recombine):
+	// with the default --B_parts both are the same micrographs on this rank,
+	// so copies retained after fitting are re-used by frame recombination.
+	const int lastTotal = lastTotalMicrographForFCC();
+	long first = 0, last = -1;
+	if (estimateMotion)
+	{
+		divide_equally(subtractFinishedMicrographs(lastTotal, motionUnfinished) + 1,
+		               node->size, node->rank, first, last);
+		stageMicrographs(motionMdts, first, last, recombineFrames);
+	}
+	else if (recombineFrames)
+	{
+		divide_equally(subtractFinishedMicrographs(lastTotal, recombUnfinished) + 1,
+		               node->size, node->rank, first, last);
+		stageMicrographs(recombMdts, first, last, false);
+	}
 }
 
 void MotionRefinerMpi::runWithFccUpdate()
@@ -91,6 +126,7 @@ void MotionRefinerMpi::runWithFccUpdate()
 		}
 		
 		motionEstimator.process(motionMdts, my_first_motion_micrograph_FCC, my_last_motion_micrograph_FCC, true);
+		micrographHandler.releaseMovieLease();
 	}
 
 	if (debug)
@@ -161,8 +197,9 @@ void MotionRefinerMpi::runWithRecombination()
 						 " ... " << my_last_recomb_micrograph_FCC << '(' << recomb2total[my_last_recomb_micrograph_FCC] << ')' << "\n";
 		}
 		
+		stageMicrographs(recombMdts, my_first_recomb_micrograph_FCC, my_last_recomb_micrograph_FCC, false);
 		frameRecombiner.process(recombMdts, my_first_recomb_micrograph_FCC, my_last_recomb_micrograph_FCC);
-		
+		micrographHandler.releaseMovieLease();
 
 		// Then, align and recombine in an alternating pattern to minimize disk I/O:
 
@@ -178,6 +215,7 @@ void MotionRefinerMpi::runWithRecombination()
 			init_progress_bar(left);
 		}
 
+		stageMicrographs(chosenMdts, my_first_total_micrograph_no_FCC, my_last_total_micrograph_no_FCC, false);
 		for (int m = my_first_total_micrograph_no_FCC; m <= my_last_total_micrograph_no_FCC; m++)
 		{
 			if (estimateMotion && motionUnfinished[m])
@@ -237,6 +275,7 @@ void MotionRefinerMpi::runWithRecombination()
 						 " ... " << my_last_motion_micrograph_no_FCC << '(' << motion2total[my_last_motion_micrograph_no_FCC] << ')' << "\n";
 		}
 
+		stageMicrographs(motionMdts, my_first_motion_micrograph_no_FCC, my_last_motion_micrograph_no_FCC, false);
 		motionEstimator.process(
 				motionMdts, my_first_motion_micrograph_no_FCC, my_last_motion_micrograph_no_FCC, false);
 	}
@@ -247,6 +286,8 @@ void MotionRefinerMpi::runWithRecombination()
 				  << "end post-FCC batch \n";
 	}
 	
+	finishScratch(" (rank " + std::to_string(node->rank) + ")");
+
 	MPI_Barrier(MPI_COMM_WORLD);
 	
 	if (generateStar && node->isLeader())

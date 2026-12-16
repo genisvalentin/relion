@@ -19,6 +19,7 @@
  ***************************************************************************/
 
 #include <src/jaz/single_particle/fsc_helper.h>
+#include <algorithm>
 #include <src/jaz/gravis/t2Matrix.h>
 #include <src/jaz/optimization/nelder_mead.h>
 
@@ -146,7 +147,8 @@ void FscHelper::updateFscTable(const Image<Complex> &frame,
                                Image<RFLOAT> &weight0,
                                Image<RFLOAT> &weight1)
 {
-    const int w = prediction.data.xdim;
+    // POL-M11: bound by the destination row too (prediction wider than the table)
+    const int w = std::min((int) prediction.data.xdim, (int) table.data.xdim);
 
     FOR_ALL_ELEMENTS_IN_FFTW_TRANSFORM(frame())
     {

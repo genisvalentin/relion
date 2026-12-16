@@ -45,6 +45,9 @@ public:
 
 	// I99: transform references on the leader only, then broadcast.
     void loadReference(int verb, bool debug, bool buildProjectors) override;
+
+	// POL-M09: stage this rank's block of the first pass.
+	void scheduleFirstScratchPass() override;
 	
 	// For the first fraction, align movies and update the FCC
 	void runWithFccUpdate();

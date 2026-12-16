@@ -35,6 +35,9 @@
 #include <src/jaz/util/zio.h>
 #include <src/filename.h>
 
+#include <chrono>
+#include <iomanip>
+
 using namespace gravis;
 
 FrameRecombiner::FrameRecombiner()
@@ -251,6 +254,14 @@ void FrameRecombiner::process(const std::vector<MetaDataTable>& mdts, long g_sta
 	int pctot = 0;
 	long nr_done = 0;
 
+	// POL-M10 phase report: where recombination wall time goes on this rank.
+	const double read0 = micrographHandler->timeRead, extract0 = micrographHandler->timeExtract;
+	double tLoad = 0.0, tSum = 0.0, tFinal = 0.0, tWrite = 0.0;
+	long nFrames = 0, nParticleFrames = 0;
+	const auto tProc0 = std::chrono::steady_clock::now();
+	auto since = [](std::chrono::steady_clock::time_point a) {
+		return std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count(); };
+
 	for (long g = g_start; g <= g_end; g++)
 	{
 		// Abort through the pipeline_control system, TODO: check how this goes with MPI....
@@ -325,9 +336,14 @@ void FrameRecombiner::process(const std::vector<MetaDataTable>& mdts, long g_sta
 		// CompressedMRCReader (and probably EERRenderer).
 		if (readAtOnce)
 		{
+			auto tl = std::chrono::steady_clock::now();
 			std::vector<std::vector<Image<Complex>>> fullFrame = micrographHandler->loadMovie(
 						mdtOut, s_out[ogmg], angpix_out[ogmg], fts,
 						&priorShift, &shift, data_angpix[ogmg]);
+			tLoad += since(tl);
+			nFrames += fc;
+			nParticleFrames += (long)pc * fc;
+			auto ts = std::chrono::steady_clock::now();
 
 			for (int f = 0; f < fc; f++)
 			{
@@ -345,6 +361,7 @@ void FrameRecombiner::process(const std::vector<MetaDataTable>& mdts, long g_sta
 					}
 				}
 			}
+			tSum += since(ts);
 		}
 		else
 		{
@@ -357,9 +374,14 @@ void FrameRecombiner::process(const std::vector<MetaDataTable>& mdts, long g_sta
 					priorShift_f[p] = {priorShift[p][f]};
 				}
 
+				auto tl = std::chrono::steady_clock::now();
 				std::vector<std::vector<Image<Complex>>> fullFrame = micrographHandler->loadMovie(
 							mdtOut, s_out[ogmg], angpix_out[ogmg], fts,
 							&priorShift_f, &shift, data_angpix[ogmg], f);
+				tLoad += since(tl);
+				nFrames++;
+				nParticleFrames += pc;
+				auto ts = std::chrono::steady_clock::now();
 
 				#pragma omp parallel for num_threads(nr_omp_threads)
 				for (int p = 0; p < pc; p++)
@@ -374,9 +396,11 @@ void FrameRecombiner::process(const std::vector<MetaDataTable>& mdts, long g_sta
 						sumStack(x,y,p) += freqWeights[ogmg][f](y,x) * obs(x,y);
 					}
 				}
+				tSum += since(ts);
 			}
 		}
 
+		auto tf = std::chrono::steady_clock::now();
 		Image<RFLOAT> outStack_xmipp(out_size, out_size, 1, pc);
 		RawImage<RFLOAT> outStack(outStack_xmipp);
 
@@ -417,6 +441,9 @@ void FrameRecombiner::process(const std::vector<MetaDataTable>& mdts, long g_sta
 			Padding::copyUnpaddedCenter2D_full(real, outSlice);
 		}
 		
+		tFinal += since(tf);
+		auto tw = std::chrono::steady_clock::now();
+
 		std::string stackFn = fn_root + "_shiny" + suffix + ".mrcs";
 		
 		outStack_xmipp.setSamplingRateInHeader(angpix_out[ogmg]);
@@ -428,6 +455,7 @@ void FrameRecombiner::process(const std::vector<MetaDataTable>& mdts, long g_sta
 		}
 
 		mdtOut.write(fn_root + "_shiny" + suffix + ".star");
+		tWrite += since(tw);
 
 		nr_done++;
 
@@ -440,6 +468,20 @@ void FrameRecombiner::process(const std::vector<MetaDataTable>& mdts, long g_sta
 	if (verb > 0)
 	{
 		progress_bar(my_nr_micrographs);
+
+		const double total = since(tProc0);
+		const double tRead = micrographHandler->timeRead - read0;
+		const double tExtract = micrographHandler->timeExtract - extract0;
+		if (nr_done > 0)
+		std::cout << std::fixed << std::setprecision(2)
+		          << " + POL-M10 recombination (this rank): " << nr_done << " micrographs, "
+		          << nFrames << " frame loads, " << nParticleFrames << " particle-frames, wall " << total << " s ="
+		          << " decode " << tRead << " + extract/FFT " << tExtract
+		          << " + other load " << std::max(0.0, tLoad - tRead - tExtract)
+		          << " + shift/sum " << tSum << " + finalize " << tFinal
+		          << " + write " << tWrite
+		          << " + rest " << std::max(0.0, total - tLoad - tSum - tFinal - tWrite) << " s"
+		          << std::defaultfloat << std::endl;
 	}
 }
 

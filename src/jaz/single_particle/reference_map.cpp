@@ -24,6 +24,7 @@
 #include "img_proc/image_op.h"
 #include "refinement_helper.h"
 #include "motion/motion_helper.h"
+#include "motion/m11_omp_error.h"
 #include "new_ft.h"
 #include "vtk_helper.h"
 #include <src/backprojector.h>
@@ -278,11 +279,21 @@ std::vector<Image<Complex>> ReferenceMap::predictAll(
 
 	const int pc = mdt.numberOfObjects();
 
+	// POL-M11: an exception must not escape the OpenMP region (std::terminate);
+	// carry the first one out and rethrow it after the join
+	m11::OmpError err;
+
 	#pragma omp parallel for num_threads(threads)
 	for (int p = 0; p < pc; p++)
 	{
-		out[p] = predict(mdt, p, obs, hs, applyCtf, applyTilt, applyShift, applyMtf, applyCtfPadding);
+		if (err.failed()) continue;
+		try
+		{
+			out[p] = predict(mdt, p, obs, hs, applyCtf, applyTilt, applyShift, applyMtf, applyCtfPadding);
+		}
+		catch (...) { err.capture(); }
 	}
+	err.rethrow();
 
 	return out;
 }

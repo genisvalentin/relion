@@ -22,6 +22,10 @@
 #include <src/jaz/single_particle/stack_helper.h>
 #include <src/jaz/single_particle/movie_loader.h>
 #include <src/jaz/single_particle/spa_extraction.h>
+#include <src/jaz/single_particle/scratch_stager.h>
+
+#include <atomic>
+#include <chrono>
 
 
 using namespace gravis;
@@ -36,6 +40,11 @@ MicrographHandler::MicrographHandler()
 	  ready(false),
 	  last_gainFn(""),
 	  last_movieFn(""),
+	  cached_hasDefect(false),
+	  cached_isEER(false),
+	  cached_maskNeedsGain(false),
+	  cached_eerUpsampling(-1),
+	  cached_eerGrouping(-1),
 	  corrMicFn(""),
 	  eer_upsampling(-1),
 	  eer_grouping(-1)
@@ -86,6 +95,13 @@ void MicrographHandler::init(
 	loadInitial(mdts, verb, fc, dosePerFrame, metaFn);
 
 	ready = true;
+}
+
+void MicrographHandler::releaseMovieLease()
+{
+	movieLease.reset();
+	leasedMetaFn.clear();
+	leasedReadFn.clear();
 }
 
 std::vector<MetaDataTable> MicrographHandler::cullMissingMovies(
@@ -351,6 +367,190 @@ void MicrographHandler::validatePixelSize(RFLOAT angpix) const
 	}
 }
 
+long MicrographHandler::nextDefectMaskGeneration()
+{
+	static std::atomic<long> gen(0);
+	return ++gen;
+}
+
+// POL-M11: process-wide shared gain references (read once per file).
+void MicrographHandler::findZeroGain(MovieGain& g)
+{
+	g.zeros.clear();
+	const long n = NZYXSIZE(g.img());
+	const RFLOAT* d = MULTIDIM_ARRAY(g.img());
+	for (long i = 0; i < n; i++)
+	{
+		if (d[i] == 0) g.zeros.push_back(i);
+	}
+}
+
+std::shared_ptr<MovieGain> MicrographHandler::sharedGain(const std::string& fn)
+{
+	static std::mutex m;
+	static std::map<std::string, std::weak_ptr<MovieGain>> cache;
+
+	std::lock_guard<std::mutex> lock(m);
+	std::shared_ptr<MovieGain> g = cache[fn].lock();
+	if (!g)
+	{
+		// read into a fresh entry; publish it only after a successful read
+		std::shared_ptr<MovieGain> fresh = std::make_shared<MovieGain>();
+		fresh->img.read(fn);
+		findZeroGain(*fresh);
+		cache[fn] = fresh;
+		g = fresh;
+	}
+	return g;
+}
+
+const float* MovieGain::floatCopy(int threads)
+{
+	std::lock_guard<std::mutex> lock(fMutex);
+	if (!fReady)
+	{
+		const long n = NZYXSIZE(img());
+		const RFLOAT* d = MULTIDIM_ARRAY(img());
+		f.resize(n);
+		int bad = 0;
+		#pragma omp parallel for num_threads(std::max(1, threads)) reduction(|:bad) schedule(static)
+		for (long i = 0; i < n; i++)
+		{
+			const float v = (float) d[i];
+			f[i] = v;
+			if ((RFLOAT) v != d[i]) bad = 1;
+		}
+		fExact = !bad;
+		if (!fExact) std::vector<float>().swap(f);
+		fReady = true;
+	}
+	return fExact ? f.data() : NULL;
+}
+
+// POL-M11: shared preamble of loadMovie: per-movie metadata/defect-mask cache,
+// staged read path and gain reference (unchanged logic, moved out of loadMovie).
+bool MicrographHandler::prepareMovieSource(
+		const MetaDataTable &mdt, FileName& readFnOut,
+		bool& hasGainOut, bool& hasDefectOut, bool& isEEROut)
+{
+	if (!ready)
+	{
+		REPORT_ERROR("ERROR: MicrographHandler::prepareMovieSource - MicrographHandler not initialized.");
+	}
+
+	std::string metaFn = getMicrographMetadataFilename(mdt, true);
+
+	// Parse the movie STAR and build the defect mask once per movie, not once
+	// per frame. Same values as the v19 per-call path.
+	if (metaFn != cached_metaFn)
+	{
+		// invalidate first: a throw below leaves this movie un-cached
+		cached_metaFn.clear();
+		Micrograph micrograph = Micrograph(metaFn);
+		cached_movieFn = micrograph.getMovieFilename();
+		cached_gainFn = micrograph.getGainFilename();
+		cached_hasDefect = cached_gainFn != "" || micrograph.fnDefect != "" ||
+		                   micrograph.hotpixelX.size() != 0;
+		cached_isEER = EERRenderer::isEER(cached_movieFn);
+		if (cached_isEER)
+		{
+			cached_eerUpsampling = micrograph.getEERUpsampling();
+			cached_eerGrouping = micrograph.getEERGrouping();
+		}
+		defectMaskGen = nextDefectMaskGeneration();
+		if (cached_hasDefect)
+		{
+			lastDefectMask.clear();
+			micrograph.fillDefectAndHotpixels(lastDefectMask);
+		}
+		else
+		{
+			lastDefectMask.clear();
+		}
+		cached_maskNeedsGain = cached_gainFn != "";
+		cached_metaFn = metaFn;
+	}
+
+	const FileName movieFn = cached_movieFn;
+	const std::string gainFn = cached_gainFn;
+	const bool mgHasGain = (gainFn != "");
+	const bool hasDefect = cached_hasDefect;
+	last_movieFn = movieFn;
+
+	// Read the staged node-local copy when one is available (byte-identical).
+	FileName readFn = movieFn;
+	if (stager)
+	{
+		if (metaFn != leasedMetaFn)
+		{
+			movieLease.reset();
+			std::string staged;
+			movieLease = stager->acquire(metaFn, movieFn, staged);
+			leasedMetaFn = metaFn;
+			leasedReadFn = staged;
+		}
+		readFn = leasedReadFn;
+	}
+
+	if (debug)
+	{
+		std::cout << "loading: " << "\n";
+		std::cout << "-> meta: " << metaFn << "\n";
+		std::cout << "-> data: " << movieFn << "\n";
+		std::cout << "-> gain: " << gainFn << "\n";
+		std::cout << "-> hasdefect: " << (hasDefect ? 1 : 0) << std::endl;
+	}
+
+	const bool isEER = cached_isEER;
+
+	if (mgHasGain)
+	{
+		if (gainFn != last_gainFn || !lastGain)
+		{
+			// load into a temporary; commit gain and key together only on success
+			std::shared_ptr<MovieGain> fresh;
+
+			if (isEER) // TODO: Takanori: Remove this once we updated RelionCor
+			{
+				if (eer_upsampling < 0)
+					eer_upsampling = cached_eerUpsampling;
+				EERRenderer renderer;
+				renderer.read(movieFn, eer_upsampling);
+				fresh = std::make_shared<MovieGain>();
+				renderer.loadEERGain(gainFn, fresh->img());
+				findZeroGain(*fresh);
+			}
+			else
+			{
+				fresh = sharedGain(gainFn);
+			}
+
+			lastGain = fresh;
+			last_gainFn = gainFn;
+		}
+
+		// Mask pixels with zero gain (once per movie; the gain is fixed per movie)
+		if (cached_maskNeedsGain)
+		{
+			// same pixels as the stock scan over the mask (sizes are checked by the readers)
+			const long nMask = NZYXSIZE(lastDefectMask);
+			for (long n : lastGain->zeros)
+			{
+				if (n >= nMask) break;
+				DIRECT_MULTIDIM_ELEM(lastDefectMask, n) = true;
+			}
+			cached_maskNeedsGain = false;
+			defectMaskGen = nextDefectMaskGeneration();
+		}
+	}
+	
+	readFnOut = readFn;
+	hasGainOut = mgHasGain;
+	hasDefectOut = hasDefect;
+	isEEROut = isEER;
+	return true;
+}
+
 std::vector<std::vector<Image<Complex>>> MicrographHandler::loadMovie(
 		const MetaDataTable &mdt, int s,
 		double angpix, std::vector<ParFourierTransformer>& fts,
@@ -367,73 +567,17 @@ std::vector<std::vector<Image<Complex>>> MicrographHandler::loadMovie(
 
 	const int nr_omp_threads = fts.size();
 
-	std::string metaFn = getMicrographMetadataFilename(mdt, true);
-	Micrograph micrograph = Micrograph(metaFn);
+	FileName readFn;
+	bool mgHasGain = false, hasDefect = false, isEER = false;
+	prepareMovieSource(mdt, readFn, mgHasGain, hasDefect, isEER);
 
-	FileName movieFn = micrograph.getMovieFilename();
-	std::string gainFn = micrograph.getGainFilename();
-	MultidimArray<bool> defectMask;
+	const auto tRead0 = std::chrono::steady_clock::now();
 
-	const bool mgHasGain = (gainFn != "");
-	const bool hasDefect = (mgHasGain || micrograph.fnDefect != "" || micrograph.hotpixelX.size() != 0);
-	
-	if (hasDefect)
-	{
-		if (movieFn == last_movieFn)
-		{
-			defectMask = lastDefectMask;
-		}
-		else
-		{
-			micrograph.fillDefectAndHotpixels(defectMask);
-			lastDefectMask = defectMask;
-		}
-	}
-	last_movieFn = movieFn;
-
-	if (debug)
-	{
-		std::cout << "loading: " << "\n";
-		std::cout << "-> meta: " << metaFn << "\n";
-		std::cout << "-> data: " << movieFn << "\n";
-		std::cout << "-> gain: " << gainFn << "\n";
-		std::cout << "-> mask: " << micrograph.fnDefect << "\n";
-		std::cout << "-> nhot: " << micrograph.hotpixelX.size() << "\n";
-		std::cout << "-> hasdefect: " << (hasDefect ? 1 : 0) << std::endl;
-	}
-
-	const bool isEER = EERRenderer::isEER(movieFn);
-
-	if (mgHasGain)
-	{
-		if (gainFn != last_gainFn)
-		{
-			last_gainFn = gainFn;
-			
-			if (isEER) // TODO: Takanori: Remove this once we updated RelionCor
-			{
-				if (eer_upsampling < 0)
-					eer_upsampling = micrograph.getEERUpsampling();
-				EERRenderer renderer;
-				renderer.read(movieFn, eer_upsampling);
-				renderer.loadEERGain(gainFn, lastGainRef());
-			}
-			else
-			{
-				lastGainRef.read(gainFn);
-			}
-		}
-
-		// Mask pixels with zero gain
-		FOR_ALL_DIRECT_ELEMENTS_IN_MULTIDIMARRAY(defectMask)
-			if (DIRECT_MULTIDIM_ELEM(lastGainRef(), n) == 0)
-				DIRECT_MULTIDIM_ELEM(defectMask, n) = true;
-	}
-	
 	BufferedImage<float> muGraph;
 	
-	RawImage<RFLOAT> gainRef_new(lastGainRef);
-	RawImage<bool> defectMask_new(defectMask);
+	Image<RFLOAT> noGain;
+	RawImage<RFLOAT> gainRef_new(mgHasGain? lastGain->img : noGain);
+	RawImage<bool> defectMask_new(lastDefectMask);
 	
 	RawImage<RFLOAT>* gainRefToUse = mgHasGain? &gainRef_new : 0;
 	RawImage<bool>* defectMaskToUse = hasDefect? &defectMask_new : 0;
@@ -453,16 +597,16 @@ std::vector<std::vector<Image<Complex>>> MicrographHandler::loadMovie(
 	{
 		if (eer_upsampling < 0)
 		{
-			eer_upsampling = micrograph.getEERUpsampling();
+			eer_upsampling = cached_eerUpsampling;
 		}
 		
 		if (eer_grouping < 0)
 		{
-			eer_grouping = micrograph.getEERGrouping();
+			eer_grouping = cached_eerGrouping;
 		}
 
 		muGraph = MovieLoader::readEER<float>(
-			movieFn, gainRefToUse, defectMaskToUse,
+			readFn, gainRefToUse, defectMaskToUse,
 			frame0, fc,
 			eer_upsampling, eer_grouping,
 			nr_omp_threads);
@@ -470,17 +614,23 @@ std::vector<std::vector<Image<Complex>>> MicrographHandler::loadMovie(
 	else
 	{
 		muGraph = MovieLoader::readDense<float>(
-			movieFn, gainRefToUse, defectMaskToUse,
+			readFn, gainRefToUse, defectMaskToUse,
 			frame0, fc,
 			hotCutoff,
 			nr_omp_threads);
 	}
 	
+	const auto tRead1 = std::chrono::steady_clock::now();
+
 	std::vector<std::vector<Image<Complex>>> movie = SpaExtraction::extractMovieStackFS(
 			mdt, muGraph, s,
 			angpix, coords_angpix, movie_angpix, data_angpix,
 			offsets_in, offsets_out, 
 			nr_omp_threads);
+
+	const auto tRead2 = std::chrono::steady_clock::now();
+	timeRead += std::chrono::duration<double>(tRead1 - tRead0).count();
+	timeExtract += std::chrono::duration<double>(tRead2 - tRead1).count();
 	
 	const int pc = movie.size();
 

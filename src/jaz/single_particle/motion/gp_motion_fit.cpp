@@ -24,6 +24,22 @@
 #include <src/jaz/math/Gaussian_process.h>
 
 #include <omp.h>
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace
+{
+	// POL-M11: a non-finite parameter vector (e.g. a line search started from a
+	// NaN objective) must not reach the map interpolation: (int) NaN indexes
+	// out of bounds. The objective is reported as NaN and the gradient as zero,
+	// so L-BFGS stops and the caller's NaN handling takes over.
+	bool allFinite(const std::vector<double>& x)
+	{
+		for (double v : x) if (!std::isfinite(v)) return false;
+		return true;
+	}
+}
 
 using namespace gravis;
 
@@ -34,7 +50,8 @@ GpMotionFit::GpMotionFit(
 		int maxDims,
 		const std::vector<d2Vector>& positions,
 		const std::vector<d2Vector>& perFrameOffsets,
-		int threads, bool expKer)
+		int threads, bool expKer,
+		const std::vector<std::vector<gravis::t2Vector<int>>>* cropOrigins)
 	:
 	  expKer(expKer),
 	  pc(correlation.size()),
@@ -46,7 +63,10 @@ GpMotionFit::GpMotionFit(
 	  sig_acc_px(sig_acc_px),
 	  correlation(correlation),
 	  positions(positions),
-	  perFrameOffsets(perFrameOffsets)
+	  perFrameOffsets(perFrameOffsets),
+	  cropOrigins(cropOrigins),
+	  cropOutOfBounds(false),
+	  evalCount(0)
 {
 	Matrix2D<double> A(pc,pc);
 
@@ -86,8 +106,182 @@ GpMotionFit::GpMotionFit(
 }
 
 
+static double evalCubicCropped(
+		const Image<double>& img, double x, double y, int ox, int oy,
+		std::atomic<bool>& oob)
+{
+	const int xi = (int)std::floor(x);
+	const int yi = (int)std::floor(y);
+	const double xf = x - xi;
+	const double yf = y - yi;
+
+	const int w = img.data.xdim;
+	const int h = img.data.ydim;
+
+	int lxi    = xi - ox;
+	int lyi    = yi - oy;
+	int lxi_n1 = lxi - 1;
+	int lyi_n1 = lyi - 1;
+	int lxi_p1 = lxi + 1;
+	int lyi_p1 = lyi + 1;
+	int lxi_p2 = lxi + 2;
+	int lyi_p2 = lyi + 2;
+
+	if (lxi_n1 < 0 || lxi_p2 >= w || lyi_n1 < 0 || lyi_p2 >= h)
+	{
+		oob.store(true, std::memory_order_relaxed);
+		lxi    = XMIPP_MAX(0, XMIPP_MIN(w - 1, lxi));
+		lyi    = XMIPP_MAX(0, XMIPP_MIN(h - 1, lyi));
+		lxi_n1 = XMIPP_MAX(0, XMIPP_MIN(w - 1, lxi_n1));
+		lyi_n1 = XMIPP_MAX(0, XMIPP_MIN(h - 1, lyi_n1));
+		lxi_p1 = XMIPP_MAX(0, XMIPP_MIN(w - 1, lxi_p1));
+		lyi_p1 = XMIPP_MAX(0, XMIPP_MIN(h - 1, lyi_p1));
+		lxi_p2 = XMIPP_MAX(0, XMIPP_MIN(w - 1, lxi_p2));
+		lyi_p2 = XMIPP_MAX(0, XMIPP_MIN(h - 1, lyi_p2));
+	}
+
+	const double f00 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_n1, lxi_n1);
+	const double f01 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_n1, lxi);
+	const double f02 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_n1, lxi_p1);
+	const double f03 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_n1, lxi_p2);
+
+	const double f10 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi,    lxi_n1);
+	const double f11 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi,    lxi);
+	const double f12 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi,    lxi_p1);
+	const double f13 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi,    lxi_p2);
+
+	const double f20 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p1, lxi_n1);
+	const double f21 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p1, lxi);
+	const double f22 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p1, lxi_p1);
+	const double f23 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p1, lxi_p2);
+
+	const double f30 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p2, lxi_n1);
+	const double f31 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p2, lxi);
+	const double f32 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p2, lxi_p1);
+	const double f33 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p2, lxi_p2);
+
+	const gravis::d4Matrix A( -1.0/2.0,  3.0/2.0, -3.0/2.0,  1.0/2.0,
+	                           1.0,     -5.0/2.0,  2.0,     -1.0/2.0,
+	                          -1.0/2.0,  0.0,      1.0/2.0,  0.0,
+	                           0.0,      1.0,      0.0,      0.0);
+
+	const gravis::d4Matrix V( f00, f10, f20, f30,
+	                          f01, f11, f21, f31,
+	                          f02, f12, f22, f32,
+	                          f03, f13, f23, f33);
+
+	gravis::d4Matrix At = A;
+	At.transpose();
+	gravis::d4Matrix AVA = A * V * At;
+
+	const gravis::d4Vector xx(xf*xf*xf, xf*xf, xf, 1.0);
+	const gravis::d4Vector yy(yf*yf*yf, yf*yf, yf, 1.0);
+
+	return xx.dot(AVA * yy);
+}
+
+static d2Vector evalCubicGradCropped(
+		const Image<double>& img, double x, double y, int ox, int oy,
+		std::atomic<bool>& oob)
+{
+	const int xi = (int)std::floor(x);
+	const int yi = (int)std::floor(y);
+	const double xf = x - xi;
+	const double yf = y - yi;
+
+	const int w = img.data.xdim;
+	const int h = img.data.ydim;
+
+	int lxi    = xi - ox;
+	int lyi    = yi - oy;
+	int lxi_n1 = lxi - 1;
+	int lyi_n1 = lyi - 1;
+	int lxi_p1 = lxi + 1;
+	int lyi_p1 = lyi + 1;
+	int lxi_p2 = lxi + 2;
+	int lyi_p2 = lyi + 2;
+
+	if (lxi_n1 < 0 || lxi_p2 >= w || lyi_n1 < 0 || lyi_p2 >= h)
+	{
+		oob.store(true, std::memory_order_relaxed);
+		lxi    = XMIPP_MAX(0, XMIPP_MIN(w - 1, lxi));
+		lyi    = XMIPP_MAX(0, XMIPP_MIN(h - 1, lyi));
+		lxi_n1 = XMIPP_MAX(0, XMIPP_MIN(w - 1, lxi_n1));
+		lyi_n1 = XMIPP_MAX(0, XMIPP_MIN(h - 1, lyi_n1));
+		lxi_p1 = XMIPP_MAX(0, XMIPP_MIN(w - 1, lxi_p1));
+		lyi_p1 = XMIPP_MAX(0, XMIPP_MIN(h - 1, lyi_p1));
+		lxi_p2 = XMIPP_MAX(0, XMIPP_MIN(w - 1, lxi_p2));
+		lyi_p2 = XMIPP_MAX(0, XMIPP_MIN(h - 1, lyi_p2));
+	}
+
+	const double f00 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_n1, lxi_n1);
+	const double f01 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_n1, lxi);
+	const double f02 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_n1, lxi_p1);
+	const double f03 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_n1, lxi_p2);
+
+	const double f10 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi,    lxi_n1);
+	const double f11 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi,    lxi);
+	const double f12 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi,    lxi_p1);
+	const double f13 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi,    lxi_p2);
+
+	const double f20 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p1, lxi_n1);
+	const double f21 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p1, lxi);
+	const double f22 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p1, lxi_p1);
+	const double f23 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p1, lxi_p2);
+
+	const double f30 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p2, lxi_n1);
+	const double f31 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p2, lxi);
+	const double f32 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p2, lxi_p1);
+	const double f33 = DIRECT_NZYX_ELEM(img.data, 0, 0, lyi_p2, lxi_p2);
+
+	const gravis::d4Matrix A( -1.0/2.0,  3.0/2.0, -3.0/2.0,  1.0/2.0,
+	                           1.0,     -5.0/2.0,  2.0,     -1.0/2.0,
+	                          -1.0/2.0,  0.0,      1.0/2.0,  0.0,
+	                           0.0,      1.0,      0.0,      0.0);
+
+	const gravis::d4Matrix V( f00, f10, f20, f30,
+	                          f01, f11, f21, f31,
+	                          f02, f12, f22, f32,
+	                          f03, f13, f23, f33);
+
+	gravis::d4Matrix At = A;
+	At.transpose();
+	gravis::d4Matrix AVA = A * V * At;
+
+	const gravis::d4Vector xx(xf*xf*xf, xf*xf, xf, 1.0);
+	const gravis::d4Vector yy(yf*yf*yf, yf*yf, yf, 1.0);
+	const gravis::d4Vector xxd(3.0*xf*xf, 2.0*xf, 1.0, 0.0);
+	const gravis::d4Vector yyd(3.0*yf*yf, 2.0*yf, 1.0, 0.0);
+
+	return d2Vector(xxd.dot(AVA * yy), xx.dot(AVA * yyd));
+}
+
+double GpMotionFit::evalCorrelation(int p, int f, double x, double y) const
+{
+	if (cropOrigins == NULL)
+	{
+		return Interpolation::cubicXY(correlation[p][f], x, y, 0, 0, true);
+	}
+	return evalCubicCropped(correlation[p][f], x, y,
+	                        (*cropOrigins)[p][f].x, (*cropOrigins)[p][f].y,
+	                        cropOutOfBounds);
+}
+
+d2Vector GpMotionFit::evalCorrelationGrad(int p, int f, double x, double y) const
+{
+	if (cropOrigins == NULL)
+	{
+		return Interpolation::cubicXYgrad(correlation[p][f], x, y, 0, 0, true);
+	}
+	return evalCubicGradCropped(correlation[p][f], x, y,
+	                            (*cropOrigins)[p][f].x, (*cropOrigins)[p][f].y,
+	                            cropOutOfBounds);
+}
+
 double GpMotionFit::f(const std::vector<double> &x) const
 {
+	if (!allFinite(x)) return std::numeric_limits<double>::quiet_NaN();
+
 	std::vector<std::vector<d2Vector>> pos(pc, std::vector<d2Vector>(fc));
 
 	paramsToPos(x, pos);
@@ -102,11 +296,10 @@ double GpMotionFit::f(const std::vector<double> &x) const
 
 		for (int f = 0; f < fc; f++)
 		{
-			e_t[pad*t] -= Interpolation::cubicXY(
-						correlation[p][f],
+			e_t[pad*t] -= evalCorrelation(
+						p, f,
 						cc_pad * (pos[p][f].x + perFrameOffsets[f].x),
-						cc_pad * (pos[p][f].y + perFrameOffsets[f].y),
-						0, 0, true);
+						cc_pad * (pos[p][f].y + perFrameOffsets[f].y));
 		}
 	}
 
@@ -159,74 +352,64 @@ double GpMotionFit::f(const std::vector<double> &x) const
 double GpMotionFit::f(const std::vector<double> &x, void* tempStorage) const
 {
 	if (tempStorage == 0) return f(x);
+	if (!allFinite(x)) return std::numeric_limits<double>::quiet_NaN();
 
 	TempStorage* ts = (TempStorage*) tempStorage;
 
-	paramsToPos(x, ts->pos);
+	// POL-M11: every value is accumulated in the order of the single-thread
+	// (threads == 1) evaluation, so the result is bitwise independent of the
+	// thread count. Correlations are evaluated in parallel and summed in order.
 
-	for (int t = 0; t < threads; t++)
-	{
-		ts->e_t[ts->pad*t] = 0.0;
-	}
-
-#pragma omp parallel for num_threads(threads)
+	#pragma omp parallel for num_threads(threads) schedule(static)
 	for (int p = 0; p < pc; p++)
 	{
-		int t = omp_get_thread_num();
+		posOfParticle(x, p, ts->pos[p]);
 
 		for (int f = 0; f < fc; f++)
 		{
-			const double epf = Interpolation::cubicXY(correlation[p][f],
-													  cc_pad * (ts->pos[p][f].x + perFrameOffsets[f].x),
-													  cc_pad * (ts->pos[p][f].y + perFrameOffsets[f].y),
-													  0, 0, true);
-			
-			ts->e_t[ts->pad*t] -= epf;
+			ts->ccv[p][f] = evalCorrelation(
+				p, f,
+				cc_pad * (ts->pos[p][f].x + perFrameOffsets[f].x),
+				cc_pad * (ts->pos[p][f].y + perFrameOffsets[f].y));
 		}
 	}
 
-#pragma omp parallel for num_threads(threads)
-	for (int f = 0; f < fc-1; f++)
+	double e = 0.0;
+
+	for (int p = 0; p < pc; p++)
+	for (int f = 0; f < fc; f++)
 	{
-		int t = omp_get_thread_num();
+		e -= ts->ccv[p][f];
+	}
 
-		for (int d = 0; d < dc; d++)
-		{
-			const double cx = x[2*(pc + dc*f + d)    ];
-			const double cy = x[2*(pc + dc*f + d) + 1];
+	for (int f = 0; f < fc-1; f++)
+	for (int d = 0; d < dc; d++)
+	{
+		const double cx = x[2*(pc + dc*f + d)    ];
+		const double cy = x[2*(pc + dc*f + d) + 1];
 
-			ts->e_t[ts->pad*t] += cx*cx + cy*cy;
-		}
+		e += cx*cx + cy*cy;
 	}
 
 	if (sig_acc_px > 0.0)
 	{
-#pragma omp parallel for num_threads(threads)
 		for (int f = 0; f < fc-2; f++)
+		for (int d = 0; d < dc; d++)
 		{
-			int t = omp_get_thread_num();
+			const double cx0 = x[2*(pc + dc*f + d)    ];
+			const double cy0 = x[2*(pc + dc*f + d) + 1];
+			const double cx1 = x[2*(pc + dc*(f+1) + d)    ];
+			const double cy1 = x[2*(pc + dc*(f+1) + d) + 1];
 
-			for (int d = 0; d < dc; d++)
-			{
-				const double cx0 = x[2*(pc + dc*f + d)    ];
-				const double cy0 = x[2*(pc + dc*f + d) + 1];
-				const double cx1 = x[2*(pc + dc*(f+1) + d)    ];
-				const double cy1 = x[2*(pc + dc*(f+1) + d) + 1];
+			const double dcx = cx1 - cx0;
+			const double dcy = cy1 - cy0;
 
-				const double dcx = cx1 - cx0;
-				const double dcy = cy1 - cy0;
-
-				ts->e_t[ts->pad*t] += eigenVals[d]*(dcx*dcx + dcy*dcy) / (sig_acc_px*sig_acc_px);
-			}
+			e += eigenVals[d]*(dcx*dcx + dcy*dcy) / (sig_acc_px*sig_acc_px);
 		}
 	}
 
 	double e_tot = 0.0;
-
-	for (int t = 0; t < threads; t++)
-	{
-		e_tot += ts->e_t[ts->pad*t];
-	}
+	e_tot += e;
 
 	return e_tot;
 }
@@ -234,6 +417,12 @@ double GpMotionFit::f(const std::vector<double> &x, void* tempStorage) const
 void GpMotionFit::grad(const std::vector<double> &x,
 					   std::vector<double> &gradDest) const
 {
+	if (!allFinite(x))
+	{
+		std::fill(gradDest.begin(), gradDest.end(), 0.0);
+		return;
+	}
+
 	std::vector<std::vector<d2Vector>> pos(pc, std::vector<d2Vector>(fc));
 	paramsToPos(x, pos);
 
@@ -245,11 +434,10 @@ void GpMotionFit::grad(const std::vector<double> &x,
 	{
 		for (int f = 0; f < fc; f++)
 		{
-			d2Vector vr = Interpolation::cubicXYgrad(
-						correlation[p][f],
+			d2Vector vr = evalCorrelationGrad(
+						p, f,
 						cc_pad * (pos[p][f].x + perFrameOffsets[f].x),
-						cc_pad * (pos[p][f].y + perFrameOffsets[f].y),
-						0, 0, true);
+						cc_pad * (pos[p][f].y + perFrameOffsets[f].y));
 
 			ccg_pf[p][f] = d2Vector(vr.x, vr.y);
 		}
@@ -341,110 +529,110 @@ void GpMotionFit::grad(const std::vector<double> &x,
 					   void* tempStorage) const
 {
 	if (tempStorage == 0) return grad(x, gradDest);
-
-	TempStorage* ts = (TempStorage*) tempStorage;
-
-	paramsToPos(x, ts->pos);
-
-#pragma omp parallel for num_threads(threads)
-	for (int p = 0; p < pc; p++)
+	if (!allFinite(x))
 	{
-		for (int f = 0; f < fc; f++)
-		{
-			d2Vector vr = Interpolation::cubicXYgrad(
-						correlation[p][f],
-						cc_pad * (ts->pos[p][f].x + perFrameOffsets[f].x),
-						cc_pad * (ts->pos[p][f].y + perFrameOffsets[f].y),
-						0, 0, true);
-
-			ts->ccg_pf[p][f] = d2Vector(vr.x, vr.y);
-		}
+		std::fill(gradDest.begin(), gradDest.end(), 0.0);
+		return;
 	}
 
-#pragma omp parallel for num_threads(threads)
-	for (int t = 0; t < threads; t++)
-		for (int i = 0; i < gradDest.size(); i++)
-		{
-			ts->gradDestT[t][i] = 0.0;
-		}
+	TempStorage* ts = (TempStorage*) tempStorage;
+	evalCount.fetch_add(1, std::memory_order_relaxed);
 
-#pragma omp parallel for num_threads(threads)
-	for (int p = 0; p < pc; p++)
-		for (int f = 0; f < fc; f++)
-		{
-			int t = omp_get_thread_num();
+	// POL-M11: single-thread accumulation order for every gradient entry
+	// (bitwise independent of the thread count). Particle entries depend on
+	// one particle each, coefficient entries (f, d) on one d each.
+	std::vector<double>& gT = ts->gradDestT[0];
 
-			ts->gradDestT[t][2*p  ] -= ts->ccg_pf[p][f].x;
-			ts->gradDestT[t][2*p+1] -= ts->ccg_pf[p][f].y;
-		}
-
-#pragma omp parallel for num_threads(threads)
-	for (int d = 0; d < dc; d++)
+	#pragma omp parallel num_threads(threads)
+	{
+		#pragma omp for schedule(static)
 		for (int p = 0; p < pc; p++)
 		{
-			int t = omp_get_thread_num();
+			posOfParticle(x, p, ts->pos[p]);
 
-			d2Vector g(0.0, 0.0);
-
-			const double bpd = basis(p,d);
-
-			for (int f = fc-2; f >= 0; f--)
+			for (int f = 0; f < fc; f++)
 			{
-				g.x += bpd * ts->ccg_pf[p][f+1].x;
-				g.y += bpd * ts->ccg_pf[p][f+1].y;
+				d2Vector vr = evalCorrelationGrad(
+							p, f,
+							cc_pad * (ts->pos[p][f].x + perFrameOffsets[f].x),
+							cc_pad * (ts->pos[p][f].y + perFrameOffsets[f].y));
 
-				ts->gradDestT[t][2*(pc + dc*f + d)  ] -= g.x;
-				ts->gradDestT[t][2*(pc + dc*f + d)+1] -= g.y;
+				ts->ccg_pf[p][f] = d2Vector(vr.x, vr.y);
 			}
 		}
 
-#pragma omp parallel for num_threads(threads)
-	for (int f = 0; f < fc-1; f++)
+		#pragma omp for schedule(static) nowait
+		for (int p = 0; p < pc; p++)
+		{
+			gT[2*p  ] = 0.0;
+			gT[2*p+1] = 0.0;
+
+			for (int f = 0; f < fc; f++)
+			{
+				gT[2*p  ] -= ts->ccg_pf[p][f].x;
+				gT[2*p+1] -= ts->ccg_pf[p][f].y;
+			}
+		}
+
+		#pragma omp for schedule(static)
 		for (int d = 0; d < dc; d++)
 		{
-			int t = omp_get_thread_num();
-
-			ts->gradDestT[t][2*(pc + dc*f + d)  ] += 2.0 * x[2*(pc + dc*f + d)  ];
-			ts->gradDestT[t][2*(pc + dc*f + d)+1] += 2.0 * x[2*(pc + dc*f + d)+1];
-		}
-
-	if (sig_acc_px > 0.0)
-	{
-		const double sa2 = sig_acc_px*sig_acc_px;
-
-#pragma omp parallel for num_threads(threads)
-		for (int f = 0; f < fc-2; f++)
-			for (int d = 0; d < dc; d++)
+			for (int f = 0; f < fc-1; f++)
 			{
-				int t = omp_get_thread_num();
-
-				const double cx0 = x[2*(pc + dc*f + d)    ];
-				const double cy0 = x[2*(pc + dc*f + d) + 1];
-				const double cx1 = x[2*(pc + dc*(f+1) + d)    ];
-				const double cy1 = x[2*(pc + dc*(f+1) + d) + 1];
-
-				const double dcx = cx1 - cx0;
-				const double dcy = cy1 - cy0;
-
-				//e_tot += eigenVals[d]*(dcx*dcx + dcy*dcy) / (sig_acc_px*sig_acc_px);
-
-				ts->gradDestT[t][2*(pc + dc*f + d)  ] -= 2.0 * eigenVals[d] * dcx / sa2;
-				ts->gradDestT[t][2*(pc + dc*f + d)+1] -= 2.0 * eigenVals[d] * dcy / sa2;
-				ts->gradDestT[t][2*(pc + dc*(f+1) + d)  ] += 2.0 * eigenVals[d] * dcx / sa2;
-				ts->gradDestT[t][2*(pc + dc*(f+1) + d)+1] += 2.0 * eigenVals[d] * dcy / sa2;
+				gT[2*(pc + dc*f + d)  ] = 0.0;
+				gT[2*(pc + dc*f + d)+1] = 0.0;
 			}
+
+			for (int p = 0; p < pc; p++)
+			{
+				d2Vector g(0.0, 0.0);
+
+				const double bpd = basis(p,d);
+
+				for (int f = fc-2; f >= 0; f--)
+				{
+					g.x += bpd * ts->ccg_pf[p][f+1].x;
+					g.y += bpd * ts->ccg_pf[p][f+1].y;
+
+					gT[2*(pc + dc*f + d)  ] -= g.x;
+					gT[2*(pc + dc*f + d)+1] -= g.y;
+				}
+			}
+
+			for (int f = 0; f < fc-1; f++)
+			{
+				gT[2*(pc + dc*f + d)  ] += 2.0 * x[2*(pc + dc*f + d)  ];
+				gT[2*(pc + dc*f + d)+1] += 2.0 * x[2*(pc + dc*f + d)+1];
+			}
+
+			if (sig_acc_px > 0.0)
+			{
+				const double sa2 = sig_acc_px*sig_acc_px;
+
+				for (int f = 0; f < fc-2; f++)
+				{
+					const double cx0 = x[2*(pc + dc*f + d)    ];
+					const double cy0 = x[2*(pc + dc*f + d) + 1];
+					const double cx1 = x[2*(pc + dc*(f+1) + d)    ];
+					const double cy1 = x[2*(pc + dc*(f+1) + d) + 1];
+
+					const double dcx = cx1 - cx0;
+					const double dcy = cy1 - cy0;
+
+					gT[2*(pc + dc*f + d)  ] -= 2.0 * eigenVals[d] * dcx / sa2;
+					gT[2*(pc + dc*f + d)+1] -= 2.0 * eigenVals[d] * dcy / sa2;
+					gT[2*(pc + dc*(f+1) + d)  ] += 2.0 * eigenVals[d] * dcx / sa2;
+					gT[2*(pc + dc*(f+1) + d)+1] += 2.0 * eigenVals[d] * dcy / sa2;
+				}
+			}
+		}
 	}
 
 	for (int i = 0; i < gradDest.size(); i++)
 	{
 		gradDest[i] = 0.0;
+		gradDest[i] += gT[i];
 	}
-
-	for (int t = 0; t < threads; t++)
-		for (int i = 0; i < gradDest.size(); i++)
-		{
-			gradDest[i] += ts->gradDestT[t][i];
-		}
 }
 
 void *GpMotionFit::allocateTempStorage() const
@@ -457,8 +645,9 @@ void *GpMotionFit::allocateTempStorage() const
 	ts->pad = pad;
 	ts->pos = std::vector<std::vector<d2Vector>>(pc, std::vector<d2Vector>(fc + pad));
 	ts->ccg_pf = std::vector<std::vector<d2Vector>>(pc, std::vector<d2Vector>(fc + pad));
-	ts->gradDestT = std::vector<std::vector<double>>(threads, std::vector<double>(parCt + pad, 0.0));
+	ts->gradDestT = std::vector<std::vector<double>>(1, std::vector<double>(parCt + pad, 0.0));
 	ts->e_t = std::vector<double>(pad*threads, 0.0);
+	ts->ccv = std::vector<std::vector<double>>(pc, std::vector<double>(fc + pad, 0.0));
 
 	return ts;
 }
@@ -466,6 +655,34 @@ void *GpMotionFit::allocateTempStorage() const
 void GpMotionFit::deallocateTempStorage(void* ts) const
 {
 	if (ts) delete (TempStorage*) ts;
+}
+
+void GpMotionFit::posOfParticle(
+		const std::vector<double>& x, int p,
+		std::vector<d2Vector>& pos) const
+{
+	d2Vector pp(x[2*p], x[2*p+1]);
+
+	for (int f = 0; f < fc; f++)
+	{
+		pos[f] = pp;
+
+		if (f < fc-1)
+		{
+			d2Vector vel(0.0, 0.0);
+
+			for (int d = 0; d < dc; d++)
+			{
+				const double cx = x[2*(pc + dc*f + d)    ];
+				const double cy = x[2*(pc + dc*f + d) + 1];
+
+				vel.x += cx * basis(p,d);
+				vel.y += cy * basis(p,d);
+			}
+
+			pp += vel;
+		}
+	}
 }
 
 void GpMotionFit::paramsToPos(

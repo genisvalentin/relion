@@ -7,10 +7,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class NeonCpuPolicy(unittest.TestCase):
-    def test_unqualified_workers_and_crop_default_off(self):
+    def test_workers_default_off_and_crop_auto(self):
+        # v20 (POL-M11): concurrent workers stay opt-in; the correlation crop is
+        # automatic (64 px on the qualified fast path, full maps otherwise).
         source = (ROOT / 'src/jaz/single_particle/motion/motion_estimator.cpp').read_text()
         self.assertIn('"--mg_workers", "Concurrent micrograph worker pools per rank (0 = auto, 1 = off)", "1"', source)
-        self.assertIn('"--cc_crop_radius", "Half-width [px] of cropped correlation maps around initial tracks (0 = full)", "0"', source)
+        self.assertIn('"--cc_crop_radius", "Half-width [px] of cropped correlation maps around initial tracks (0 = full, -1 = auto: 64 on the fast path, full otherwise)", "-1"', source)
+        self.assertIn('const int fastCropRadius = reqCropRadius < 0 ? 64 : reqCropRadius;', source)
+        self.assertIn('if (reqCropRadius < 0) reqCropRadius = 0;', source)
 
     def test_tiff_session_uses_caller_session_in_parallel_region(self):
         # thread_local resolves per OpenMP thread; workers must use the caller's

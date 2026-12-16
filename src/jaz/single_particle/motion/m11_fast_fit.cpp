@@ -120,15 +120,24 @@ bool MotionEstimator::m11FastFit(
 
 	std::vector<std::vector<d2Vector>> initialTracks;
 	std::vector<d2Vector> globComp;
-	{
-		m11::Scope sc(m11::TRACKS);
-		mh.loadInitialTracks(mdt, angpix[ogmg], positions, initialTracks, unregGlob, globComp);
-	}
-	if ((int) initialTracks.size() != pc || (int) globComp.size() != fc) return false;
 
+	// A load failure (missing movie/metadata/gain, unreadable TIFF) falls back
+	// to the stock path, which repeats the load and reports/skips the
+	// micrograph exactly as stock does.
+	try
 	{
+		{
+			m11::Scope sc(m11::TRACKS);
+			mh.loadInitialTracks(mdt, angpix[ogmg], positions, initialTracks, unregGlob, globComp);
+		}
+		if ((int) initialTracks.size() != pc || (int) globComp.size() != fc) return false;
+
 		m11::Scope sc(m11::LOAD);
 		if (!loader.loadFast(mdt, mh, sOut, angpix[ogmg], T, obs)) return false;
+	}
+	catch (const RelionError&)
+	{
+		return false;
 	}
 
 	m11::Scope* scW = new m11::Scope(m11::WHITEN);

@@ -1,6 +1,47 @@
-# RELION optimization v19
+# RELION optimization v20
 
-v19 = v18 + I100: the two Fourier projectors are now held once per node (file-backed `mmap`, shared read-only by every rank on that node) instead of one copy per MPI rank. All v18 leader-only transform, CUDA refinement, CUDA 3D classification and CPU polishing changes are retained. Every change is on by default where it applies, and each has a runtime opt-out (environment variable, `=0`). Sampling and padding settings are unchanged. Pascal keeps the v11 profile: the non-GEMM scorer unless configured with `-DPASCAL_FP32_GEMM=ON`.
+v20 = v19 + a faster, deterministic **Bayesian polishing motion fit** and low-memory streaming for large super-resolution movies (POL-M05, POL-M09, POL-M10, POL-M11). Only the CPU polishing program `relion_motion_refine[_mpi]` changed. v19's per-node projector sharing, v18's leader-only transform, and all CUDA refinement and classification changes are retained unchanged. Every change is on by default where it applies and has a runtime opt-out. Sampling, padding and the motion model are unchanged.
+
+## New in v20: fast deterministic polishing motion fit
+
+**What changed.** Per-movie motion fitting (tracks + FCC, i.e. everything before `--combine_frames`) is restructured for 8-bit LZW TIFF movies:
+- **Fused loader:** the frame-batched loader decodes strips in parallel and applies gain and defects in one pass. It extracts every particle×frame window in one dynamic loop, with persistent FFT plans and buffers, and all workers share one gain reference.
+- **Single-precision transforms:** a pruned single-precision extraction FFT keeps only the Fourier crop. Normalisation and whitening are folded into per-particle factors. Correlation maps are single precision and cropped to 129² around the initial track, with an automatic full-map retry. FCC phase shifts are separable.
+- **Concurrent movies:** `--mg_workers K` fits K movies at once in one process, so the read-only projectors are held once.
+
+| Mode | How to select | Result |
+|---|---|---|
+| **Fast (default)** | nothing | **Bitwise identical for any `--j`, `--mg_workers`, MPI rank count, `--scratch_dir` staging and worker placement.** Tracks agree with stock within stock's own thread-order spread (≲ 2e-2 Å). |
+| Exact | `RELION_M11_EXACT=1 RELION_M11_STOCK_RNG=1` | Bitwise identical to stock `--j 1` at any `--j`, within one process (forces one movie worker). |
+| Stock loader and kernels | `RELION_M11_LOADER=0` | v19 fitting numerics (POL-M05 workers and cropped correlation maps remain available). |
+
+- **Defect RNG:** defect pixels are repaired with a per-movie counter-based generator seeded from the movie name. Stock's `rand()` is not reproducible at `--j` > 1.
+- **Fallback:** unsupported inputs (EER, MRC movies, IMOD 4-bit packed TIFF, Fourier upsampling) fall back to the stock loader automatically. A movie that cannot be read is skipped with the stock warning.
+- **Zero-power particles:** a particle whose window has no signal power is excluded from the fit and reported. Stock writes NaN FCC maps for its micrograph.
+
+**New options (motion fitting):**
+- `--mg_workers K`: concurrent movies per process (default 1; `0` = auto).
+- `--mg_bind auto|cores|off`: worker placement. `auto` binds each worker to one socket on homogeneous multi-socket nodes only; `cores` gives disjoint whole cores; `off` disables placement.
+- `--cc_crop_radius R`: half-width of cropped correlation maps (`-1` = auto: 64 on the fast path).
+- `--scratch_dir DIR`: opt-in node-local staging of movies; fitting copies are kept for recombination as space allows.
+- `--sbs` is still accepted but no longer needed for memory.
+
+**Recommended one-node run (2 × 10-core Haswell, 62 GB):** `relion_motion_refine --j 40 --mg_workers 4 ...` with the original science options, in a new output directory. Run frame recombination (`--combine_frames`) as a separate step on the same directory with `--only_do_unfinished`. For several nodes use `relion_motion_refine_mpi` with one rank per node and the same `--j`/`--mg_workers`.
+
+**Memory (600 px, `--pad 2`, double):**
+- Fixed: shared projector pair 25.96 GiB + ≈ 2.5 GiB.
+- Per movie worker: up to ≈ 4 GiB, sized by the largest movie a worker has seen.
+- Full-map correlation retries: at most one at a time per process.
+- Four workers stay below a 58.6 GiB step limit.
+
+**Log markers:** ` + POL-M11: fast fit path (single-precision transforms)`, ` + POL-M11: worker placement (...)`, and after the loop ` + M11 fit loop: N movies, P particles, wall W s (X s/movie), cpu C s/movie, L-BFGS evals E, full-CC retries R`. Node throughput is 3600 / X movies per hour.
+
+**Measured:**
+- **Local**, 4 real 8192²×40 LZW movies, real 600 px reference, `--pad 1`, synthetic gain:
+  - Fit loop 59.70 s/movie (stock `--j 1`) and 27.69 s/movie (stock `--j 14`), down to 3.47 s/movie at `--j 14`.
+  - 2.73–2.92 s/movie with 4 movie workers on a 24-movie replica.
+- **Cluster:** the user reported a **40× speed-up** of the fitting step on their R430 nodes (2 × E5-2660 v3) for the release candidate `9cbd788c`, which is code-identical to this tag. The cluster logs and baseline arm are not part of this release record.
+- **Not covered:** recombination is unchanged in speed. No masked-FSC qualification of a refinement after polishing was supplied with this release.
 
 ## New in v19: one read-only projector copy per node
 
@@ -68,7 +109,7 @@ These are local measurements, not P100 or cluster timings.
 ## What the refinement log shows (v16)
 
 At the start of `relion_refine_mpi` the leader prints:
-- `RELION version: 5.1.1-relion-opt-v19` (plus `-commit-xxxxxx` when built from Git);
+- `RELION version: 5.1.1-relion-opt-v20` (plus `-commit-xxxxxx` when built from Git);
 - `RELION-OPT build:` compiler, build type, host `-march`, CUDA toolkit, `CUDA_ARCH` targets, profile, whether the A2 batched scorer is compiled in and whether `PASCAL_FP32_GEMM` is on;
 - `RELION-OPT MPI:` the MPI library version and rank count; `RELION-OPT host CPU:` the CPU model and online CPUs;
 - `RELION-OPT environment:` either "no overrides" or one `RELION-OPT environment override:` line per set `RELION_*`/`CUDA_*` variable (site paths such as `RELION_SCRATCH_DIR` are not listed).
@@ -82,7 +123,7 @@ Engagement lines during the run (one per rank or per run, opt-out named on the l
 - TIFF and uncompressed movie recombination now distribute single-frame particle extraction over `--j` workers. Eligible single-frame 8-bit LZW TIFF decoding also uses multiple workers with bounded strip scratch. Set `RELION_POLISH_SERIAL_TIFF=1` to use the serial codec path if it is faster on shared storage.
 - A recombination-only `--only_do_unfinished` resume skips building reference projectors if all selected motion tracks and FCCs are finished and no parameter training is needed. Fresh fitting still builds them. It applies the mask in place, releases real-space inputs after last use, and uses threaded FFTW when the matching `fftw3_threads` (or `fftw3f_threads`) library is available. `--reference_threads` defaults to `--j` per rank; use `--reference_threads 1` for serial reference FFTs, or configure `-DPOLISH_FFTW_THREADS=OFF` to omit the optional library.
 - `shiny.star` is written before the final PDF. `--skip_log_pdf` skips only PDF assembly; per-micrograph plots and particle outputs remain. Leave it unset if you want a report from Ghostscript.
-- No movie tiling or independent tile fitting was implemented. Each MPI rank still works on whole micrographs, and reference projectors are not shared across ranks. The RAM cut does not bound the later fitting/recombination peaks for large movies or particle boxes.
+- No movie tiling or independent tile fitting was implemented. Each MPI rank still works on whole micrographs (v19 shares the reference projectors per node; v20 adds concurrent movie workers). The RAM cut does not bound the later fitting/recombination peaks for large movies or particle boxes.
 
 Local qualification used one real 40-frame movie with proxy particle metadata. Tested particle stacks, STARs and frame weights matched exactly, as did fitted tracks/FCCs in the cold reference tests. In separate experiments, single-rank/j8 frame recombination improved 20.65→12.80 s on the Fourier-cropped movie vs stock, and parallel TIFF decoding alone improved 20.39→15.60 s on the original TIFF vs the preceding patched build. Fresh 256³ masked reference transforms took 6.14→3.13 s with 1→8 FFT threads; releasing cold reference inputs saved 255.85 MiB peak at this geometry. These are not cluster timings, 1600³ measurements, or a production FSC qualification.
 
@@ -93,15 +134,15 @@ Use a C++17 compiler with OpenMP support and the cluster's MPI, FFTW, TIFF and P
 ```sh
 cmake -S . -B build-polish -DCMAKE_BUILD_TYPE=Release \
   -DCUDA=OFF -DGUI=OFF -DFETCH_WEIGHTS=OFF \
-  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v19-polish"
+  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v20-polish"
 cmake --build build-polish --parallel 8
 cmake --install build-polish
-"$HOME/opt/relion-opt-v19-polish/bin/relion_motion_refine" --version
+"$HOME/opt/relion-opt-v20-polish/bin/relion_motion_refine" --version
 ```
 
 For a quicker compile of only the polishing executables, use `cmake --build build-polish --parallel 8 --target motion_refine motion_refine_mpi`, then run them directly from `build-polish/bin/`. Do not run `cmake --install` after that targeted build; RELION's install manifest expects all enabled executables. If the compiler does not recognize the default `x86-64-v3` spelling, use your working v13 host-architecture setting or configure `-DRELION_NATIVE_ARCH=OFF` for portability.
 
-If you also need CUDA refinement, build the full suite with the separate CUDA recipe below. Confirm that CMake logs `Threaded FFTW for polishing:` if you want parallel cold reference FFTs. The archive build reports `5.1.1-relion-opt-v19` without a Git SHA; retain the archive checksum with your build.
+If you also need CUDA refinement, build the full suite with the separate CUDA recipe below. Confirm that CMake logs `Threaded FFTW for polishing:` if you want parallel cold reference FFTs. The archive build reports `5.1.1-relion-opt-v20` without a Git SHA; retain the archive checksum with your build.
 
 ### MPI layout and continuation on 64 GB / 2 × 20-core nodes
 
@@ -129,7 +170,7 @@ For a Pascal P100 (`sm_60`), with the CUDA 12 toolkit in `/usr/local/cuda-12.9`:
 cmake -S . -B build-p100 \
   -DCUDAToolkit_ROOT=/usr/local/cuda-12.9 -DCUDA_ARCH=60 \
   -DRELION_NATIVE_ARCH_VALUE=haswell \
-  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v19" -DFETCH_WEIGHTS=OFF
+  -DCMAKE_INSTALL_PREFIX="$HOME/opt/relion-opt-v20" -DFETCH_WEIGHTS=OFF
 cmake --build build-p100 --parallel 8
 cmake --install build-p100
 ```

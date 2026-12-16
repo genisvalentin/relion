@@ -7,6 +7,7 @@
 #include <src/funcs.h>
 
 #include <tiffio.h>
+#include <fftw3.h>
 #include <omp.h>
 
 #include <algorithm>
@@ -78,7 +79,74 @@ struct M11FitLoader::Impl
 	// --- frame batch buffers (reused across movies) ---
 	std::vector<std::vector<float>> frames;
 
-	~Impl() { closeTiff(); }
+	// --- fast (single-precision, output-pruned) extraction FFT ---
+	// rows: RB batched r2c transforms of length sqMg, keeping K = s/2+1
+	// columns (transposed into colT); columns: K c2c transforms of length
+	// sqMg in place; then the stock crop. FFTW_ESTIMATE plans (deterministic).
+	int fsq = 0, fK = 0, fRB = 0;
+	fftwf_plan fRowPlan = 0, fColPlan = 0;
+	struct FBuf { float* rowIn = 0; fftwf_complex* rowOut = 0; fftwf_complex* colT = 0; };
+	std::vector<FBuf> fbuf;
+
+	~Impl()
+	{
+		closeTiff();
+		freeFast();
+	}
+
+	void freeFast()
+	{
+		for (FBuf& b : fbuf)
+		{
+			fftwf_free(b.rowIn); fftwf_free(b.rowOut); fftwf_free(b.colT);
+		}
+		fbuf.clear();
+		#pragma omp critical(FourierTransformer_fftw_plan)
+		{
+			if (fRowPlan) fftwf_destroy_plan(fRowPlan);
+			if (fColPlan) fftwf_destroy_plan(fColPlan);
+		}
+		fRowPlan = fColPlan = 0;
+		fsq = fK = fRB = 0;
+	}
+
+	void ensureFast(int threads, int sq, int K)
+	{
+		if (sq != fsq || K != fK) freeFast();
+
+		if (!fRowPlan)
+		{
+			fsq = sq; fK = K;
+			fRB = 1;
+			for (int rb : {32, 16, 8, 4, 2}) if (sq % rb == 0) { fRB = rb; break; }
+		}
+
+		while ((int) fbuf.size() < threads)
+		{
+			FBuf b;
+			b.rowIn = fftwf_alloc_real((size_t) fRB * fsq);
+			b.rowOut = fftwf_alloc_complex((size_t) fRB * (fsq/2 + 1));
+			b.colT = fftwf_alloc_complex((size_t) fK * fsq);
+			if (!b.rowIn || !b.rowOut || !b.colT) REPORT_ERROR("M11FitLoader: out of memory (FFT buffers)");
+			std::memset(b.rowIn, 0, sizeof(float) * fRB * fsq);
+			fbuf.push_back(b);
+		}
+
+		if (!fRowPlan)
+		{
+			int n1 = fsq;
+			#pragma omp critical(FourierTransformer_fftw_plan)
+			{
+				fRowPlan = fftwf_plan_many_dft_r2c(1, &n1, fRB,
+					fbuf[0].rowIn, NULL, 1, fsq,
+					fbuf[0].rowOut, NULL, 1, fsq/2 + 1, FFTW_ESTIMATE);
+				fColPlan = fftwf_plan_many_dft(1, &n1, fK,
+					fbuf[0].colT, NULL, 1, fsq,
+					fbuf[0].colT, NULL, 1, fsq, FFTW_FORWARD, FFTW_ESTIMATE);
+			}
+			if (!fRowPlan || !fColPlan) REPORT_ERROR("M11FitLoader: FFTW single-precision plans failed");
+		}
+	}
 
 	void closeTiff()
 	{
@@ -243,10 +311,35 @@ bool M11FitLoader::enabled()
 	return !envIs("RELION_M11_LOADER", "0");
 }
 
+bool M11FitLoader::fastExtraction()
+{
+	// RELION_M11_FFT=exact: stock double-precision 2D FFT (bitwise stock values)
+	if (envIs("RELION_M11_EXACT", "1")) return false;
+	const char* v = std::getenv("RELION_M11_FFT");
+	return !(v && std::strcmp(v, "exact") == 0);
+}
+
 bool M11FitLoader::load(
 		const MetaDataTable& mdt, MicrographHandler& mh,
 		int s, double angpix, int nthreads,
 		std::vector<std::vector<Image<Complex>>>& movie)
+{
+	return loadImpl(mdt, mh, s, angpix, nthreads, &movie, 0);
+}
+
+bool M11FitLoader::loadFast(
+		const MetaDataTable& mdt, MicrographHandler& mh,
+		int s, double angpix, int nthreads,
+		M11FastObs& out)
+{
+	return loadImpl(mdt, mh, s, angpix, nthreads, 0, &out);
+}
+
+bool M11FitLoader::loadImpl(
+		const MetaDataTable& mdt, MicrographHandler& mh,
+		int s, double angpix, int nthreads,
+		std::vector<std::vector<Image<Complex>>>* moviePtr,
+		M11FastObs* fastOut)
 {
 	const auto t0 = std::chrono::steady_clock::now();
 
@@ -303,6 +396,7 @@ bool M11FitLoader::load(
 
 	const RFLOAT hot = mh.hotCutoff;
 	const bool stockRng = envIs("RELION_M11_STOCK_RNG", "1");
+	const bool fastFFT = fastOut != 0 || fastExtraction();
 
 	const int T = std::max(1, nthreads);
 	const long pc = mdt.numberOfObjects();
@@ -318,7 +412,8 @@ bool M11FitLoader::load(
 	B = std::max(1, std::min(std::min(B, 8), fc));
 
 	D.ensureHandles(T);
-	D.ensureExtraction(T, sqMg);
+	if (fastFFT) D.ensureFast(T, sqMg, wOut);
+	else D.ensureExtraction(T, sqMg);
 
 	if ((int) D.frames.size() < B) D.frames.resize(B);
 	for (int j = 0; j < B; j++)
@@ -341,7 +436,16 @@ bool M11FitLoader::load(
 		wy0[p] = (int)round(ypO * dataPs / moviePs) - sqMg / 2;
 	}
 
-	movie.assign(pc, std::vector<Image<Complex>>(fc));
+	if (moviePtr)
+	{
+		moviePtr->assign(pc, std::vector<Image<Complex>>(fc));
+	}
+	else
+	{
+		fastOut->resize(pc, fc, hOut, wOut);
+	}
+	std::vector<std::vector<Image<Complex>>> dummyMovie;
+	std::vector<std::vector<Image<Complex>>>& movie = moviePtr ? *moviePtr : dummyMovie;
 
 	const uint64_t movieKey = hashString(readFn);
 	double tDec = 0, tDef = 0, tExt = 0;
@@ -555,6 +659,101 @@ bool M11FitLoader::load(
 			const int t = omp_get_thread_num();
 
 			const float* frame = D.frames[j].data();
+
+			if (fastFFT)
+			{
+				Impl::FBuf& fb = D.fbuf[t];
+				const int x0 = wx0[p], y0 = wy0[p];
+				const int xl = std::min(sqMg, std::max(0, -x0));
+				const int xr = std::max(xl, std::min(sqMg, (int)(W - x0)));
+				const int RB = D.fRB, K = D.fK, wr = sqMg/2 + 1;
+
+				for (int yb = 0; yb < sqMg; yb += RB)
+				{
+					for (int r = 0; r < RB; r++)
+					{
+						int yy = y0 + yb + r;
+						if (yy < 0) yy = 0;
+						else if (yy >= H) yy = H - 1;
+
+						const float* row = frame + (long) yy * W;
+						float* dst = fb.rowIn + (long) r * sqMg;
+
+						const float left = row[0], right = row[W - 1];
+						for (int x = 0; x < xl; x++) dst[x] = left;
+						if (xr > xl) std::memcpy(dst + xl, row + x0 + xl, sizeof(float) * (xr - xl));
+						for (int x = xr; x < sqMg; x++) dst[x] = right;
+					}
+
+					fftwf_execute_dft_r2c(D.fRowPlan, fb.rowIn, fb.rowOut);
+
+					for (int k = 0; k < K; k++)
+					{
+						fftwf_complex* col = fb.colT + (long) k * sqMg + yb;
+						for (int r = 0; r < RB; r++)
+						{
+							col[r][0] = fb.rowOut[(long) r * wr + k][0];
+							col[r][1] = fb.rowOut[(long) r * wr + k][1];
+						}
+					}
+				}
+
+				fftwf_execute_dft(D.fColPlan, fb.colT, fb.colT);
+
+				const double size = (double) sqMg * (double) sqMg;
+
+				if (fastOut)
+				{
+					// float observation (stock scaling 1/size, DC = 0) and the
+					// partial sums for the power normalisation and the radial
+					// noise spectrum of this particle-frame
+					float* o = fastOut->at(p, f);
+					double pw = 0.0;
+					double* sp = fastOut->specAt(p, f);
+					for (int r = 0; r < wOut; r++) sp[r] = 0.0;
+					const int* rb = fastOut->rbin.data();
+
+					for (int yo = 0; yo < hOut; yo++)
+					{
+						const int y = yo < hOut/2 ? yo : sqMg - (hOut - yo);
+						float* orow = o + 2L * yo * K;
+
+						for (int k = 0; k < K; k++)
+						{
+							const fftwf_complex& c = fb.colT[(long) k * sqMg + y];
+							float re = (float)(c[0] / size), im = (float)(c[1] / size);
+							if (yo == 0 && k == 0) re = im = 0.f;
+							orow[2*k] = re;
+							orow[2*k+1] = im;
+							const double n2 = (double) re * re + (double) im * im;
+							pw += (k > 0 ? 2.0 : 1.0) * n2;
+							const int r = rb[yo * K + k];
+							if (r < wOut) sp[r] += n2;
+						}
+					}
+
+					fastOut->power[(long) p * fc + f] = pw;
+					continue;
+				}
+				Image<Complex>& out = movie[p][f];
+				out = Image<Complex>(wOut, hOut);
+				MultidimArray<Complex>& O = out.data;
+
+				for (int yo = 0; yo < hOut; yo++)
+				{
+					const int y = yo < hOut/2 ? yo : sqMg - (hOut - yo);
+
+					for (int k = 0; k < K; k++)
+					{
+						const fftwf_complex& c = fb.colT[(long) k * sqMg + y];
+						DIRECT_A2D_ELEM(O, yo, k) = Complex(c[0] / size, c[1] / size);
+					}
+				}
+
+				out(0,0) = Complex(0.0,0.0);
+				continue;
+			}
+
 			Image<RFLOAT>& a0 = *D.aux[t];
 			ParFourierTransformer& ft = *D.fts[t];
 			RFLOAT* A = MULTIDIM_ARRAY(a0());
@@ -618,7 +817,7 @@ bool M11FitLoader::load(
 	const auto tN = std::chrono::steady_clock::now();
 
 	#pragma omp parallel for num_threads(T) schedule(dynamic, 1)
-	for (long p = 0; p < pc; p++)
+	for (long p = 0; p < (moviePtr ? pc : 0); p++)
 	{
 		RFLOAT scale2 = StackHelper::computePower(movie[p], false);
 

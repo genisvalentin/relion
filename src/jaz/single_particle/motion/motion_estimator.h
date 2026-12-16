@@ -32,6 +32,7 @@ class ObservationModel;
 class MicrographHandler;
 
 class M11FitLoader;
+struct M11FastObs;
 
 class MotionEstimator
 {
@@ -165,6 +166,16 @@ class MotionEstimator
             std::vector<std::vector<gravis::t2Vector<int>>>& cropOrigins,
             bool& usedCrop,
             std::vector<double>& sigma2Out);
+
+        bool m11FastSupported() const;
+
+        bool m11FastFit(
+            const MetaDataTable& mdt, int ogmg,
+            MicrographHandler& mh, M11FitLoader& loader, M11FastObs& obs,
+            int nthreads, int cropRadius, bool do_update_FCC,
+            std::vector<gravis::d2Vector>& positions,
+            std::vector<std::vector<gravis::d2Vector>>& tracksOut, bool& hasNaNs,
+            Image<RFLOAT>& table, Image<RFLOAT>& weight0, Image<RFLOAT>& weight1);
 
         std::vector<std::vector<gravis::d2Vector>> optimizeInternal(
             const std::vector<std::vector<Image<double>>>& movieCC,

@@ -96,7 +96,7 @@ void MotionEstimator::read(IOParser& parser, int argc, char *argv[])
 
 	cutoffOut = parser.checkOption("--out_cut", "Do not consider frequencies beyond the 0.143-FSC threshold for alignment");
 	mg_workers = textToInteger(parser.getOption("--mg_workers", "Concurrent micrograph worker pools per rank (0 = auto, 1 = off)", "1"));
-	cc_crop_radius = textToInteger(parser.getOption("--cc_crop_radius", "Half-width [px] of cropped correlation maps around initial tracks (0 = full)", "0"));
+	cc_crop_radius = textToInteger(parser.getOption("--cc_crop_radius", "Half-width [px] of cropped correlation maps around initial tracks (0 = full, -1 = auto: 64 on the fast path, full otherwise)", "-1"));
 
 	paramsRead = true;
 }
@@ -244,14 +244,19 @@ void MotionEstimator::process(
 	{
 		if (envC[0] != '\0') reqCropRadius = std::atoi(envC);
 	}
+	// POL-M11: auto (-1) = 64 px on the fast path, full maps on the exact path
+	const bool m11Fast = m11FastSupported();
+	const int fastCropRadius = reqCropRadius < 0 ? 64 : reqCropRadius;
 	if (reqCropRadius < 0) reqCropRadius = 0;
 
 	if (verb > 0)
 	{
 		std::cout << " + Performing loop over micrographs ... " << std::endl;
 		std::cout << " + POL-M05: mg_workers=" << activeWorkers
-		          << " (" << workerThreads << " threads/worker), cc_crop_radius=" << reqCropRadius
-		          << std::endl;
+		          << " (" << workerThreads << " threads/worker), cc_crop_radius="
+		          << (m11Fast ? fastCropRadius : reqCropRadius) << std::endl;
+		std::cout << " + POL-M11: " << (m11Fast ? "fast fit path (single-precision transforms)"
+		          : (M11FitLoader::enabled() ? "exact fit path" : "stock fit path")) << std::endl;
 		if (micrographHandler->saveMem)
 		{
 			std::cout << " + POL-M05: streaming fitting frames" << std::endl;
@@ -271,6 +276,7 @@ void MotionEstimator::process(
 	auto processOne = [&](long g,
 	                      MicrographHandler& localHandler,
 	                      M11FitLoader& m11Loader,
+	                      M11FastObs& m11Obs,
 	                      std::vector<ParFourierTransformer>& fts,
 	                      std::vector<Image<RFLOAT>>& tables,
 	                      std::vector<Image<RFLOAT>>& weights0,
@@ -326,9 +332,59 @@ void MotionEstimator::process(
 			prevdir = newdir;
 		}
 
+		std::vector<d2Vector> positions(pc);
+
+		if (m11Fast)
+		{
+			std::vector<std::vector<d2Vector>> tracks;
+			bool hasNaNs = false;
+
+			if (m11FastFit(mdts[g], ogmg, localHandler, m11Loader, m11Obs,
+			               workerThreads, fastCropRadius, do_update_FCC,
+			               positions, tracks, hasNaNs,
+			               tables[0], weights0[0], weights1[0]))
+			{
+				pctot.fetch_add(pc, std::memory_order_relaxed);
+				std::string fn_root = MotionRefiner::getOutputFileNameRoot(outPath, mdts[g]);
+
+				if (hasNaNs)
+				{
+					std::lock_guard<std::mutex> lock(io_mutex);
+					std::cerr << "NaNs detected in " << fn_root
+					          << "! Please inspect this movie." << std::endl;
+				}
+
+				{
+					m11::Scope m11sWrite(m11::WRITE);
+					if (do_update_FCC)
+					{
+						writeFCC(tables, weights0, weights1, fn_root);
+
+						for (int i = 0; i < (int) tables.size(); i++)
+						{
+							tables[i].data.initZeros();
+							weights0[i].data.initZeros();
+							weights1[i].data.initZeros();
+						}
+					}
+					writeTracks(tracks, angpix[ogmg], positions, fn_root, 30.0);
+				}
+				m11::fitStats().movies.fetch_add(1);
+				m11::fitStats().particles.fetch_add(pc);
+
+				long doneNow = nr_done.fetch_add(1) + 1;
+
+				if (!debug && verb > 0 && doneNow % barstep == 0)
+				{
+					std::lock_guard<std::mutex> lock(io_mutex);
+					progress_bar(doneNow);
+				}
+				return;
+			}
+		}
+
 		std::vector<std::vector<Image<Complex>>> movie;
 		std::vector<std::vector<Image<RFLOAT>>> movieCC;
-		std::vector<d2Vector> positions(pc);
 		std::vector<std::vector<d2Vector>> initialTracks(pc, std::vector<d2Vector>(fc));
 		std::vector<d2Vector> globComp(fc);
 		std::vector<std::vector<t2Vector<int>>> cropOrigins;
@@ -493,9 +549,10 @@ void MotionEstimator::process(
 		}
 		FileName prevdir = "";
 		M11FitLoader m11Loader;
+		M11FastObs m11Obs;
 		for (long g = g_start; g <= g_end; g++)
 		{
-			processOne(g, *micrographHandler, m11Loader, fts, tables, weights0, weights1, prevdir);
+			processOne(g, *micrographHandler, m11Loader, m11Obs, fts, tables, weights0, weights1, prevdir);
 		}
 	}
 	else
@@ -539,12 +596,13 @@ void MotionEstimator::process(
 						}
 						FileName prevdir = "";
 						M11FitLoader m11Loader;
+						M11FastObs m11Obs;
 
 						while (true)
 						{
 							long g = next_g.fetch_add(1);
 							if (g > g_end) break;
-							processOne(g, localHandler, m11Loader, fts, tables, weights0, weights1, prevdir);
+							processOne(g, localHandler, m11Loader, m11Obs, fts, tables, weights0, weights1, prevdir);
 						}
 					}
 					catch (const RelionError&)

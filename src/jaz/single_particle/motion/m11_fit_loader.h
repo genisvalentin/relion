@@ -17,11 +17,55 @@
 // RELION_M11_LOADER=0 restores the stock loader.
 
 #include <memory>
+#include <cmath>
 #include <vector>
 #include <src/image.h>
 #include <src/metadata_table.h>
 
 class MicrographHandler;
+
+// POL-M11 fast path: single-precision Fourier observations, not yet
+// normalised, with the partial sums needed for the per-particle power
+// normalisation and the radial noise spectrum.
+struct M11FastObs
+{
+	int pc = 0, fc = 0, h = 0, wh = 0;
+	std::vector<float> data;    // [p][f][y][x] interleaved complex
+	std::vector<double> power;  // [p][f]: sum of (x>0 ? 2 : 1)|z|^2
+	std::vector<double> spec;   // [p][f][r]: sum of |z|^2 over radial bin r
+	std::vector<int> rbin;      // [y][x]: radial bin (StackHelper::powerSpectrum)
+	std::vector<long> binCount; // [r]: pixels per bin in one image
+	std::shared_ptr<void> ccState; // per-worker CC FFT buffers (m11_fast_fit.cpp)
+
+	void resize(int pc_, int fc_, int h_, int wh_)
+	{
+		const bool geom = (h_ != h || wh_ != wh);
+		pc = pc_; fc = fc_; h = h_; wh = wh_;
+		const size_t n = (size_t) pc * fc * h * wh * 2;
+		if (data.size() < n) data.resize(n);
+		power.assign((size_t) pc * fc, 0.0);
+		if (spec.size() < (size_t) pc * fc * wh) spec.resize((size_t) pc * fc * wh);
+
+		if (geom || rbin.empty())
+		{
+			rbin.assign((size_t) h * wh, 0);
+			binCount.assign(wh, 0);
+			for (int y = 0; y < h; y++)
+			for (int x = 0; x < wh; x++)
+			{
+				const double yy = y < wh ? y : y - h;
+				const double xx = x;
+				const int r = (int) sqrt(xx*xx + yy*yy);
+				rbin[y * wh + x] = r;
+				if (r < wh) binCount[r]++;
+			}
+		}
+	}
+
+	float* at(long p, long f) { return data.data() + ((size_t) p * fc + f) * h * wh * 2; }
+	const float* at(long p, long f) const { return data.data() + ((size_t) p * fc + f) * h * wh * 2; }
+	double* specAt(long p, long f) { return spec.data() + ((size_t) p * fc + f) * wh; }
+};
 
 class M11FitLoader
 {
@@ -34,6 +78,10 @@ class M11FitLoader
 
 		static bool enabled();
 
+		// single-precision, output-pruned extraction FFT (default);
+		// RELION_M11_FFT=exact keeps the stock double-precision transform
+		static bool fastExtraction();
+
 		// Returns false (and leaves 'movie' untouched) if this movie cannot be
 		// handled; the caller then uses the stock loader.
 		bool load(
@@ -41,10 +89,22 @@ class M11FitLoader
 			int s, double angpix, int nthreads,
 			std::vector<std::vector<Image<Complex>>>& movie);
 
+		// fast path: float observations + partial sums (see M11FastObs)
+		bool loadFast(
+			const MetaDataTable& mdt, MicrographHandler& mh,
+			int s, double angpix, int nthreads,
+			M11FastObs& out);
+
 		// wall seconds of the last successful load
 		double tDecode, tDefect, tExtract, tNorm;
 
 	private:
+
+		bool loadImpl(
+			const MetaDataTable& mdt, MicrographHandler& mh,
+			int s, double angpix, int nthreads,
+			std::vector<std::vector<Image<Complex>>>* movie,
+			M11FastObs* fastOut);
 
 		struct Impl;
 		std::unique_ptr<Impl> d;

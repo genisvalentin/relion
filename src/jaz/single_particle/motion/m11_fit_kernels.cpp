@@ -83,19 +83,63 @@ void m11::noiseNormalizeAll(
 	const long fc = movie[0].size();
 	const long tasks = pc * (fc + 1);
 
+	// MotionHelper::noiseNormalize with the per-pixel radius and divisor
+	// sqrt(sigma2[r]*area) tabulated once (same values, same division).
+	const int wf = movie[0][0]().xdim;
+	const int w = 2*wf - 1;
+	const int h = movie[0][0]().ydim;
+	const double area = 0.25*PI*w*h;
+
+	std::vector<int> rad(wf * h);
+	for (int y = 0; y < h; y++)
+	for (int x = 0; x < wf; x++)
+	{
+		const double yy = y < wf? y : y - h;
+		const double xx = x;
+		rad[y*wf + x] = (int) sqrt(xx*xx + yy*yy);
+	}
+
+	std::vector<double> div(wf, 0.0);
+	std::vector<char> zero(wf, 1);
+	for (int r = 0; r < wf && r < (int) sigma2.size(); r++)
+	{
+		if (sigma2[r] != 0.0)
+		{
+			div[r] = sqrt(sigma2[r]*area);
+			zero[r] = 0;
+		}
+	}
+
 	#pragma omp parallel for num_threads(threads) schedule(dynamic, 4)
 	for (long task = 0; task < tasks; task++)
 	{
 		const long p = task / (fc + 1);
 		const long f = task % (fc + 1);
 
-		if (f == fc)
+		Image<Complex>& img = (f == fc)? preds[p] : movie[p][f];
+
+		if (img().xdim != wf || img().ydim != h)
 		{
-			MotionHelper::noiseNormalize(preds[p], sigma2, preds[p]);
+			MotionHelper::noiseNormalize(img, sigma2, img);
+			continue;
 		}
-		else
+
+		Complex* data = MULTIDIM_ARRAY(img());
+		img.data.xinit = 0;
+		img.data.yinit = 0;
+
+		for (int i = 0; i < wf * h; i++)
 		{
-			MotionHelper::noiseNormalize(movie[p][f], sigma2, movie[p][f]);
+			const int r = rad[i];
+
+			if (i == 0 || r >= wf || zero[r])
+			{
+				data[i] = Complex(0.0);
+			}
+			else
+			{
+				data[i] = data[i] / div[r];
+			}
 		}
 	}
 }

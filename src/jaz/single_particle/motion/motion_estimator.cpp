@@ -42,6 +42,7 @@
 
 #include <atomic>
 #include <cstdlib>
+#include <memory>
 #include <exception>
 #include <mutex>
 #include <system_error>
@@ -230,6 +231,20 @@ void MotionEstimator::process(
 		}
 	}
 	int activeWorkers = reqWorkers;
+	// POL-M11: the stock rand()/rnd_gaus() defect repair (RELION_M11_STOCK_RNG=1,
+	// the bitwise-reference mode) is process-global state in stock movie order:
+	// it requires one micrograph worker
+	{
+		const char* sr = std::getenv("RELION_M11_STOCK_RNG");
+		if (sr && std::string(sr) == "1" && activeWorkers > 1)
+		{
+			if (verb > 0)
+			{
+				std::cout << " + POL-M11: RELION_M11_STOCK_RNG=1 needs stock movie order; using 1 micrograph worker." << std::endl;
+			}
+			activeWorkers = 1;
+		}
+	}
 	if (activeWorkers > my_nr_micrographs) activeWorkers = my_nr_micrographs;
 	if (activeWorkers > nr_omp_threads) activeWorkers = nr_omp_threads;
 	if (activeWorkers < 1) activeWorkers = 1;
@@ -301,7 +316,10 @@ void MotionEstimator::process(
 
 		// optics group representative of this micrograph
 		// (only the pixel and box sizes have to be identical)
-		int ogmg = 0;
+		// POL-M11: the group of the first particle (stock used group 0 even if
+		// absent from this micrograph; identical whenever all groups share
+		// box and pixel size)
+		const int ogmg = obsModel->getOpticsGroup(mdts[g], 0);
 
 		if (!obsModel->allPixelAndBoxSizesIdentical(mdts[g]))
 		{
@@ -336,16 +354,20 @@ void MotionEstimator::process(
 		}
 
 		std::vector<d2Vector> positions(pc);
+		bool m11LoadFailed = false;
 
 		if (m11Fast)
 		{
 			std::vector<std::vector<d2Vector>> tracks;
 			bool hasNaNs = false;
 
-			if (m11FastFit(mdts[g], ogmg, localHandler, m11Loader, m11Obs,
+			const M11FastResult fr = m11FastFit(mdts[g], ogmg, localHandler, m11Loader, m11Obs,
 			               workerThreads, fastCropRadius, do_update_FCC,
 			               positions, tracks, hasNaNs,
-			               tables[0], weights0[0], weights1[0]))
+			               tables[0], weights0[0], weights1[0]);
+			m11LoadFailed = (fr == M11FastResult::LoadFailed);
+
+			if (fr == M11FastResult::Done)
 			{
 				pctot.fetch_add(pc, std::memory_order_relaxed);
 				std::string fn_root = MotionRefiner::getOutputFileNameRoot(outPath, mdts[g]);
@@ -398,7 +420,7 @@ void MotionEstimator::process(
 		{
 			prepMicrographInternal(
 				mdts[g], fts, damageWeights[ogmg], ogmg,
-				localHandler, &m11Loader, workerThreads, reqCropRadius,
+				localHandler, (m11LoadFailed ? NULL : &m11Loader), workerThreads, reqCropRadius,
 				movie, movieCC, positions, initialTracks, globComp,
 				cropOrigins, usedCrop, sigma2);
 		}
@@ -443,6 +465,9 @@ void MotionEstimator::process(
 				}
 				movieCC.clear();
 				movieCC.shrink_to_fit();
+				m11Loader.releaseFrames();
+				std::lock_guard<std::mutex> retryLock(m11::fullRetryMutex());
+				m11::fitStats().retries.fetch_add(1);
 				std::vector<Image<Complex>> preds = reference->predictAll(
 					mdts[g], *obsModel, ReferenceMap::Own, workerThreads);
 				if (!no_whitening)
@@ -651,8 +676,8 @@ void MotionEstimator::process(
 		getrusage(RUSAGE_SELF, &m11Ru1);
 		const double cpu = (m11Ru1.ru_utime.tv_sec - m11Ru0.ru_utime.tv_sec) + 1e-6 * (m11Ru1.ru_utime.tv_usec - m11Ru0.ru_utime.tv_usec)
 		                 + (m11Ru1.ru_stime.tv_sec - m11Ru0.ru_stime.tv_sec) + 1e-6 * (m11Ru1.ru_stime.tv_usec - m11Ru0.ru_stime.tv_usec);
-		std::printf(" + M11 fit loop: %lld movies, %lld particles, wall %.2f s (%.2f s/movie), cpu %.1f s/movie, L-BFGS evals %lld\n",
-		            st.movies.load(), st.particles.load(), wall, wall / nm, cpu / nm, st.evals.load());
+		std::printf(" + M11 fit loop: %lld movies, %lld particles, wall %.2f s (%.2f s/movie), cpu %.1f s/movie, L-BFGS evals %lld, full-CC retries %lld\n",
+		            st.movies.load(), st.particles.load(), wall, wall / nm, cpu / nm, st.evals.load(), st.retries.load());
 		std::printf(" + M11 fit phases [s/movie, summed over workers]:");
 		for (int i = 0; i < m11::NPHASE; i++) std::printf(" %s %.3f", m11::phaseName(i), st.sec(i) / nm);
 		std::printf("\n");
@@ -712,9 +737,22 @@ void MotionEstimator::prepMicrographInternal(
 		mdt.getValue(EMDL_IMAGE_COORD_Y, positions[p].y, p);
 	}
 
-	m11::Scope* m11sLoad = new m11::Scope(m11::LOAD);
-	const bool m11Loaded = m11Loader != NULL && M11FitLoader::enabled()
-		&& m11Loader->load(mdt, mh, s[ogmg], angpix[ogmg], nthreads, movie);
+	std::unique_ptr<m11::Scope> m11sLoad(new m11::Scope(m11::LOAD));
+	bool m11Loaded = false;
+	if (m11Loader != NULL && M11FitLoader::enabled())
+	{
+		// a failing M11 read falls back to the stock reader below, which then
+		// reports/skips the micrograph exactly as stock does
+		try
+		{
+			m11Loaded = m11Loader->load(mdt, mh, s[ogmg], angpix[ogmg], nthreads, movie);
+		}
+		catch (const RelionError&)
+		{
+			m11Loaded = false;
+			movie.clear();
+		}
+	}
 	if (m11Loaded)
 	{
 		// POL-M11 fused loader: observations already normalised.
@@ -735,7 +773,7 @@ void MotionEstimator::prepMicrographInternal(
 			for (int p = 0; p < pc; p++) movie[p][f] = frame[p][0];
 		}
 
-		delete m11sLoad; m11sLoad = new m11::Scope(m11::NORM);
+		m11sLoad.reset(new m11::Scope(m11::NORM));
 		// The multi-frame loader normally performs this normalization after
 		// extraction. Keep the same per-particle frame order and scaling.
 		#pragma omp parallel for num_threads(nthreads)
@@ -750,18 +788,18 @@ void MotionEstimator::prepMicrographInternal(
 	{
 		movie = mh.loadMovie(mdt, s[ogmg], angpix[ogmg], fts);
 	}
-	delete m11sLoad;
+	m11sLoad.reset();
 	{
 		m11::Scope m11sTracks(m11::TRACKS);
 		mh.loadInitialTracks(mdt, angpix[ogmg], positions, myInitialTracks, unregGlob, myGlobComp);
 	}
 
-	m11::Scope* m11sPred = new m11::Scope(m11::PRED);
+	std::unique_ptr<m11::Scope> m11sPred(new m11::Scope(m11::PRED));
 	std::vector<Image<Complex>> preds = reference->predictAll(
 				mdt, *obsModel, ReferenceMap::Own, nthreads);
-	delete m11sPred;
+	m11sPred.reset();
 
-	m11::Scope* m11sWhiten = new m11::Scope(m11::WHITEN);
+	std::unique_ptr<m11::Scope> m11sWhiten(new m11::Scope(m11::WHITEN));
 	const bool m11k = M11FitLoader::enabled();
 
 	if (!no_whitening)
@@ -788,8 +826,8 @@ void MotionEstimator::prepMicrographInternal(
 		}
 	}
 
-	delete m11sWhiten;
-	m11::Scope* m11sCC = new m11::Scope(m11::CC);
+	m11sWhiten.reset();
+	std::unique_ptr<m11::Scope> m11sCC(new m11::Scope(m11::CC));
 	const int s2 = (int)(cc_pad * s[ogmg]);
 	const bool canCrop = (cropRadius > 0)
 	                  && !global_init
@@ -817,7 +855,7 @@ void MotionEstimator::prepMicrographInternal(
 	{
 		movieCC = MotionHelper::movieCC(movie, preds, dmgWeight, cc_pad, nthreads);
 	}
-	delete m11sCC;
+	m11sCC.reset();
 
 	if (global_init || myInitialTracks.size() == 0)
 	{

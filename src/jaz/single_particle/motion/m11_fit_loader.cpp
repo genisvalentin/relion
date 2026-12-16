@@ -1,5 +1,6 @@
 #include "m11_fit_loader.h"
 #include "m11_fit_timers.h"
+#include "m11_omp_error.h"
 
 #include <src/jaz/single_particle/micrograph_handler.h>
 #include <src/jaz/single_particle/parallel_ft.h>
@@ -66,9 +67,8 @@ struct M11FitLoader::Impl
 	std::vector<TIFF*> handles;
 	std::vector<std::vector<unsigned char>> scratch;
 
-	// --- defect plan of the current movie ---
-	const void* defectMaskData = 0;
-	std::string defectMovie;
+	// --- defect plan of the current movie (keyed by the handler's mask generation) ---
+	long defectGen = -1;
 	std::vector<Defect> defects;
 	bool defectsNeedStats = false;
 
@@ -115,37 +115,55 @@ struct M11FitLoader::Impl
 	{
 		if (sq != fsq || K != fK) freeFast();
 
-		if (!fRowPlan)
+		if (!fRowPlan || !fColPlan)
 		{
 			fsq = sq; fK = K;
 			fRB = 1;
 			for (int rb : {32, 16, 8, 4, 2}) if (sq % rb == 0) { fRB = rb; break; }
 		}
 
+		fbuf.reserve(threads);
 		while ((int) fbuf.size() < threads)
 		{
 			FBuf b;
 			b.rowIn = fftwf_alloc_real((size_t) fRB * fsq);
 			b.rowOut = fftwf_alloc_complex((size_t) fRB * (fsq/2 + 1));
 			b.colT = fftwf_alloc_complex((size_t) fK * fsq);
-			if (!b.rowIn || !b.rowOut || !b.colT) REPORT_ERROR("M11FitLoader: out of memory (FFT buffers)");
+			if (!b.rowIn || !b.rowOut || !b.colT)
+			{
+				fftwf_free(b.rowIn); fftwf_free(b.rowOut); fftwf_free(b.colT);
+				REPORT_ERROR("M11FitLoader: out of memory (FFT buffers)");
+			}
 			std::memset(b.rowIn, 0, sizeof(float) * fRB * fsq);
 			fbuf.push_back(b);
 		}
 
-		if (!fRowPlan)
+		if (!fRowPlan || !fColPlan)
 		{
+			// create both plans or neither
 			int n1 = fsq;
+			fftwf_plan rowP = 0, colP = 0;
 			#pragma omp critical(FourierTransformer_fftw_plan)
 			{
-				fRowPlan = fftwf_plan_many_dft_r2c(1, &n1, fRB,
+				if (fRowPlan) fftwf_destroy_plan(fRowPlan);
+				if (fColPlan) fftwf_destroy_plan(fColPlan);
+				fRowPlan = fColPlan = 0;
+				rowP = fftwf_plan_many_dft_r2c(1, &n1, fRB,
 					fbuf[0].rowIn, NULL, 1, fsq,
 					fbuf[0].rowOut, NULL, 1, fsq/2 + 1, FFTW_ESTIMATE);
-				fColPlan = fftwf_plan_many_dft(1, &n1, fK,
+				colP = fftwf_plan_many_dft(1, &n1, fK,
 					fbuf[0].colT, NULL, 1, fsq,
 					fbuf[0].colT, NULL, 1, fsq, FFTW_FORWARD, FFTW_ESTIMATE);
+				if (!rowP || !colP)
+				{
+					if (rowP) fftwf_destroy_plan(rowP);
+					if (colP) fftwf_destroy_plan(colP);
+					rowP = colP = 0;
+				}
 			}
-			if (!fRowPlan || !fColPlan) REPORT_ERROR("M11FitLoader: FFTW single-precision plans failed");
+			if (!rowP) REPORT_ERROR("M11FitLoader: FFTW single-precision plans failed");
+			fRowPlan = rowP;
+			fColPlan = colP;
 		}
 	}
 
@@ -176,10 +194,18 @@ struct M11FitLoader::Impl
 		TIFFGetFieldDefaulted(first, TIFFTAG_COMPRESSION, &compression);
 		TIFFGetFieldDefaulted(first, TIFFTAG_ROWSPERSTRIP, &r);
 
+		// IMOD 4-bit packed K2/K3 super-resolution TIFFs (stock rwTIFF.h test):
+		// two pixels per byte; leave them to the stock reader
+		const bool packed4 = bits == 8 &&
+			((w == 5760 && h == 8184) || (w == 8184 && h == 5760) ||
+			 (w == 4092 && h == 11520) || (w == 11520 && h == 4092) ||
+			 (w == 3710 && h == 7676) || (w == 7676 && h == 3710) ||
+			 (w == 3838 && h == 7420) || (w == 7420 && h == 3838));
+
 		const uint32_t ns = TIFFNumberOfStrips(first);
 		const uint64_t sb = (uint64_t) w * std::min<uint32_t>(h, r);
 
-		if (!w || !h || !r || bits != 8 || sample != SAMPLEFORMAT_UINT || samples != 1
+		if (packed4 || !w || !h || !r || bits != 8 || sample != SAMPLEFORMAT_UINT || samples != 1
 		    || TIFFIsTiled(first) || compression != COMPRESSION_LZW
 		    || ns < 2 || ns != 1 + (h - 1) / r || sb > (1u << 20)
 		    || TIFFStripSize(first) != (tmsize_t) sb)
@@ -247,10 +273,11 @@ struct M11FitLoader::Impl
 		}
 	}
 
-	void buildDefects(const MultidimArray<bool>& mask, const std::string& movieName)
+	void buildDefects(const MultidimArray<bool>& mask, long generation)
 	{
-		if (defectMaskData == (const void*) MULTIDIM_ARRAY(mask) && defectMovie == movieName) return;
+		if (generation == defectGen) return;
 
+		defectGen = -1;
 		defects.clear();
 		defectsNeedStats = false;
 
@@ -259,15 +286,22 @@ struct M11FitLoader::Impl
 		const int d_max = 2, min_num_ok = 6;
 
 		std::vector<std::vector<long>> rowHits(h0);
+		m11::OmpError err;
 
 		#pragma omp parallel for schedule(static)
 		for (long y = 0; y < h0; y++)
 		{
-			for (long x = 0; x < w0; x++)
+			if (err.failed()) continue;
+			try
 			{
-				if (m[y * w0 + x]) rowHits[y].push_back(x);
+				for (long x = 0; x < w0; x++)
+				{
+					if (m[y * w0 + x]) rowHits[y].push_back(x);
+				}
 			}
+			catch (...) { err.capture(); }
 		}
+		err.rethrow();
 
 		for (long y = 0; y < h0; y++)
 		{
@@ -293,8 +327,7 @@ struct M11FitLoader::Impl
 			}
 		}
 
-		defectMaskData = (const void*) MULTIDIM_ARRAY(mask);
-		defectMovie = movieName;
+		defectGen = generation;
 	}
 };
 
@@ -305,6 +338,11 @@ M11FitLoader::M11FitLoader()
 
 M11FitLoader::~M11FitLoader()
 {
+}
+
+void M11FitLoader::releaseFrames()
+{
+	std::vector<std::vector<float>>().swap(d->frames);
 }
 
 bool M11FitLoader::enabled()
@@ -396,7 +434,7 @@ bool M11FitLoader::loadImpl(
 			REPORT_ERROR_STR("MovieLoader::readDense: incompatible defect mask - size is different from " << readFn);
 		}
 		const auto tD0 = std::chrono::steady_clock::now();
-		D.buildDefects(m, readFn);
+		D.buildDefects(m, mh.defectMaskGeneration());
 		m11::fitStats().add(m11::DMASK, since(tD0));
 	}
 
@@ -413,6 +451,10 @@ bool M11FitLoader::loadImpl(
 	const long pc = mdt.numberOfObjects();
 	const int sqMg = 2*(int)(0.5 * s * outPs / moviePs + 0.5);
 	const int wOut = s/2 + 1, hOut = s;
+
+	// Fourier upsampling (movie window smaller than the box) needs the stock
+	// zero padding on both axes: leave it to the stock loader.
+	if (sqMg < s) return false;
 
 	// Frames per batch: enough particle x frame tasks to keep T threads busy.
 	int B = (int) std::ceil(2.0 * T / std::max(1L, pc));
@@ -463,7 +505,8 @@ bool M11FitLoader::loadImpl(
 	std::vector<std::vector<Image<Complex>>> dummyMovie;
 	std::vector<std::vector<Image<Complex>>>& movie = moviePtr ? *moviePtr : dummyMovie;
 
-	const uint64_t movieKey = hashString(readFn);
+	// defect-repair seed from the canonical movie name (not the staged read path)
+	const uint64_t movieKey = hashString(mh.canonicalMovieName());
 	double tDec = 0, tDef = 0, tExt = 0;
 	m11::fitStats().add(m11::SETUP, since(t0));
 
@@ -674,10 +717,14 @@ bool M11FitLoader::loadImpl(
 
 		// 3. particle x frame extraction (SpaExtraction::extractMovieStackFS values)
 		const long etasks = (long) nb * pc;
+		m11::OmpError extErr;
 
 		#pragma omp parallel for num_threads(T) schedule(dynamic, 1)
 		for (long task = 0; task < etasks; task++)
 		{
+			if (extErr.failed()) continue;
+			try
+			{
 			const int j = (int)(task / pc);
 			const long p = task % pc;
 			const int f = b0 + j;
@@ -833,7 +880,10 @@ bool M11FitLoader::loadImpl(
 			}
 
 			out(0,0) = Complex(0.0,0.0);
+			}
+			catch (...) { extErr.capture(); }
 		}
+		extErr.rethrow();
 
 		tExt += since(tA);
 	}
@@ -841,16 +891,23 @@ bool M11FitLoader::loadImpl(
 	// 4. per-particle power normalisation (MicrographHandler::loadMovie)
 	const auto tN = std::chrono::steady_clock::now();
 
+	m11::OmpError normErr;
 	#pragma omp parallel for num_threads(T) schedule(dynamic, 1)
 	for (long p = 0; p < (moviePtr ? pc : 0); p++)
 	{
-		RFLOAT scale2 = StackHelper::computePower(movie[p], false);
-
-		for (int f = 0; f < fc; f++)
+		if (normErr.failed()) continue;
+		try
 		{
-			RawImage<Complex>(movie[p][f]) /= s * sqrt(scale2 / fc);
+			RFLOAT scale2 = StackHelper::computePower(movie[p], false);
+
+			for (int f = 0; f < fc; f++)
+			{
+				RawImage<Complex>(movie[p][f]) /= s * sqrt(scale2 / fc);
+			}
 		}
+		catch (...) { normErr.capture(); }
 	}
+	normErr.rethrow();
 
 	tDecode = tDec;
 	tDefect = tDef;

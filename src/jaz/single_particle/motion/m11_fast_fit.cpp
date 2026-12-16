@@ -20,6 +20,7 @@
 #include "gp_motion_fit.h"
 #include "m11_fit_loader.h"
 #include "m11_fit_timers.h"
+#include "m11_omp_error.h"
 
 #include <src/jaz/single_particle/micrograph_handler.h>
 #include <src/jaz/single_particle/obs_model.h>
@@ -31,6 +32,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <mutex>
 
 using namespace gravis;
 
@@ -98,7 +100,7 @@ bool MotionEstimator::m11FastSupported() const
 	    && !global_init && !globOff && !diag && !no_whitening && cc_pad == 1.0;
 }
 
-bool MotionEstimator::m11FastFit(
+MotionEstimator::M11FastResult MotionEstimator::m11FastFit(
 		const MetaDataTable& mdt, int ogmg,
 		MicrographHandler& mh, M11FitLoader& loader, M11FastObs& obs,
 		int nthreads, int cropRadius, bool do_update_FCC,
@@ -121,36 +123,52 @@ bool MotionEstimator::m11FastFit(
 	std::vector<std::vector<d2Vector>> initialTracks;
 	std::vector<d2Vector> globComp;
 
-	// A load failure (missing movie/metadata/gain, unreadable TIFF) falls back
-	// to the stock path, which repeats the load and reports/skips the
-	// micrograph exactly as stock does.
+	// Unsupported input -> Unsupported (the M11 exact loader or the stock
+	// loader takes it). A load failure (missing movie/metadata/gain, unreadable
+	// TIFF) -> LoadFailed: the caller uses the stock reader directly, which
+	// reports/skips the micrograph exactly as stock does.
 	try
 	{
 		{
 			m11::Scope sc(m11::TRACKS);
 			mh.loadInitialTracks(mdt, angpix[ogmg], positions, initialTracks, unregGlob, globComp);
 		}
-		if ((int) initialTracks.size() != pc || (int) globComp.size() != fc) return false;
+		if ((int) initialTracks.size() != pc || (int) globComp.size() != fc) return M11FastResult::Unsupported;
 
 		m11::Scope sc(m11::LOAD);
-		if (!loader.loadFast(mdt, mh, sOut, angpix[ogmg], T, obs)) return false;
+		if (!loader.loadFast(mdt, mh, sOut, angpix[ogmg], T, obs)) return M11FastResult::Unsupported;
 	}
 	catch (const RelionError&)
 	{
-		return false;
+		return M11FastResult::LoadFailed;
 	}
 
-	m11::Scope* scW = new m11::Scope(m11::WHITEN);
+	std::unique_ptr<m11::Scope> scW(new m11::Scope(m11::WHITEN));
 
 	// per-particle power normalisation (StackHelper::computePower)
+	// A particle with zero (or non-finite) power would poison the shared noise
+	// spectrum (stock: NaN for the whole movie); it is excluded instead
+	// (zero weight in the spectrum, the CC and the FCC).
 	const double cntFrame = (double) sOut * (2.0 * wh - 1.0) - 1.0;
 	std::vector<double> cP(pc);
+	std::vector<char> valid(pc, 0);
+	int pcValid = 0;
 	for (int p = 0; p < pc; p++)
 	{
 		double v = 0.0;
 		for (int f = 0; f < fc; f++) v += obs.power[(size_t) p * fc + f];
 		const double scale2 = v / (cntFrame * fc);
 		cP[p] = sOut * sqrt(scale2 / fc);
+		if (cP[p] > 0.0 && std::isfinite(cP[p]))
+		{
+			valid[p] = 1;
+			pcValid++;
+		}
+	}
+	if (pcValid < pc && verb > 0)
+	{
+		std::cerr << " - POL-M11: " << (pc - pcValid) << " particle(s) without signal power in "
+		          << mh.canonicalMovieName() << " excluded from the fit." << std::endl;
 	}
 
 	// radial noise spectrum of the normalised observations (powerSpectrum)
@@ -159,6 +177,7 @@ bool MotionEstimator::m11FastFit(
 		std::vector<double> acc(wh, 0.0);
 		for (int p = 0; p < pc; p++)
 		{
+			if (!valid[p]) continue;
 			const double ic2 = 1.0 / (cP[p] * cP[p]);
 			for (int f = 0; f < fc; f++)
 			{
@@ -168,7 +187,7 @@ bool MotionEstimator::m11FastFit(
 		}
 		for (int r = 0; r < wh; r++)
 		{
-			const double n = (double) obs.binCount[r] * pc * fc;
+			const double n = (double) obs.binCount[r] * pcValid * fc;
 			sigma2[r] = n > 0.0 ? acc[r] / n : 0.0;
 		}
 	}
@@ -188,19 +207,35 @@ bool MotionEstimator::m11FastFit(
 	auto obsFactor = [&](int p, int i) -> double
 	{
 		const int r = rbin[i];
-		if (i == 0 || r >= wh) return 0.0;
+		if (i == 0 || r >= wh || !valid[p]) return 0.0;
 		return invDiv[r] / cP[p];
 	};
 
-	delete scW;
+	scW.reset();
 
 	// --- predictions of the own half (whitened), folded into A_p ---
-	m11::Scope* scP = new m11::Scope(m11::PRED);
+	std::unique_ptr<m11::Scope> scP(new m11::Scope(m11::PRED));
 	std::vector<Image<Complex>> preds = reference->predictAll(
 		mdt, *obsModel, ReferenceMap::Own, T);
-	delete scP;
+	scP.reset();
 
-	scW = new m11::Scope(m11::WHITEN);
+	// shapes must match the fit geometry of this micrograph's optics group
+	for (int p = 0; p < pc; p++)
+	{
+		if (preds[p]().xdim != wh || preds[p]().ydim != sOut)
+		{
+			REPORT_ERROR_STR("POL-M11: prediction of particle " << p << " in " << mh.canonicalMovieName()
+			                 << " is " << preds[p]().xdim << "x" << preds[p]().ydim << ", expected "
+			                 << wh << "x" << sOut << " (mixed optics-group box sizes in one micrograph?)");
+		}
+	}
+	if ((int) damageWeights[ogmg].size() < fc
+	    || damageWeights[ogmg][0]().xdim != wh || damageWeights[ogmg][0]().ydim != sOut)
+	{
+		REPORT_ERROR("POL-M11: damage weights do not match the fit geometry.");
+	}
+
+	scW.reset(new m11::Scope(m11::WHITEN));
 	// A_p(i) = conj(pred_w(i)) * g_p(i): CC input = obs * dmg[f] * A_p
 	std::vector<float> A((size_t) pc * npix * 2);
 	#pragma omp parallel for num_threads(T) schedule(dynamic, 1)
@@ -226,7 +261,7 @@ bool MotionEstimator::m11FastFit(
 		for (int i = 0; i < npix; i++) dmg[(size_t) f * npix + i] = (float) dw[i];
 	}
 	preds.clear();
-	delete scW;
+	scW.reset();
 
 	// --- cross-correlation maps (cropped, or full on retry) ---
 	// per-worker CC buffers and plans (kept with the worker's observations)
@@ -245,10 +280,14 @@ bool MotionEstimator::m11FastFit(
 
 		ccOut.assign(pc, std::vector<Image<RFLOAT>>(fc));
 		origins.assign(pc, std::vector<t2Vector<int>>(fc, t2Vector<int>(0,0)));
+		m11::OmpError err;
 
 		#pragma omp parallel for num_threads(T) schedule(dynamic, 1)
 		for (long task = 0; task < (long) pc * fc; task++)
 		{
+			if (err.failed()) continue;
+			try
+			{
 			const int p = task / fc;
 			const int f = task % fc;
 			const int t = omp_get_thread_num();
@@ -314,7 +353,10 @@ bool MotionEstimator::m11FastFit(
 					for (int lx = 0; lx < dim; lx++) orow[lx] = ss * rowR[lx];
 				}
 			}
+			}
+			catch (...) { err.capture(); }
 		}
+		err.rethrow();
 	};
 
 	const double sig_vel_px = normalizeSigVel(sig_vel, angpix[ogmg]);
@@ -347,6 +389,11 @@ bool MotionEstimator::m11FastFit(
 				std::cerr << " - POL-M11: cropped CC hit its boundary; retrying with full CC maps." << std::endl;
 			}
 			movieCC.clear();
+			movieCC.shrink_to_fit();
+			// full maps are pc x fc x s^2 doubles: release the decoded frames
+			// and let only one worker per process hold full maps at a time
+			loader.releaseFrames();
+			std::lock_guard<std::mutex> retryLock(m11::fullRetryMutex());
 			{
 				m11::Scope sc(m11::CC);
 				computeCC(0, movieCC, origins);
@@ -355,6 +402,7 @@ bool MotionEstimator::m11FastFit(
 			tracksOut = optimizeInternal(
 				movieCC, initialTracks, sig_vel_px, sig_acc_px, sig_div_px,
 				positions, globComp, T, NULL, NULL);
+			m11::fitStats().retries.fetch_add(1);
 		}
 	}
 	else
@@ -373,7 +421,7 @@ bool MotionEstimator::m11FastFit(
 		}
 	}
 
-	if (!do_update_FCC) return true;
+	if (!do_update_FCC) return M11FastResult::Done;
 
 	// --- FCC: shifted whitened observations against the opposite half ---
 	m11::Scope scF(m11::FCC);
@@ -409,13 +457,19 @@ bool MotionEstimator::m11FastFit(
 	RFLOAT* w1 = MULTIDIM_ARRAY(weight1());
 	const int tabW = table().xdim;
 
+	const int idxMax = std::min(wTab, tabW); // prediction cutoff and destination row width
+	m11::OmpError fccErr;
+
 	#pragma omp parallel num_threads(T)
 	{
-		std::vector<double> exr(wh), exi(wh), eyr(sOut), eyi(sOut);
+		std::vector<double> exr, exi, eyr, eyi;
+		try { exr.resize(wh); exi.resize(wh); eyr.resize(sOut); eyi.resize(sOut); }
+		catch (...) { fccErr.capture(); }
 
 		#pragma omp for schedule(dynamic, 1)
 		for (int f = 0; f < fc; f++)
 		{
+			if (fccErr.failed()) continue;
 			RFLOAT* trow = tb + (long) f * tabW;
 			RFLOAT* w0row = w0 + (long) f * tabW;
 			RFLOAT* w1row = w1 + (long) f * tabW;
@@ -447,7 +501,7 @@ bool MotionEstimator::m11FastFit(
 					{
 						const int k = i * wh + x;
 						const int idx = tab[k];
-						if (idx >= wTab) continue;
+						if (idx >= idxMax) continue;
 
 						const double g = obsFactor(p, k);
 						const double c = o[2*k] * g, dd = o[2*k+1] * g;
@@ -465,6 +519,7 @@ bool MotionEstimator::m11FastFit(
 			}
 		}
 	}
+	fccErr.rethrow();
 
-	return true;
+	return M11FastResult::Done;
 }

@@ -135,6 +135,10 @@ class MicrographHandler
 		bool& hasGain, bool& hasDefect, bool& isEER);
 
 	Image<RFLOAT>& gainRef() { return lastGain->img; }
+	// canonical (metadata) movie filename of the last prepared movie, independent of staging
+	const std::string& canonicalMovieName() const { return last_movieFn; }
+	// changes whenever the defect mask is rebuilt or augmented (process-wide unique)
+	long defectMaskGeneration() const { return defectMaskGen; }
 	MovieGain* gainEntry() { return lastGain.get(); }
 	const std::string& gainFilename() const { return last_gainFn; }
 	MultidimArray<bool>& defectMask() { return lastDefectMask; }
@@ -161,6 +165,8 @@ class MicrographHandler
 		static void findZeroGain(MovieGain& g);
 		MultidimArray<bool> lastDefectMask;
 		std::string last_gainFn, last_movieFn;
+		long defectMaskGen = 0;
+		static long nextDefectMaskGeneration();
 
 		// NEON CPU transfer: --sbs requests every frame separately. Keep the
 		// parsed per-movie metadata and the gain-combined defect mask for the

@@ -169,7 +169,12 @@ class MotionEstimator
 
         bool m11FastSupported() const;
 
-        bool m11FastFit(
+        // Done: tracks/FCC computed; Unsupported: input not handled by the
+        // fast loader (M11 exact or stock loader next); LoadFailed: reading
+        // failed (stock reader next, which reports/skips as stock does)
+        enum class M11FastResult { Done, Unsupported, LoadFailed };
+
+        M11FastResult m11FastFit(
             const MetaDataTable& mdt, int ogmg,
             MicrographHandler& mh, M11FitLoader& loader, M11FastObs& obs,
             int nthreads, int cropRadius, bool do_update_FCC,

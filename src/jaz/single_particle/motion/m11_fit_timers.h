@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <mutex>
 #include <string>
 
 namespace m11
@@ -28,14 +29,14 @@ namespace m11
 	struct FitStats
 	{
 		std::atomic<long long> ns[NPHASE];
-		std::atomic<long long> evals, movies, particles;
+		std::atomic<long long> evals, movies, particles, retries;
 
 		FitStats() { reset(); }
 
 		void reset()
 		{
 			for (int i = 0; i < NPHASE; i++) ns[i] = 0;
-			evals = 0; movies = 0; particles = 0;
+			evals = 0; movies = 0; particles = 0; retries = 0;
 		}
 
 		void add(int phase, double seconds)
@@ -50,6 +51,14 @@ namespace m11
 	{
 		static FitStats s;
 		return s;
+	}
+
+	// one worker per process at a time may hold full-size CC maps (retry after
+	// a cropped-window boundary hit): bounds the transient retry memory
+	inline std::mutex& fullRetryMutex()
+	{
+		static std::mutex m;
+		return m;
 	}
 
 	class Scope

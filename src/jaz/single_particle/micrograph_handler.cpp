@@ -24,6 +24,7 @@
 #include <src/jaz/single_particle/spa_extraction.h>
 #include <src/jaz/single_particle/scratch_stager.h>
 
+#include <atomic>
 #include <chrono>
 
 
@@ -366,6 +367,12 @@ void MicrographHandler::validatePixelSize(RFLOAT angpix) const
 	}
 }
 
+long MicrographHandler::nextDefectMaskGeneration()
+{
+	static std::atomic<long> gen(0);
+	return ++gen;
+}
+
 // POL-M11: process-wide shared gain references (read once per file).
 void MicrographHandler::findZeroGain(MovieGain& g)
 {
@@ -387,10 +394,12 @@ std::shared_ptr<MovieGain> MicrographHandler::sharedGain(const std::string& fn)
 	std::shared_ptr<MovieGain> g = cache[fn].lock();
 	if (!g)
 	{
-		g = std::make_shared<MovieGain>();
-		g->img.read(fn);
-		findZeroGain(*g);
-		cache[fn] = g;
+		// read into a fresh entry; publish it only after a successful read
+		std::shared_ptr<MovieGain> fresh = std::make_shared<MovieGain>();
+		fresh->img.read(fn);
+		findZeroGain(*fresh);
+		cache[fn] = fresh;
+		g = fresh;
 	}
 	return g;
 }
@@ -435,6 +444,8 @@ bool MicrographHandler::prepareMovieSource(
 	// per frame. Same values as the v19 per-call path.
 	if (metaFn != cached_metaFn)
 	{
+		// invalidate first: a throw below leaves this movie un-cached
+		cached_metaFn.clear();
 		Micrograph micrograph = Micrograph(metaFn);
 		cached_movieFn = micrograph.getMovieFilename();
 		cached_gainFn = micrograph.getGainFilename();
@@ -446,6 +457,7 @@ bool MicrographHandler::prepareMovieSource(
 			cached_eerUpsampling = micrograph.getEERUpsampling();
 			cached_eerGrouping = micrograph.getEERGrouping();
 		}
+		defectMaskGen = nextDefectMaskGeneration();
 		if (cached_hasDefect)
 		{
 			lastDefectMask.clear();
@@ -493,24 +505,28 @@ bool MicrographHandler::prepareMovieSource(
 
 	if (mgHasGain)
 	{
-		if (gainFn != last_gainFn)
+		if (gainFn != last_gainFn || !lastGain)
 		{
-			last_gainFn = gainFn;
-			
+			// load into a temporary; commit gain and key together only on success
+			std::shared_ptr<MovieGain> fresh;
+
 			if (isEER) // TODO: Takanori: Remove this once we updated RelionCor
 			{
 				if (eer_upsampling < 0)
 					eer_upsampling = cached_eerUpsampling;
 				EERRenderer renderer;
 				renderer.read(movieFn, eer_upsampling);
-				lastGain = std::make_shared<MovieGain>();
-				renderer.loadEERGain(gainFn, lastGain->img());
-				findZeroGain(*lastGain);
+				fresh = std::make_shared<MovieGain>();
+				renderer.loadEERGain(gainFn, fresh->img());
+				findZeroGain(*fresh);
 			}
 			else
 			{
-				lastGain = sharedGain(gainFn);
+				fresh = sharedGain(gainFn);
 			}
+
+			lastGain = fresh;
+			last_gainFn = gainFn;
 		}
 
 		// Mask pixels with zero gain (once per movie; the gain is fixed per movie)
@@ -524,6 +540,7 @@ bool MicrographHandler::prepareMovieSource(
 				DIRECT_MULTIDIM_ELEM(lastDefectMask, n) = true;
 			}
 			cached_maskNeedsGain = false;
+			defectMaskGen = nextDefectMaskGeneration();
 		}
 	}
 	

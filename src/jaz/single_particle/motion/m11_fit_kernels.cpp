@@ -1,5 +1,6 @@
 #include "m11_fit_kernels.h"
 #include "motion_helper.h"
+#include "m11_omp_error.h"
 
 #include <src/jaz/single_particle/new_ft.h>
 #include <src/jaz/single_particle/fsc_helper.h>
@@ -174,22 +175,33 @@ std::vector<std::vector<Image<RFLOAT>>> m11::movieCC(
 	}
 
 	NewFFT::DoublePlan plan(s2,s2,1);
+	m11::OmpError err;
 
 	#pragma omp parallel num_threads(threads)
 	{
 		// stock buffers: zero-initialised once; rows s/2+1 .. s2-s/2 stay zero
 		// (they are never written), all other entries are rewritten per task.
-		Image<dComplex> ccsF(sh2,s2), ccsFx(sh2,s2);
-		ccsF.data.xinit = 0;
-		ccsF.data.yinit = 0;
+		Image<dComplex> ccsF, ccsFx;
+		Image<double> ccsR;
+		try
+		{
+			ccsF = Image<dComplex>(sh2,s2);
+			ccsFx = Image<dComplex>(sh2,s2);
+			ccsF.data.xinit = 0;
+			ccsF.data.yinit = 0;
 
-		Image<double> ccsR(s2,s2);
-		ccsR.data.xinit = 0;
-		ccsR.data.yinit = 0;
+			ccsR = Image<double>(s2,s2);
+			ccsR.data.xinit = 0;
+			ccsR.data.yinit = 0;
+		}
+		catch (...) { err.capture(); }
 
 		#pragma omp for schedule(dynamic, 1)
 		for (long task = 0; task < (long) pc * fc; task++)
 		{
+			if (err.failed()) continue;
+			try
+			{
 			const int p = task / fc;
 			const int f = task % fc;
 
@@ -238,8 +250,11 @@ std::vector<std::vector<Image<RFLOAT>>> m11::movieCC(
 					}
 				}
 			}
+			}
+			catch (...) { err.capture(); }
 		}
 	}
+	err.rethrow();
 
 	return out;
 }
@@ -264,6 +279,8 @@ void m11::updateFCC(
 	std::vector<int> og(pc);
 	for (int p = 0; p < pc; p++) og[p] = obsModel->getOpticsGroup(mdt, p);
 
+	m11::OmpError err;
+
 	#pragma omp parallel num_threads(threads)
 	{
 		MultidimArray<Complex> shifted;
@@ -272,6 +289,9 @@ void m11::updateFCC(
 		#pragma omp for schedule(dynamic, 1)
 		for (int f = 0; f < fc; f++)
 		{
+			if (err.failed()) continue;
+			try
+			{
 			for (int p = 0; p < pc; p++)
 			{
 				const int g = og[p];
@@ -283,6 +303,9 @@ void m11::updateFCC(
 
 				FscHelper::updateFscTable(obs, f, preds[p], scale, table, weight0, weight1);
 			}
+			}
+			catch (...) { err.capture(); }
 		}
 	}
+	err.rethrow();
 }

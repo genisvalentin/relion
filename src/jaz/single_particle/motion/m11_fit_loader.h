@@ -13,7 +13,9 @@
 // the defect-repair random draws: by default they come from a per-movie
 // counter-based generator (deterministic for any thread / worker layout);
 // RELION_M11_STOCK_RNG=1 reproduces the stock single-threaded rand() sequence
-// (bitwise identical to stock --j 1 with one micrograph worker).
+// (bitwise identical to stock --j 1; forces one micrograph worker).
+// The counter-based seed is the canonical (metadata) movie name, so staging
+// and rank assignment do not change the repaired pixels.
 // RELION_M11_LOADER=0 restores the stock loader.
 
 #include <memory>
@@ -90,7 +92,9 @@ class M11FitLoader
 		static bool fastExtraction();
 
 		// Returns false (and leaves 'movie' untouched) if this movie cannot be
-		// handled; the caller then uses the stock loader.
+		// handled (not 8-bit LZW strips, IMOD 4-bit packed, EER, Fourier
+		// upsampling, ...); the caller then uses the stock loader. Throws
+		// RelionError if reading fails; callers fall back to the stock reader.
 		bool load(
 			const MetaDataTable& mdt, MicrographHandler& mh,
 			int s, double angpix, int nthreads,
@@ -101,6 +105,9 @@ class M11FitLoader
 			const MetaDataTable& mdt, MicrographHandler& mh,
 			int s, double angpix, int nthreads,
 			M11FastObs& out);
+
+		// free the decoded-frame batch buffers (re-allocated by the next load)
+		void releaseFrames();
 
 		// wall seconds of the last successful load
 		double tDecode, tDefect, tExtract, tNorm;

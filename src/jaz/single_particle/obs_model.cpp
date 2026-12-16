@@ -1186,7 +1186,12 @@ const BufferedImage<RFLOAT>& ObservationModel::getMtfImage(int optGroup, int s)
 		}
 	}
 
-	return mtfImage[optGroup][s];
+	// POL-M11: look the entry up under the cache lock (concurrent inserts may
+	// rebalance the map); std::map nodes are stable, so the reference stays valid
+	const BufferedImage<RFLOAT>* entry = 0;
+	#pragma omp critical(ObservationModel_getMtfImage)
+	entry = &mtfImage[optGroup][s];
+	return *entry;
 }
 
 const BufferedImage<RFLOAT>& ObservationModel::getAverageMtfImage(int s)
@@ -1209,7 +1214,12 @@ const BufferedImage<RFLOAT>& ObservationModel::getAverageMtfImage(int s)
 
 	}
 
-	return avgMtfImage[s];
+	// POL-M11: look the entry up under the cache lock (concurrent inserts may
+	// rebalance the map); std::map nodes are stable, so the reference stays valid
+	const BufferedImage<RFLOAT>* entry = 0;
+	#pragma omp critical(ObservationModel_getAverageMtfImage)
+	entry = &avgMtfImage[s];
+	return *entry;
 }
 
 const BufferedImage<Complex>& ObservationModel::getPhaseCorrection(int optGroup, int s)
@@ -1257,7 +1267,12 @@ const BufferedImage<Complex>& ObservationModel::getPhaseCorrection(int optGroup,
 		}
 	}
 
-	return phaseCorr[optGroup][s];
+	// POL-M11: look the entry up under the cache lock (concurrent inserts may
+	// rebalance the map); std::map nodes are stable, so the reference stays valid
+	const BufferedImage<Complex>* entry = 0;
+	#pragma omp critical(ObservationModel_getPhaseCorrection)
+	entry = &phaseCorr[optGroup][s];
+	return *entry;
 }
 
 const BufferedImage<RFLOAT>& ObservationModel::getGammaOffset(int optGroup, int s)
@@ -1303,7 +1318,12 @@ const BufferedImage<RFLOAT>& ObservationModel::getGammaOffset(int optGroup, int 
 		}
 	}
 
-	return gammaOffset[optGroup][s];
+	// POL-M11: look the entry up under the cache lock (concurrent inserts may
+	// rebalance the map); std::map nodes are stable, so the reference stays valid
+	const BufferedImage<RFLOAT>* entry = 0;
+	#pragma omp critical(ObservationModel_getGammaOffset)
+	entry = &gammaOffset[optGroup][s];
+	return *entry;
 }
 
 Matrix2D<RFLOAT> ObservationModel::applyAnisoMag(Matrix2D<RFLOAT> A3D, int opticsGroup)

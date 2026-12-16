@@ -273,7 +273,7 @@ struct M11FitLoader::Impl
 		}
 	}
 
-	void buildDefects(const MultidimArray<bool>& mask, long generation)
+	void buildDefects(const MultidimArray<bool>& mask, long generation, int threads)
 	{
 		if (generation == defectGen) return;
 
@@ -288,7 +288,7 @@ struct M11FitLoader::Impl
 		std::vector<std::vector<long>> rowHits(h0);
 		m11::OmpError err;
 
-		#pragma omp parallel for schedule(static)
+		#pragma omp parallel for num_threads(threads) schedule(static)
 		for (long y = 0; y < h0; y++)
 		{
 			if (err.failed()) continue;
@@ -434,7 +434,7 @@ bool M11FitLoader::loadImpl(
 			REPORT_ERROR_STR("MovieLoader::readDense: incompatible defect mask - size is different from " << readFn);
 		}
 		const auto tD0 = std::chrono::steady_clock::now();
-		D.buildDefects(m, mh.defectMaskGeneration());
+		D.buildDefects(m, mh.defectMaskGeneration(), std::max(1, nthreads));
 		m11::fitStats().add(m11::DMASK, since(tD0));
 	}
 

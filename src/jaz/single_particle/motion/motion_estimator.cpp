@@ -25,6 +25,7 @@
 #include "m11_fit_timers.h"
 #include "m11_fit_loader.h"
 #include "m11_fit_kernels.h"
+#include "m11_affinity.h"
 
 #include <src/jaz/single_particle/micrograph_handler.h>
 #include <src/jaz/single_particle/scratch_stager.h>
@@ -54,7 +55,7 @@ using namespace gravis;
 
 MotionEstimator::MotionEstimator()
 	:   paramsRead(false), ready(false),
-	    mg_workers(1), cc_crop_radius(0), local_mpi_ranks(1)
+	    mg_workers(1), cc_crop_radius(0), local_mpi_ranks(1), local_mpi_rank(0), mg_bind("auto")
 {
 }
 
@@ -98,6 +99,7 @@ void MotionEstimator::read(IOParser& parser, int argc, char *argv[])
 
 	cutoffOut = parser.checkOption("--out_cut", "Do not consider frequencies beyond the 0.143-FSC threshold for alignment");
 	mg_workers = textToInteger(parser.getOption("--mg_workers", "Concurrent micrograph worker pools per rank (0 = auto, 1 = off)", "1"));
+	mg_bind = parser.getOption("--mg_bind", "Bind concurrent micrograph workers: auto (to one socket each, homogeneous multi-socket nodes only), cores (disjoint whole cores, any node), off", "auto");
 	cc_crop_radius = textToInteger(parser.getOption("--cc_crop_radius", "Half-width [px] of cropped correlation maps around initial tracks (0 = full, -1 = auto: 64 on the fast path, full otherwise)", "-1"));
 
 	paramsRead = true;
@@ -255,6 +257,25 @@ void MotionEstimator::process(
 		micrographHandler->stager->ensureAhead(activeWorkers + 1);
 	}
 
+	// POL-M11: socket/core placement of the concurrent workers (threads only;
+	// results do not depend on it)
+	std::vector<m11::WorkerPlace> placement;
+	std::string placeNote = "off";
+	{
+		std::string bindMode = mg_bind;
+		if (const char* e = std::getenv("RELION_POL_MG_BIND"))
+		{
+			if (e[0] != '\0') bindMode = e;
+		}
+		const bool bindOff = (bindMode == "off" || bindMode == "0" || bindMode == "none" || bindMode == "false");
+		const bool bindForce = (bindMode == "cores" || bindMode == "force");
+		if (!bindOff && activeWorkers > 1)
+		{
+			placement = m11::planWorkerPlacement(activeWorkers, workerThreads,
+			                                     local_mpi_ranks, local_mpi_rank, bindForce, placeNote);
+		}
+	}
+
 	int reqCropRadius = cc_crop_radius;
 	if (const char* envC = std::getenv("RELION_POL_CC_CROP_RADIUS"))
 	{
@@ -273,6 +294,23 @@ void MotionEstimator::process(
 		          << (m11Fast ? fastCropRadius : reqCropRadius) << std::endl;
 		std::cout << " + POL-M11: " << (m11Fast ? "fast fit path (single-precision transforms)"
 		          : (M11FitLoader::enabled() ? "exact fit path" : "stock fit path")) << std::endl;
+		if (activeWorkers > 1)
+		{
+			if (placement.empty())
+			{
+				std::cout << " + POL-M11: worker placement: none (" << placeNote << ")" << std::endl;
+			}
+			else
+			{
+				std::cout << " + POL-M11: worker placement (" << placeNote << "):";
+				for (size_t w = 0; w < placement.size(); w++)
+				{
+					std::cout << " w" << w << "=s" << placement[w].socket << ":" << placement[w].cores
+					          << "c[" << m11::cpuListString(placement[w].cpus) << "]";
+				}
+				std::cout << std::endl;
+			}
+		}
 		if (micrographHandler->saveMem)
 		{
 			std::cout << " + POL-M05: streaming fitting frames" << std::endl;
@@ -486,6 +524,9 @@ void MotionEstimator::process(
 					sig_vel_px, sig_acc_px, sig_div_px,
 					positions, globComp, workerThreads,
 					NULL, NULL);
+				// release the full maps before the next worker may allocate its own
+				movieCC.clear();
+				movieCC.shrink_to_fit();
 			}
 		}
 		else
@@ -608,10 +649,16 @@ void MotionEstimator::process(
 		{
 			try
 			{
-				workers.emplace_back([&]()
+				workers.emplace_back([&, w]()
 				{
 					try
 					{
+						// bind before this thread starts its OpenMP team and
+						// allocates (first touch) its private buffers
+						if (w < (int) placement.size())
+						{
+							m11::bindThisThread(placement[w].cpus);
+						}
 						MicrographHandler localHandler = *micrographHandler;
 						std::vector<ParFourierTransformer> fts(workerThreads);
 						std::vector<Image<RFLOAT>> tables(workerThreads), weights0(workerThreads), weights1(workerThreads);

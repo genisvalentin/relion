@@ -31,14 +31,15 @@ void MotionRefinerMpi::read(int argc, char **argv)
 
 	{
 		MPI_Comm shm_comm = MPI_COMM_NULL;
-		int local_ranks = 1;
+		int local_ranks = 1, local_rank = 0;
 		if (MPI_Comm_split_type(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL, &shm_comm) == MPI_SUCCESS
 			&& shm_comm != MPI_COMM_NULL)
 		{
 			MPI_Comm_size(shm_comm, &local_ranks);
+			MPI_Comm_rank(shm_comm, &local_rank);
 			MPI_Comm_free(&shm_comm);
 		}
-		motionEstimator.setLocalMpiRanks(local_ranks);
+		motionEstimator.setLocalMpiRanks(local_ranks, local_rank);
 		scratchOpts.localRanks = local_ranks;
 	}
 	

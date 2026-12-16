@@ -68,26 +68,45 @@ namespace
 			s = s_;
 			const int wh = s/2 + 1;
 
+			colT.reserve(threads); rowC.reserve(threads); rowR.reserve(threads);
 			while ((int) colT.size() < threads)
 			{
-				colT.push_back(fftwf_alloc_complex((size_t) wh * s));
-				rowC.push_back(fftwf_alloc_complex((size_t) wh));
-				rowR.push_back(fftwf_alloc_real((size_t) s));
-				if (!colT.back() || !rowC.back() || !rowR.back())
+				// allocate one thread's buffers completely before committing them
+				fftwf_complex* c = fftwf_alloc_complex((size_t) wh * s);
+				fftwf_complex* rc = fftwf_alloc_complex((size_t) wh);
+				float* rr = fftwf_alloc_real((size_t) s);
+				if (!c || !rc || !rr)
+				{
+					fftwf_free(c); fftwf_free(rc); fftwf_free(rr);
 					REPORT_ERROR("M11: out of memory (CC buffers)");
+				}
+				colT.push_back(c); rowC.push_back(rc); rowR.push_back(rr);
 			}
 
-			if (!col)
+			if (!col || !row)
 			{
+				// create both plans or neither
 				int n1 = s;
+				fftwf_plan cp = 0, rp = 0;
 				#pragma omp critical(FourierTransformer_fftw_plan)
 				{
-					col = fftwf_plan_many_dft(1, &n1, wh,
+					if (col) fftwf_destroy_plan(col);
+					if (row) fftwf_destroy_plan(row);
+					col = row = 0;
+					cp = fftwf_plan_many_dft(1, &n1, wh,
 						colT[0], NULL, 1, s, colT[0], NULL, 1, s,
 						FFTW_BACKWARD, FFTW_ESTIMATE);
-					row = fftwf_plan_dft_c2r_1d(s, rowC[0], rowR[0], FFTW_ESTIMATE);
+					rp = fftwf_plan_dft_c2r_1d(s, rowC[0], rowR[0], FFTW_ESTIMATE);
+					if (!cp || !rp)
+					{
+						if (cp) fftwf_destroy_plan(cp);
+						if (rp) fftwf_destroy_plan(rp);
+						cp = rp = 0;
+					}
 				}
-				if (!col || !row) REPORT_ERROR("M11: FFTW single-precision CC plans failed");
+				if (!cp) REPORT_ERROR("M11: FFTW single-precision CC plans failed");
+				col = cp;
+				row = rp;
 			}
 		}
 	};
@@ -292,6 +311,21 @@ MotionEstimator::M11FastResult MotionEstimator::m11FastFit(
 			const int f = task % fc;
 			const int t = omp_get_thread_num();
 
+			if (!valid[p])
+			{
+				// excluded particle: zero correlation, its observations are not read
+				int ox = 0, oy = 0;
+				if (crop)
+				{
+					ox = (int) std::llround(initialTracks[p][f].x + globComp[f].x) - R;
+					oy = (int) std::llround(initialTracks[p][f].y + globComp[f].y) - R;
+				}
+				origins[p][f] = t2Vector<int>(ox, oy);
+				ccOut[p][f] = Image<RFLOAT>(dim, dim);
+				ccOut[p][f].data.initZeros();
+				continue;
+			}
+
 			fftwf_complex* colT = cc.colT[t];
 			fftwf_complex* rowC = cc.rowC[t];
 			float* rowR = cc.rowR[t];
@@ -363,7 +397,13 @@ MotionEstimator::M11FastResult MotionEstimator::m11FastFit(
 	const double sig_acc_px = normalizeSigAcc(sig_acc, angpix[ogmg]);
 	const double sig_div_px = normalizeSigDiv(sig_div, angpix[ogmg]);
 
-	if (pc > 1)
+	if (pcValid == 0 && verb > 0)
+	{
+		std::cerr << " - POL-M11: no particle with signal power in " << mh.canonicalMovieName()
+		          << "; keeping the initial tracks." << std::endl;
+	}
+
+	if (pc > 1 && pcValid > 0)
 	{
 		std::vector<std::vector<Image<RFLOAT>>> movieCC;
 		std::vector<std::vector<t2Vector<int>>> origins;
@@ -398,10 +438,15 @@ MotionEstimator::M11FastResult MotionEstimator::m11FastFit(
 				m11::Scope sc(m11::CC);
 				computeCC(0, movieCC, origins);
 			}
-			m11::Scope sc(m11::OPT);
-			tracksOut = optimizeInternal(
-				movieCC, initialTracks, sig_vel_px, sig_acc_px, sig_div_px,
-				positions, globComp, T, NULL, NULL);
+			{
+				m11::Scope sc(m11::OPT);
+				tracksOut = optimizeInternal(
+					movieCC, initialTracks, sig_vel_px, sig_acc_px, sig_div_px,
+					positions, globComp, T, NULL, NULL);
+			}
+			// release the full maps before the next worker may allocate its own
+			movieCC.clear();
+			movieCC.shrink_to_fit();
 			m11::fitStats().retries.fetch_add(1);
 		}
 	}
@@ -476,6 +521,8 @@ MotionEstimator::M11FastResult MotionEstimator::m11FastFit(
 
 			for (int p = 0; p < pc; p++)
 			{
+				if (!valid[p]) continue; // excluded particle: no FCC contribution
+
 				const double xs = tracksOut[p][f].x / sOut;
 				const double ys = tracksOut[p][f].y / sOut;
 

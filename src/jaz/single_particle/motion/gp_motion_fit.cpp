@@ -24,6 +24,22 @@
 #include <src/jaz/math/Gaussian_process.h>
 
 #include <omp.h>
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace
+{
+	// POL-M11: a non-finite parameter vector (e.g. a line search started from a
+	// NaN objective) must not reach the map interpolation: (int) NaN indexes
+	// out of bounds. The objective is reported as NaN and the gradient as zero,
+	// so L-BFGS stops and the caller's NaN handling takes over.
+	bool allFinite(const std::vector<double>& x)
+	{
+		for (double v : x) if (!std::isfinite(v)) return false;
+		return true;
+	}
+}
 
 using namespace gravis;
 
@@ -264,6 +280,8 @@ d2Vector GpMotionFit::evalCorrelationGrad(int p, int f, double x, double y) cons
 
 double GpMotionFit::f(const std::vector<double> &x) const
 {
+	if (!allFinite(x)) return std::numeric_limits<double>::quiet_NaN();
+
 	std::vector<std::vector<d2Vector>> pos(pc, std::vector<d2Vector>(fc));
 
 	paramsToPos(x, pos);
@@ -334,6 +352,7 @@ double GpMotionFit::f(const std::vector<double> &x) const
 double GpMotionFit::f(const std::vector<double> &x, void* tempStorage) const
 {
 	if (tempStorage == 0) return f(x);
+	if (!allFinite(x)) return std::numeric_limits<double>::quiet_NaN();
 
 	TempStorage* ts = (TempStorage*) tempStorage;
 
@@ -398,6 +417,12 @@ double GpMotionFit::f(const std::vector<double> &x, void* tempStorage) const
 void GpMotionFit::grad(const std::vector<double> &x,
 					   std::vector<double> &gradDest) const
 {
+	if (!allFinite(x))
+	{
+		std::fill(gradDest.begin(), gradDest.end(), 0.0);
+		return;
+	}
+
 	std::vector<std::vector<d2Vector>> pos(pc, std::vector<d2Vector>(fc));
 	paramsToPos(x, pos);
 
@@ -504,6 +529,11 @@ void GpMotionFit::grad(const std::vector<double> &x,
 					   void* tempStorage) const
 {
 	if (tempStorage == 0) return grad(x, gradDest);
+	if (!allFinite(x))
+	{
+		std::fill(gradDest.begin(), gradDest.end(), 0.0);
+		return;
+	}
 
 	TempStorage* ts = (TempStorage*) tempStorage;
 	evalCount.fetch_add(1, std::memory_order_relaxed);

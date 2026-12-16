@@ -103,7 +103,11 @@ class MotionEstimator
 		
 		int getVerbosity();
 		void setVerbosity(int v);
-		void setLocalMpiRanks(int n) { local_mpi_ranks = (n > 0) ? n : 1; }
+		void setLocalMpiRanks(int n, int rank = 0)
+		{
+			local_mpi_ranks = (n > 0) ? n : 1;
+			local_mpi_rank = (rank >= 0 && rank < local_mpi_ranks) ? rank : 0;
+		}
 
 
     protected:
@@ -111,7 +115,8 @@ class MotionEstimator
             bool paramsRead, ready;
 
             // read from cmd line
-            int maxEDs, maxIters, globOffMax, group, mg_workers, cc_crop_radius, local_mpi_ranks;
+            int maxEDs, maxIters, globOffMax, group, mg_workers, cc_crop_radius, local_mpi_ranks, local_mpi_rank;
+            std::string mg_bind;
 
             bool unregGlob, globOff, cutoffOut,
                 diag, expKer, global_init, debugOpt,

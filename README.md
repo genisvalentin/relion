@@ -1,4 +1,4 @@
-> **RELION optimization fork:** [contributor handbook](CONTRIBUTING.md) · [agent contract](AGENTS.md) · [benchmark fixtures](benchmarks/README.md) · [build instructions](README-opt.md) · [development history](README-GitHub.md) · [releases](https://github.com/genisvalentin/relion/releases). This is not an upstream RELION release.
+> **RELION optimization fork:** [contributor handbook](CONTRIBUTING.md) · [agent contract](AGENTS.md) · [benchmark fixtures](benchmarks/README.md) · [build instructions](README-opt.md) · [development history](README-GitHub.md) · [releases](https://github.com/tobiassonlab/relion/releases). This is not an upstream RELION release. This fork is maintained to support users of the Scottish Centre for Macromolecular Imaging (SCMI) and local users; the integration branch is `relion-glasgow`, and `master` mirrors upstream `3dem/relion`.
 
 RELION 5.1.1
 ============

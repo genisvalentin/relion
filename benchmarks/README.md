@@ -4,7 +4,7 @@ A fixture is a **versioned scientific identity**, not a dataset nickname, an old
 
 ## What is distributed
 
-Git includes the definitions, source recipes, legacy parity tables, evidence templates and historical notes. Canonical bundle distribution is tracked in [issue #144](https://github.com/genisvalentin/relion/issues/144). **Raw particle stacks/maps/movies, user masks, canonical restart half-maps and many original hash-manifest files are not distributed in this checkout.** An EMPIAR accession alone cannot reproduce the frozen curated subset. Some historical checkpoints were intentionally deleted. The catalog labels these access gaps instead of inventing digests/downloads.
+Git includes the definitions, source recipes, legacy parity tables, evidence templates and historical notes. Canonical bundle distribution is tracked in [issue #144](https://github.com/tobiassonlab/relion/issues/144). **Raw particle stacks/maps/movies, user masks, canonical restart half-maps and many original hash-manifest files are not distributed in this checkout.** An EMPIAR accession alone cannot reproduce the frozen curated subset. Some historical checkpoints were intentionally deleted. The catalog labels these access gaps instead of inventing digests/downloads.
 
 Before claiming a canonical-fixture result, obtain an authorized complete bundle and a maintainer-confirmed immutable manifest (logical file IDs, byte sizes and SHA-256, original selection/order/halves, references, masks, scientific argv and scorer). Ask through the fixture/access issue template if unavailable. Do not replace a missing bundle with a similar dataset under the same fixture/version name. Public source access and permission to redistribute derived/user data are separate questions.
 

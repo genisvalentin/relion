@@ -6,7 +6,7 @@ labels: 'state:backlog,decision:pending,kind:bug'
 assignees: ''
 ---
 
-Read [CONTRIBUTING.md](https://github.com/genisvalentin/relion/blob/relion-opt/CONTRIBUTING.md) and search open/closed issues first. Filing an issue is not an implementation claim. Never attach credentials, confidential raw data or an unlicensed fixture.
+Read [CONTRIBUTING.md](https://github.com/tobiassonlab/relion/blob/relion-glasgow/CONTRIBUTING.md) and search open/closed issues first. Filing an issue is not an implementation claim. Never attach credentials, confidential raw data or an unlicensed fixture.
 
 ## Problem and minimal reproduction
 

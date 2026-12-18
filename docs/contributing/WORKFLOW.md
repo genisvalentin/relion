@@ -55,17 +55,17 @@ Assignees route accountability; paths and claim records route actual work. If sh
 
 ## Branches and worktrees
 
-Clone/fork `genisvalentin/relion`; base new work on `relion-opt`. Keep `master` for genuine upstream history. `opt/*`, old `wp/*`, release and `development-history/*` branches are archival, not automatic new bases. An issue may explicitly pin an older base for a replay; state why.
+Clone/fork `tobiassonlab/relion`; base new work on `relion-glasgow`. Keep `master` for genuine upstream history. `opt/*`, old `wp/*`, release and `development-history/*` branches are archival, not automatic new bases. An issue may explicitly pin an older base for a replay; state why.
 
 ```sh
-git clone https://github.com/genisvalentin/relion.git
+git clone https://github.com/tobiassonlab/relion.git
 cd relion
 git fetch origin
 # Replace the example number/slug after the accepted claim.
 git worktree add ../relion-wp -b wp/123-short-slug origin/relion-opt
 ```
 
-Outside contributors push to their own fork and open a PR against `genisvalentin:relion-opt`; trusted collaborators may push their assigned branch directly. A worktree/build/output directory has one writer. Stage explicit paths; never stash/reset another agent's changes. Small commits explain the invariant and issue, e.g. `perf(#123): reuse exact ...`.
+Outside contributors push to their own fork and open a PR against `tobiassonlab:relion-glasgow`; trusted collaborators may push their assigned branch directly. A worktree/build/output directory has one writer. Stage explicit paths; never stash/reset another agent's changes. Small commits explain the invariant and issue, e.g. `perf(#123): reuse exact ...`.
 
 **Preserve evidence identities:** commit before benchmarking; record full SHA and clean tracked tree. Merge updated base into an evidence-bearing branch rather than rebasing it. Do not amend/force-push tested commits, rewrite release tags, or squash away benchmarked SHAs. A changed merged tree needs the appropriate integration check. Untested early drafts may be rebased only with the owner's coordination and before evidence is attached.
 

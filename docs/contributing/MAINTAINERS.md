@@ -13,12 +13,12 @@ This is a proposed operating contract adopted with the contributor-handbook PR, 
 
 Before enabling required protections, make sure another eligible reviewer/check producer exists; do not strand a one-maintainer bootstrap repository.
 
-1. Protect `relion-opt` from deletion/force-push; require PRs and resolved review conversations. Require independent approval/code-owner review once eligible reviewers exist. Apply sensible emergency handling with an auditable reason, not silent administrator bypass.
+1. Protect `relion-glasgow` from deletion/force-push; require PRs and resolved review conversations. Require independent approval/code-owner review once eligible reviewers exist. Apply sensible emergency handling with an auditable reason, not silent administrator bypass.
 2. Prefer merge commits for evidence-bearing work. Disable squash/rebase merging if the team wants server enforcement; do not rewrite existing scientific SHAs/tags. Protect `relion-opt-v*` and restrict release/tag creation to integrators.
 3. Restrict Actions token permissions to read-only by default. Never execute untrusted fork code on a privileged/shared self-hosted runner with credentials or private data. CPU/GPU matrices and paid/resource-intensive jobs are opt-in and owner-approved.
 4. The new **Collaboration contract** workflow checks only docs/metadata on a hosted disposable runner and uses a pinned checkout action. The inherited upstream build matrix is manual-only, not a required universal environment. This change does not enable Actions globally or register a GPU runner.
 5. Actions were disabled during historical import. If enabling them, first review workflows and permissions, then observe a real successful run before making its exact check name required. Missing/disabled CI is not a green check. Contributors may supply equivalent local basic-check receipts; scientific tests still follow the selected per-issue plan.
-6. GitHub template/CODEOWNERS discovery uses the default branch. Keep `relion-opt` as the contributor default; keep `master` for upstream history. Read back settings after any administrative write; do not merely document a setting as if it were active.
+6. GitHub template/CODEOWNERS discovery uses the default branch. Keep `relion-glasgow` as the contributor default; keep `master` for upstream history. Read back settings after any administrative write; do not merely document a setting as if it were active.
 
 ## Integration and release
 

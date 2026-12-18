@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: Contributor handbook and ownership protocol
-    url: https://github.com/genisvalentin/relion/blob/relion-opt/CONTRIBUTING.md
+    url: https://github.com/tobiassonlab/relion/blob/relion-glasgow/CONTRIBUTING.md
     about: Read the collaboration and testing contract before requesting work.
   - name: Private security reporting guidance
-    url: https://github.com/genisvalentin/relion/blob/relion-opt/SECURITY.md
+    url: https://github.com/tobiassonlab/relion/blob/relion-glasgow/SECURITY.md
     about: Do not publish credentials, confidential data or exploit details in an issue.

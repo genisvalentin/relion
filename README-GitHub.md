@@ -1,12 +1,12 @@
 # RELION optimization development archive
 
-This is a fork of [3dem/relion](https://github.com/3dem/relion). The `relion-opt` default branch contains the unchanged **relion-opt-v16** source tree plus development documentation. See [README-opt.md](README-opt.md) for changes, qualification limits and build instructions.
+This is a fork of [3dem/relion](https://github.com/3dem/relion). The `relion-glasgow` default branch contains the unchanged **relion-opt-v16** source tree plus development documentation. See [README-opt.md](README-opt.md) for changes, qualification limits and build instructions.
 
 ## Development records
 
 - [Development index](docs/development/00-Index.md), [roadmap](docs/development/02-Roadmap.md), [backlog](docs/development/04-Backlog.md), [results](docs/development/03-Results.md), [release ledger](docs/development/06-Releases.md).
-- [GitHub issues](https://github.com/genisvalentin/relion/issues?q=is%3Aissue) import the live issue records with their original IDs and current open/closed states. Historical metadata is retained; GitHub creation timestamps are import timestamps, not original development dates.
-- [GitHub releases](https://github.com/genisvalentin/relion/releases) correspond to the 16 original annotated release tags. Local tested source archives are attached where available; older releases have GitHub-generated source downloads. No draft artifact is promoted.
+- [GitHub issues](https://github.com/tobiassonlab/relion/issues?q=is%3Aissue) import the live issue records with their original IDs and current open/closed states. Historical metadata is retained; GitHub creation timestamps are import timestamps, not original development dates.
+- [GitHub releases](https://github.com/tobiassonlab/relion/releases) correspond to the 16 original annotated release tags. Local tested source archives are attached where available; older releases have GitHub-generated source downloads. No draft artifact is promoted.
 - `docs/development` is the current Obsidian vault snapshot; `docs/audit` is the retired audit snapshot. Wikilinks are preserved verbatim. To browse with native links, open either directory as an Obsidian vault. GitHub issue/release bodies use ordinary web links.
 - Full independent vault Git histories are preserved on `development-history/live/main` and `development-history/audit/master`; publication snapshot commits preserve pending note edits without modifying the local worktrees.
 

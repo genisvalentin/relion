@@ -8,13 +8,21 @@
 # Run jobs with the same modules loaded: binaries need GCC 8.3's libstdc++ and CUDA 11.1 at run time.
 set -euo pipefail
 
-VERSION=relion-glasgow-v1
+VERSION=relion-glasgow-v1.1
 CMAKE=${CMAKE:-/users/gv44x/cmake/cmake-3.31.12-linux-x86_64/bin/cmake}
 PREFIX=${PREFIX:-$HOME/opt/${VERSION}}
 BUILD_DIR=${BUILD_DIR:-build-${VERSION}}
 JOBS=${JOBS:-12}
 
 if [ "${SKIP_MODULES:-0}" != 1 ]; then
+  if ! type module >/dev/null 2>&1; then
+    for f in /etc/profile.d/modules.sh /etc/profile.d/lmod.sh /usr/share/Modules/init/bash; do
+      [ -r "$f" ] && { set +eu; . "$f"; set -eu; break; }
+    done
+  fi
+  type module >/dev/null 2>&1 || { echo "ERROR: 'module' command not available; run from a login shell or set SKIP_MODULES=1 after loading modules." >&2; exit 1; }
+  # Site module scripts (e.g. Clusterware cw_* variables) are not safe under 'set -eu'.
+  set +eu
   module load compilers/gcc/8.3.0
   module load libs/nvidia-cuda/11.1.1/bin
   module load libs/fftw3_double/3.3.4/gcc-4.8.5+openmpi-4.0.0
@@ -22,7 +30,11 @@ if [ "${SKIP_MODULES:-0}" != 1 ]; then
   module load libs/fltk/1.3.5/gcc-4.8.5
   module load mpi/openmpi/4.0.0/gcc-7.4.0
   module load compilers/gcc/8.3.0   # re-assert GCC 8.3 after the MPI module
+  set -eu
 fi
+for tool in gcc g++ nvcc mpicc; do
+  command -v "$tool" >/dev/null || { echo "ERROR: $tool not found after loading modules." >&2; exit 1; }
+done
 
 # --- preflight: the compiler must be GCC >= 8 (<charconv>), nvcc must support sm_60 (CUDA < 13) ---
 CC_BIN=$(command -v gcc); CXX_BIN=$(command -v g++)

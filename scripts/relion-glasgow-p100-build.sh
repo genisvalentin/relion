@@ -8,7 +8,7 @@
 # Run jobs with the same modules loaded: binaries need GCC 8.3's libstdc++ and CUDA 11.1 at run time.
 set -euo pipefail
 
-VERSION=relion-glasgow-v1.1
+VERSION=relion-glasgow-v1.2
 CMAKE=${CMAKE:-/users/gv44x/cmake/cmake-3.31.12-linux-x86_64/bin/cmake}
 PREFIX=${PREFIX:-$HOME/opt/${VERSION}}
 BUILD_DIR=${BUILD_DIR:-build-${VERSION}}
@@ -36,6 +36,34 @@ for tool in gcc g++ nvcc mpicc; do
   command -v "$tool" >/dev/null || { echo "ERROR: $tool not found after loading modules." >&2; exit 1; }
 done
 
+# --- FFTW from the modules: CMake does not search LD_LIBRARY_PATH/LIBRARY_PATH/CPATH, so derive install
+# prefixes from them. Without this, RELION downloads and builds its own FFTW (no threads, generic SIMD).
+fftw_prefixes=""
+IFS=: read -r -a _libdirs <<< "${LD_LIBRARY_PATH:-}:${LIBRARY_PATH:-}"
+for lib in libfftw3.so libfftw3f.so; do
+  for d in "${_libdirs[@]}"; do
+    if [ -n "$d" ] && [ -e "$d/$lib" ]; then
+      p=$(cd "$d/.." && pwd)
+      case ";$fftw_prefixes;" in *";$p;"*) ;; *) fftw_prefixes="${fftw_prefixes:+$fftw_prefixes;}$p" ;; esac
+      break
+    fi
+  done
+done
+fftw_inc=""
+IFS=: read -r -a _incdirs <<< "${CPATH:-}:${C_INCLUDE_PATH:-}:${CPLUS_INCLUDE_PATH:-}"
+for d in "${_incdirs[@]}" $(echo "$fftw_prefixes" | tr ';' ' ' | sed 's#\([^ ]*\)#\1/include#g'); do
+  if [ -n "$d" ] && [ -e "$d/fftw3.h" ]; then fftw_inc=$d; break; fi
+done
+if [ -n "$fftw_prefixes" ] && [ -n "$fftw_inc" ]; then
+  echo "FFTW (modules): prefixes $fftw_prefixes; header $fftw_inc"
+  export FFTW_INCLUDE=$fftw_inc
+  FFTW_CMAKE=(-DCMAKE_PREFIX_PATH="$fftw_prefixes${CMAKE_PREFIX_PATH:+;${CMAKE_PREFIX_PATH//:/;}}")
+else
+  echo "WARNING: no FFTW (libfftw3.so, libfftw3f.so, fftw3.h) found via LD_LIBRARY_PATH/LIBRARY_PATH/CPATH;" >&2
+  echo "         RELION will download and build its own FFTW (single-threaded)." >&2
+  FFTW_CMAKE=()
+fi
+
 # --- preflight: the compiler must be GCC >= 8 (<charconv>), nvcc must support sm_60 (CUDA < 13) ---
 CC_BIN=$(command -v gcc); CXX_BIN=$(command -v g++)
 GCC_MAJOR=$("$CXX_BIN" -dumpversion | cut -d. -f1)
@@ -57,7 +85,8 @@ ARCH="-march=haswell -ffp-contract=off"
   -DCMAKE_CUDA_FLAGS="-Xcompiler=-march=haswell,-ffp-contract=off" \
   -DDoublePrec_CPU=ON -DCUDA=ON -DCUDA_ARCH=60 \
   -DFETCH_WEIGHTS=OFF -DPASCAL_FP32_GEMM=ON \
-  -DCMAKE_INSTALL_PREFIX="$PREFIX" ${EXTRA_CMAKE:-} | tee "$BUILD_DIR.configure.log"
+  -DCMAKE_INSTALL_PREFIX="$PREFIX" ${FFTW_CMAKE[@]+"${FFTW_CMAKE[@]}"} ${EXTRA_CMAKE:-} | tee "$BUILD_DIR.configure.log"
+grep -E 'FFTW_(PATH|LIBRARIES)|building own FFTW|Multi-threaded FFTW' "$BUILD_DIR.configure.log" || true
 grep -q 'Multi-threaded FFTW enabled' "$BUILD_DIR.configure.log" \
   || echo "WARNING: FFTW threads libraries not found; FFTs will be single-threaded." >&2
 

@@ -8,7 +8,7 @@
 # Run jobs with the same modules loaded: binaries need GCC 8.3's libstdc++ and CUDA 11.1 at run time.
 set -euo pipefail
 
-VERSION=relion-glasgow-v1.2
+VERSION=relion-glasgow-v1.3
 CMAKE=${CMAKE:-/users/gv44x/cmake/cmake-3.31.12-linux-x86_64/bin/cmake}
 PREFIX=${PREFIX:-$HOME/opt/${VERSION}}
 BUILD_DIR=${BUILD_DIR:-build-${VERSION}}
@@ -67,10 +67,16 @@ fi
 # --- preflight: the compiler must be GCC >= 8 (<charconv>), nvcc must support sm_60 (CUDA < 13) ---
 CC_BIN=$(command -v gcc); CXX_BIN=$(command -v g++)
 GCC_MAJOR=$("$CXX_BIN" -dumpversion | cut -d. -f1)
+# RELION's CMake compiles with the MPI wrappers (CMAKE_CXX_COMPILER = mpicxx). Open MPI wrappers call the compiler
+# Open MPI was built with (gcc 7.4 for the cluster module) unless OMPI_CC/OMPI_CXX say otherwise.
+export OMPI_CC="$CC_BIN" OMPI_CXX="$CXX_BIN" MPICH_CC="$CC_BIN" MPICH_CXX="$CXX_BIN"
+MPICXX_MAJOR=$(mpicxx -dumpversion | cut -d. -f1)
+echo "mpicxx: $(command -v mpicxx) -> $(mpicxx --showme:command 2>/dev/null || echo '?') ($(mpicxx -dumpversion))"
 echo "g++:  $CXX_BIN ($("$CXX_BIN" -dumpversion))"
 echo "nvcc: $(command -v nvcc) ($(nvcc --version | grep -o 'release [0-9.]*'))"
 echo "cmake: $CMAKE ($("$CMAKE" --version | head -1))"
 [ "$GCC_MAJOR" -ge 8 ] || { echo "ERROR: g++ $GCC_MAJOR found; GCC >= 8 is required (load compilers/gcc/8.3.0 last)." >&2; exit 1; }
+[ "$MPICXX_MAJOR" -ge 8 ] || { echo "ERROR: mpicxx uses GCC $MPICXX_MAJOR; GCC >= 8 is required (OMPI_CXX not honoured?)." >&2; exit 1; }
 NVCC_MAJOR=$(nvcc --version | grep -o 'release [0-9]*' | grep -o '[0-9]*')
 [ "$NVCC_MAJOR" -lt 13 ] || { echo "ERROR: CUDA >= 13 cannot build sm_60 (P100)." >&2; exit 1; }
 
